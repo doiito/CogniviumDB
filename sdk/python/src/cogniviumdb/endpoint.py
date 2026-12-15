@@ -21,12 +21,16 @@ class Endpoint:
     requires_idempotency: bool
     response: ResponseKind = "json"
     requires_approval: bool = False
+    max_response_bytes: int | None = None
 
 
 INGEST = Endpoint("ingest", "POST", "/v1/knowledge/external-observations", "required", True)
 QUERY = Endpoint("query", "POST", "/v1/query", "required", False)
 QUERY_PAGE = Endpoint("query_page", "POST", "/v1/query/pages", "required", False)
 GRAPH_RAG = Endpoint("graph_rag", "POST", "/v1/retrieval/graph-rag", "required", False)
+BUILD_INDEX_GENERATION = Endpoint(
+    "build_index_generation", "POST", "/v1/indexes/generations", "required", True
+)
 REGISTER_CONTEXT = Endpoint("register_context", "POST", "/v1/schema/contexts", "required", True)
 UPSERT_SEMANTIC_DOCUMENT = Endpoint(
     "upsert_semantic_document", "POST", "/v1/semantic/documents", "required", True
@@ -59,6 +63,50 @@ CONSOLIDATE_MEMORY = Endpoint(
 ACK_OUTBOX = Endpoint("ack_outbox", "POST", "/v1/events/outbox/ack", "required", True)
 
 
+def active_index_generation(index_id: str) -> Endpoint:
+    return _index_endpoint(index_id, "active-generation", "GET", "forbidden", False)
+
+
+def index_generation(index_id: str, generation: int) -> Endpoint:
+    return _index_endpoint(
+        index_id, f"generations/{_positive_u64(generation)}", "GET", "forbidden", False
+    )
+
+
+def activate_index_generation(index_id: str) -> Endpoint:
+    return _index_endpoint(index_id, "activate", "POST", "required", True)
+
+
+def rollback_index_generation(index_id: str) -> Endpoint:
+    return _index_endpoint(index_id, "rollback", "POST", "required", True)
+
+
+def reclaim_index_generations(index_id: str) -> Endpoint:
+    return _index_endpoint(index_id, "reclaim", "POST", "required", True)
+
+
+def _index_endpoint(
+    index_id: str,
+    suffix: str,
+    method: Literal["GET", "POST"],
+    body: BodyPolicy,
+    keyed: bool,
+) -> Endpoint:
+    return Endpoint(
+        f"index_{suffix.replace('-', '_').replace('/', '_')}",
+        method,
+        f"/v1/indexes/{_path_segment(index_id)}/{suffix}",
+        body,
+        keyed,
+    )
+
+
+def _positive_u64(value: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= (1 << 64) - 1:
+        raise InvalidRequestError("index generation must be within 1..=18446744073709551615")
+    return value
+
+
 def list_memories(*, agent_id: str | None = None) -> Endpoint:
     path = "/v1/memories"
     if agent_id is not None:
@@ -82,6 +130,36 @@ def get_memory_feedback(feedback_id: str) -> Endpoint:
         "GET",
         f"/v1/memory-feedback/{_path_segment(feedback_id)}",
         "forbidden",
+        False,
+    )
+
+
+def adjudicate_memory_feedback(feedback_id: str) -> Endpoint:
+    return Endpoint(
+        "adjudicate_memory_feedback",
+        "POST",
+        f"/v1/memory-feedback/{_path_segment(feedback_id)}/adjudications",
+        "required",
+        True,
+    )
+
+
+def get_memory_feedback_adjudication(feedback_id: str) -> Endpoint:
+    return Endpoint(
+        "get_memory_feedback_adjudication",
+        "GET",
+        f"/v1/memory-feedback/{_path_segment(feedback_id)}/adjudication",
+        "forbidden",
+        False,
+    )
+
+
+def search_memory_feedback_adjudications(feedback_id: str) -> Endpoint:
+    return Endpoint(
+        "search_memory_feedback_adjudications",
+        "POST",
+        f"/v1/memory-feedback/{_path_segment(feedback_id)}/adjudications/search",
+        "required",
         False,
     )
 
@@ -141,6 +219,38 @@ def semantic_export(
     query.extend((f"maximum_bytes={maximum_bytes}", f"deadline_ms={deadline_ms}"))
     path = f"/v1/semantic/documents/{_path_segment(document_id)}/export?{'&'.join(query)}"
     return Endpoint("semantic_export", "GET", path, "forbidden", False, "bytes")
+
+
+def get_deletion_record(deletion_id: str) -> Endpoint:
+    return Endpoint(
+        "get_deletion_record",
+        "GET",
+        f"/v1/resources/deletions/{_path_segment(deletion_id)}",
+        "forbidden",
+        False,
+    )
+
+
+def establish_deletion_hold(deletion_id: str) -> Endpoint:
+    return Endpoint(
+        "establish_deletion_hold",
+        "POST",
+        f"/v1/resources/deletions/{_path_segment(deletion_id)}/hold/establish",
+        "required",
+        False,
+        requires_approval=True,
+    )
+
+
+def release_deletion_hold(deletion_id: str) -> Endpoint:
+    return Endpoint(
+        "release_deletion_hold",
+        "POST",
+        f"/v1/resources/deletions/{_path_segment(deletion_id)}/hold/release",
+        "required",
+        False,
+        requires_approval=True,
+    )
 
 
 def _path_segment(value: str) -> str:

@@ -5,19 +5,27 @@ mod build;
 mod build_contract;
 mod factory;
 mod open;
+mod options;
 mod registry;
 
 pub use bind::{BoundRetentionConfiguration, RetentionBindRequest, RetentionConfiguration};
-pub use build::{PreparedRetentionBuild, VerifiedRetentionBuild};
+pub use build::{
+    PreparedRetentionBuild, PreparedRetentionPublication, RetentionPublicationOwner,
+    RetentionPublicationPlanning, RetentionPublicationPolicy,
+    RetentionPublicationResourceAdmission, RetentionPublicationResources,
+    RetentionWorkspacePublication, VerifiedRetentionBuild,
+};
 pub use build_contract::{
-    RetentionBuildAlgorithm, RetentionBuildLimits, RetentionBuildOperation, RetentionBuildPlan,
-    RetentionBuildRequest, RetentionPublicationNormalizer, RetentionPublicationProof,
+    RetentionBuildAlgorithm, RetentionBuildLimits, RetentionBuildOperation,
+    RetentionBuildPhysicalObservation, RetentionBuildPlan, RetentionBuildRequest,
+    RetentionPublicationNormalizer, RetentionPublicationProof,
 };
 pub use factory::{
     OpenedRetentionProvider, RetentionGenerationFactory, RetentionOpenAlgorithm,
     RetentionOpenMemoryPlan, RetentionOpenPlan, RetentionOpenRequest,
 };
 pub use open::{PreparedRetentionOpen, RETENTION_ARTIFACT_INDEX_ID, RetentionArtifactOpenBinding};
+pub use options::CanonicalRetentionOptions;
 pub use registry::{
     MAX_RETENTION_FACTORIES, RetentionFactoryRegistry, RetentionFactoryRegistryBuilder,
 };

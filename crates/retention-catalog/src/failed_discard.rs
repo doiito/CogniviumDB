@@ -65,6 +65,7 @@ impl RetentionCatalog {
                 .expect("validated key under write lock");
             record.state = RetentionLifecycleState::Reclaimed;
             record.reclaimed_at = Some(commit_seq);
+            record.artifact_pin = None;
         }
         state.summary = summary;
         Ok(discard)
@@ -91,6 +92,7 @@ fn prepared_summary(
     let mut summary = state.summary.next_revision()?;
     for generation in &discard.generations {
         let record = state.entries.get(generation).ok_or_else(missing)?;
+        super::artifact_snapshot::require_unpinned(record)?;
         if record.state != RetentionLifecycleState::Failed
             || state.active == Some(*generation)
             || discard.commit_seq <= record.target_seq

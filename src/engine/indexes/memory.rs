@@ -1,5 +1,236 @@
 use super::*;
 
+use cognivium_common::{MemoryReservation, SharedMemoryBudget, StableError};
+use cognivium_index_api::AnalyzedToken;
+use cognivium_types::CandidateSet;
+
+const GOVERNED_SEED_FIXED_BYTES: usize = 4 * 1024;
+// One provider candidate can own the ID in both IdSet and scores, plus tree
+// nodes, vector capacity and allocator metadata. This deliberately exceeds
+// the public identifier limit and is reserved before provider execution.
+const GOVERNED_SEED_BYTES_PER_CANDIDATE: usize = 10 * 1024;
+const GOVERNED_SEED_IO_BYTES: u64 = 64 * 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::engine) enum GovernedMemorySeedKind {
+    Fulltext,
+    Attribute,
+    Temporal,
+}
+
+pub(in crate::engine) struct GovernedMemorySeedPlan {
+    pub(in crate::engine) candidates: CandidateSet,
+    pub(in crate::engine) kind: GovernedMemorySeedKind,
+    pub(in crate::engine) generation: u64,
+    pub(in crate::engine) watermark: u64,
+    pub(in crate::engine) _candidate_memory: MemoryReservation,
+}
+
+pub(in crate::engine) enum GovernedMemorySeedAttempt {
+    NotApplicable,
+    Planned(GovernedMemorySeedPlan),
+    Fallback(String),
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(in crate::engine) fn plan_governed_memory_seed(
+    fulltext: Option<&dyn Index>,
+    temporal: Option<&dyn Index>,
+    tenant: &str,
+    request: &MemorySearchRequest,
+    query_terms: Option<&[AnalyzedToken]>,
+    snapshot: u64,
+    deadline: Deadline,
+    memory: &SharedMemoryBudget,
+) -> Result<GovernedMemorySeedAttempt> {
+    let (index, kind, query) = if let Some(terms) = query_terms {
+        let Some(index) = fulltext else {
+            return Ok(GovernedMemorySeedAttempt::Fallback(
+                "MEMORY_FULLTEXT_INDEX_UNAVAILABLE".into(),
+            ));
+        };
+        let tenant = TenantId::parse(tenant).map_err(index_error)?;
+        let terms = terms.iter().map(|token| token.term.clone()).collect();
+        let mode = match request.text_mode {
+            MemoryTextMode::Any => FullTextMode::Any,
+            MemoryTextMode::All => FullTextMode::All,
+        };
+        (
+            index,
+            GovernedMemorySeedKind::Fulltext,
+            IndexQuery::FullText {
+                tenant,
+                terms,
+                mode,
+                limit: request.max_candidates,
+                snapshot: CommitSeq(snapshot),
+            },
+        )
+    } else if let Some(agent) = request.agent_id.as_deref() {
+        let Some(index) = temporal else {
+            return Ok(GovernedMemorySeedAttempt::Fallback(
+                "MEMORY_TEMPORAL_INDEX_UNAVAILABLE".into(),
+            ));
+        };
+        (
+            index,
+            GovernedMemorySeedKind::Attribute,
+            IndexQuery::Exact {
+                tenant: TenantId::parse(tenant).map_err(index_error)?,
+                field: "agent_id".into(),
+                value: agent.into(),
+                snapshot: CommitSeq(snapshot),
+            },
+        )
+    } else if request.event_from.is_some() || request.event_to.is_some() {
+        let Some(index) = temporal else {
+            return Ok(GovernedMemorySeedAttempt::Fallback(
+                "MEMORY_TEMPORAL_INDEX_UNAVAILABLE".into(),
+            ));
+        };
+        (
+            index,
+            GovernedMemorySeedKind::Temporal,
+            IndexQuery::Range {
+                tenant: TenantId::parse(tenant).map_err(index_error)?,
+                field: "event_time".into(),
+                lower: request.event_from.map(ordered_time).transpose()?,
+                upper: request.event_to.map(ordered_time).transpose()?,
+                include_lower: true,
+                include_upper: false,
+                limit: request.max_candidates,
+                snapshot: CommitSeq(snapshot),
+            },
+        )
+    } else if request.kinds.len() == 1 {
+        let Some(index) = temporal else {
+            return Ok(GovernedMemorySeedAttempt::Fallback(
+                "MEMORY_TEMPORAL_INDEX_UNAVAILABLE".into(),
+            ));
+        };
+        (
+            index,
+            GovernedMemorySeedKind::Attribute,
+            IndexQuery::Exact {
+                tenant: TenantId::parse(tenant).map_err(index_error)?,
+                field: "kind".into(),
+                value: memory_kind_name(request.kinds[0]).into(),
+                snapshot: CommitSeq(snapshot),
+            },
+        )
+    } else if !request.kinds.is_empty() {
+        return Ok(GovernedMemorySeedAttempt::Fallback(
+            "MEMORY_INDEX_MULTI_KIND_UNSUPPORTED".into(),
+        ));
+    } else {
+        return Ok(GovernedMemorySeedAttempt::NotApplicable);
+    };
+
+    if index.descriptor().domain != Domain::Memory
+        || index.watermark().delta_seq != CommitSeq(snapshot)
+    {
+        return Ok(GovernedMemorySeedAttempt::Fallback(
+            "MEMORY_INDEX_CONTRACT_MISMATCH".into(),
+        ));
+    }
+    deadline.check().map_err(index_error)?;
+    let bytes = request
+        .max_candidates
+        .checked_mul(GOVERNED_SEED_BYTES_PER_CANDIDATE)
+        .and_then(|bytes| bytes.checked_add(GOVERNED_SEED_FIXED_BYTES))
+        .ok_or_else(|| Error::Backpressure {
+            code: "MEMORY_INDEX_CANDIDATE_MEMORY".into(),
+            message: "Memory index candidate bound exceeds address space".into(),
+        })?;
+    let mut candidate_memory = memory.reserve(bytes).map_err(|error| Error::Backpressure {
+        code: "MEMORY_INDEX_CANDIDATE_MEMORY".into(),
+        message: format!(
+            "Memory index candidate memory unavailable: {}",
+            error.message
+        ),
+    })?;
+    let mut work = ResourceBudget::new(request.max_candidates, GOVERNED_SEED_IO_BYTES, deadline);
+    let candidates = match index.search(&query, &mut work) {
+        Ok(candidates) => candidates,
+        Err(error) if governed_seed_resource_failure(&error) => {
+            return Err(governed_seed_resource_error(error));
+        }
+        Err(error) => return Ok(GovernedMemorySeedAttempt::Fallback(error.code)),
+    };
+    if index.watermark().delta_seq != CommitSeq(snapshot) {
+        return Ok(GovernedMemorySeedAttempt::Fallback(
+            "MEMORY_INDEX_WATERMARK_RACE".into(),
+        ));
+    }
+    if let Err(error) = candidates.validate() {
+        return Ok(GovernedMemorySeedAttempt::Fallback(error.code));
+    }
+    if candidates.scores.len() > candidates.ids.len()
+        || candidates.scores.capacity() > request.max_candidates
+    {
+        return Ok(GovernedMemorySeedAttempt::Fallback(
+            "MEMORY_INDEX_SCORE_CARDINALITY".into(),
+        ));
+    }
+    if candidates.domain != Domain::Memory || candidates.snapshot != CommitSeq(snapshot) {
+        return Ok(GovernedMemorySeedAttempt::Fallback(
+            "MEMORY_INDEX_RESULT_CONTRACT_MISMATCH".into(),
+        ));
+    }
+    if candidates.ids.len() >= request.max_candidates {
+        return Ok(GovernedMemorySeedAttempt::Fallback(
+            "MEMORY_INDEX_POSSIBLY_TRUNCATED".into(),
+        ));
+    }
+    let retained_entries = candidates.ids.len().max(candidates.scores.capacity());
+    let retained_bytes = retained_entries
+        .checked_mul(GOVERNED_SEED_BYTES_PER_CANDIDATE)
+        .and_then(|bytes| bytes.checked_add(GOVERNED_SEED_FIXED_BYTES))
+        .ok_or_else(|| Error::Corruption {
+            offset: 0,
+            reason: "Memory index candidate retained bound overflowed".into(),
+        })?;
+    candidate_memory
+        .shrink(bytes - retained_bytes)
+        .map_err(|_| Error::Corruption {
+            offset: 0,
+            reason: "Memory index candidate reservation could not be reduced".into(),
+        })?;
+    Ok(GovernedMemorySeedAttempt::Planned(GovernedMemorySeedPlan {
+        candidates,
+        kind,
+        generation: index.descriptor().generation.0,
+        // Both the pre- and post-search checks proved this fixed snapshot.
+        // Do not sample the mutable lease a third time for trace metadata.
+        watermark: snapshot,
+        _candidate_memory: candidate_memory,
+    }))
+}
+
+fn governed_seed_resource_failure(error: &StableError) -> bool {
+    error.retryable
+        || matches!(
+            error.code.as_str(),
+            "DEADLINE_EXCEEDED"
+                | "BUDGET_EXCEEDED"
+                | "ARTIFACT_MEMORY"
+                | "INDEX_MEMORY"
+                | "MEMORY_BUDGET_EXCEEDED"
+                | "DEVICE_CAPACITY"
+        )
+}
+
+fn governed_seed_resource_error(error: StableError) -> Error {
+    if error.code == "DEADLINE_EXCEEDED" {
+        Error::DeadlineExceeded
+    } else {
+        Error::Backpressure {
+            code: error.code,
+            message: error.message,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(in crate::engine) struct MemoryCandidatePlan {
     pub ids: BTreeSet<String>,
@@ -402,4 +633,278 @@ pub(in crate::engine) fn build_memory_fallback(
         .into_non_persistent()
         .map(|(index, _)| index)
         .map_err(index_error)
+}
+
+#[cfg(test)]
+mod governed_seed_tests {
+    use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+
+    use cognivium_common::{Digest, StableError};
+    use cognivium_index_api::{
+        CapabilitySet, ConsistencyCapability, IndexStatistics, IndexWatermark, QueryCapability,
+    };
+    use cognivium_types::{FilterProvenance, IdSet};
+
+    use super::*;
+
+    #[derive(Debug)]
+    struct SeedIndex {
+        descriptor: IndexDescriptor,
+        watermark: AtomicU64,
+        searches: AtomicUsize,
+        advance_during_search: AtomicBool,
+        fail_budget: AtomicBool,
+    }
+
+    impl SeedIndex {
+        fn new(snapshot: u64) -> Self {
+            Self {
+                descriptor: IndexDescriptor {
+                    id: IndexId::parse("memory-temporal").unwrap(),
+                    provider: ProviderId::parse("fixture.memory.seed").unwrap(),
+                    domain: Domain::Memory,
+                    capabilities: CapabilitySet {
+                        queries: BTreeSet::from([QueryCapability::Exact]),
+                        consistency: ConsistencyCapability::DeltaAware,
+                        supports_pre_filter: false,
+                        supports_delete: true,
+                    },
+                    format: FormatVersion { major: 1, minor: 0 },
+                    generation: Generation(7),
+                    config_digest: Digest::blake3(b"{}"),
+                },
+                watermark: AtomicU64::new(snapshot),
+                searches: AtomicUsize::new(0),
+                advance_during_search: AtomicBool::new(false),
+                fail_budget: AtomicBool::new(false),
+            }
+        }
+    }
+
+    impl Index for SeedIndex {
+        fn descriptor(&self) -> &IndexDescriptor {
+            &self.descriptor
+        }
+
+        fn watermark(&self) -> IndexWatermark {
+            let seq = CommitSeq(self.watermark.load(Ordering::SeqCst));
+            IndexWatermark {
+                base_seq: seq,
+                delta_seq: seq,
+                schema_generation: Generation(0),
+                policy_generation: Generation(0),
+            }
+        }
+
+        fn search(
+            &self,
+            query: &IndexQuery,
+            budget: &mut ResourceBudget,
+        ) -> cognivium_common::Result<CandidateSet> {
+            self.searches.fetch_add(1, Ordering::SeqCst);
+            if self.fail_budget.load(Ordering::SeqCst) {
+                return Err(StableError::new("BUDGET_EXCEEDED", "fixture I/O budget"));
+            }
+            budget.consume_candidates(1)?;
+            let IndexQuery::Exact { snapshot, .. } = query else {
+                return Err(StableError::new("FIXTURE_QUERY", "expected exact query"));
+            };
+            let mut ids = IdSet::default();
+            ids.insert(ResourceId::parse("memory-one").unwrap());
+            if self.advance_during_search.load(Ordering::SeqCst) {
+                self.watermark.fetch_add(1, Ordering::SeqCst);
+            }
+            Ok(CandidateSet {
+                domain: Domain::Memory,
+                snapshot: *snapshot,
+                ids,
+                scores: Vec::new(),
+                filter_provenance: FilterProvenance::default(),
+                authoritative_acl_checked: false,
+            })
+        }
+
+        fn statistics(&self) -> cognivium_common::Result<IndexStatistics> {
+            Ok(IndexStatistics {
+                entries: 1,
+                bytes: 1,
+                watermark: self.watermark(),
+            })
+        }
+
+        fn verify(&self) -> cognivium_common::Result<()> {
+            Ok(())
+        }
+
+        fn resident_memory_bytes(&self) -> cognivium_common::Result<u64> {
+            Ok(0)
+        }
+    }
+
+    fn request() -> MemorySearchRequest {
+        MemorySearchRequest {
+            agent_id: Some("agent-one".into()),
+            max_candidates: 2,
+            ..MemorySearchRequest::default()
+        }
+    }
+
+    #[test]
+    fn governed_seed_reserves_before_provider_and_releases_exactly() {
+        let index = SeedIndex::new(11);
+        let admitted = GOVERNED_SEED_FIXED_BYTES + 2 * GOVERNED_SEED_BYTES_PER_CANDIDATE;
+        let short = SharedMemoryBudget::new(admitted - 1);
+        let error = plan_governed_memory_seed(
+            None,
+            Some(&index),
+            "tenant-one",
+            &request(),
+            None,
+            11,
+            Deadline::after(Duration::from_secs(1)),
+            &short,
+        )
+        .err()
+        .unwrap();
+        assert!(matches!(
+            error,
+            Error::Backpressure { ref code, .. }
+                if code == "MEMORY_INDEX_CANDIDATE_MEMORY"
+        ));
+        assert_eq!(index.searches.load(Ordering::SeqCst), 0);
+        assert_eq!(short.usage().used, 0);
+
+        let exact = SharedMemoryBudget::new(admitted);
+        let plan = match plan_governed_memory_seed(
+            None,
+            Some(&index),
+            "tenant-one",
+            &request(),
+            None,
+            11,
+            Deadline::after(Duration::from_secs(1)),
+            &exact,
+        )
+        .unwrap()
+        {
+            GovernedMemorySeedAttempt::Planned(plan) => plan,
+            _ => panic!("expected governed Memory seed"),
+        };
+        assert_eq!(plan.candidates.ids.len(), 1);
+        assert_eq!(
+            exact.usage().used,
+            GOVERNED_SEED_FIXED_BYTES + GOVERNED_SEED_BYTES_PER_CANDIDATE
+        );
+        drop(plan);
+        assert_eq!(exact.usage().used, 0);
+    }
+
+    #[test]
+    fn governed_seed_detects_post_query_watermark_race() {
+        let index = SeedIndex::new(19);
+        index.advance_during_search.store(true, Ordering::SeqCst);
+        let memory = SharedMemoryBudget::new(
+            GOVERNED_SEED_FIXED_BYTES + 2 * GOVERNED_SEED_BYTES_PER_CANDIDATE,
+        );
+        let attempt = plan_governed_memory_seed(
+            None,
+            Some(&index),
+            "tenant-one",
+            &request(),
+            None,
+            19,
+            Deadline::after(Duration::from_secs(1)),
+            &memory,
+        )
+        .unwrap();
+        assert!(matches!(
+            attempt,
+            GovernedMemorySeedAttempt::Fallback(ref code)
+                if code == "MEMORY_INDEX_WATERMARK_RACE"
+        ));
+        assert_eq!(memory.usage().used, 0);
+    }
+
+    #[test]
+    fn governed_seed_reports_multi_kind_degradation_without_provider_work() {
+        let index = SeedIndex::new(23);
+        let memory = SharedMemoryBudget::new(1);
+        let request = MemorySearchRequest {
+            kinds: vec![MemoryKind::Episodic, MemoryKind::Reflective],
+            ..MemorySearchRequest::default()
+        };
+        let attempt = plan_governed_memory_seed(
+            None,
+            Some(&index),
+            "tenant-one",
+            &request,
+            None,
+            23,
+            Deadline::after(Duration::from_secs(1)),
+            &memory,
+        )
+        .unwrap();
+        assert!(matches!(
+            attempt,
+            GovernedMemorySeedAttempt::Fallback(ref code)
+                if code == "MEMORY_INDEX_MULTI_KIND_UNSUPPORTED"
+        ));
+        assert_eq!(index.searches.load(Ordering::SeqCst), 0);
+        assert_eq!(memory.usage().used, 0);
+    }
+
+    #[test]
+    fn governed_seed_treats_exact_candidate_limit_as_truncated() {
+        let index = SeedIndex::new(29);
+        let memory =
+            SharedMemoryBudget::new(GOVERNED_SEED_FIXED_BYTES + GOVERNED_SEED_BYTES_PER_CANDIDATE);
+        let request = MemorySearchRequest {
+            agent_id: Some("agent-one".into()),
+            max_candidates: 1,
+            ..MemorySearchRequest::default()
+        };
+        let attempt = plan_governed_memory_seed(
+            None,
+            Some(&index),
+            "tenant-one",
+            &request,
+            None,
+            29,
+            Deadline::after(Duration::from_secs(1)),
+            &memory,
+        )
+        .unwrap();
+        assert!(matches!(
+            attempt,
+            GovernedMemorySeedAttempt::Fallback(ref code)
+                if code == "MEMORY_INDEX_POSSIBLY_TRUNCATED"
+        ));
+        assert_eq!(memory.usage().used, 0);
+    }
+
+    #[test]
+    fn governed_seed_does_not_hide_provider_resource_failure_with_scan() {
+        let index = SeedIndex::new(31);
+        index.fail_budget.store(true, Ordering::SeqCst);
+        let memory = SharedMemoryBudget::new(
+            GOVERNED_SEED_FIXED_BYTES + 2 * GOVERNED_SEED_BYTES_PER_CANDIDATE,
+        );
+        let error = plan_governed_memory_seed(
+            None,
+            Some(&index),
+            "tenant-one",
+            &request(),
+            None,
+            31,
+            Deadline::after(Duration::from_secs(1)),
+            &memory,
+        )
+        .err()
+        .unwrap();
+        assert!(matches!(
+            error,
+            Error::Backpressure { ref code, .. } if code == "BUDGET_EXCEEDED"
+        ));
+        assert_eq!(memory.usage().used, 0);
+    }
 }

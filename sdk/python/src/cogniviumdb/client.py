@@ -5,10 +5,12 @@ from collections.abc import Iterator, Mapping
 from types import TracebackType
 from typing import Any, Literal
 
-from ._core import RequestOptions, decode_response, prepare_request
+from ._core import RequestOptions, decode_response, prepare_encoded_request, prepare_request
+from ._exact_json import load_exact_json
 from .config import ClientConfig
 from .endpoint import (
     ACK_OUTBOX,
+    BUILD_INDEX_GENERATION,
     CONSOLIDATE_MEMORY,
     GRAPH_RAG,
     INGEST,
@@ -23,17 +25,30 @@ from .endpoint import (
     UPSERT_MEMORY,
     UPSERT_SEMANTIC_DOCUMENT,
     Endpoint,
+    activate_index_generation,
+    active_index_generation,
+    adjudicate_memory_feedback,
     delete_memory,
+    establish_deletion_hold,
+    get_deletion_record,
     get_memory_consolidation,
     get_memory_feedback,
+    get_memory_feedback_adjudication,
+    index_generation,
     list_memories,
     outbox,
+    reclaim_index_generations,
+    release_deletion_hold,
+    rollback_index_generation,
+    search_memory_feedback_adjudications,
     semantic_export,
 )
-from .errors import InvalidRequestError, ProtocolError, RequestTimeoutError
+from .errors import ConfigurationError, InvalidRequestError, ProtocolError
 from .memory import (
     parse_managed_write_response,
     parse_memory_consolidation_record,
+    parse_memory_feedback_adjudication_search_response,
+    parse_memory_feedback_adjudication_state,
     parse_memory_feedback_record,
     parse_memory_feedback_search_response,
     parse_memory_list,
@@ -43,6 +58,8 @@ from .memory import (
 from .memory_models import (
     ManagedWriteResponse,
     MemoryConsolidationRecord,
+    MemoryFeedbackAdjudicationSearchResponse,
+    MemoryFeedbackAdjudicationState,
     MemoryFeedbackRecord,
     MemoryFeedbackSearchResponse,
     MemoryRecord,
@@ -50,13 +67,115 @@ from .memory_models import (
     MemoryTtlReapResponse,
 )
 from .models import ApiResponse, EvidenceBundle, JsonObject, RetrievalMode, SemanticExport
-from .pagination import QueryPageExecution, parse_query_page, validate_iterator_limits
+from .pagination import (
+    QueryPageExecution,
+    parse_query_page,
+    remaining_page_time,
+    validate_iterator_limits,
+)
+from .query_audit import (
+    QueryAuditReadPage,
+    QueryAuditReadRequest,
+    decode_query_audit,
+    query_audit_endpoint,
+    validate_expected_tenant,
+)
+from .retention import (
+    generation_endpoint,
+    generations_endpoint,
+    parse_health,
+    parse_metadata,
+    parse_page,
+    read_endpoint,
+)
+from .retention_catch_up import (
+    command as catch_command,
+)
+from .retention_catch_up import (
+    decode as catch_decode,
+)
+from .retention_catch_up import (
+    parse_cancel as catch_parse_cancel,
+)
+from .retention_catch_up import (
+    parse_refresh as catch_parse_refresh,
+)
+from .retention_catch_up import (
+    parse_session as catch_parse_session,
+)
+from .retention_catch_up import (
+    parse_switch as catch_parse_switch,
+)
+from .retention_catch_up_models import (
+    RetentionCatchUpCancelled,
+    RetentionCatchUpRequest,
+    RetentionCatchUpResponse,
+    RetentionCatchUpSessionRequest,
+    RetentionCatchUpSessionResponse,
+    RetentionCatchUpSessionSwitchRequest,
+)
+from .retention_contract import validate_timeout
+from .retention_models import (
+    RetentionGenerationMetadata,
+    RetentionGenerationsRequest,
+    RetentionGenerationsResponse,
+    RetentionHealthResponse,
+    RetentionReadRequest,
+)
+from .retention_reclamation import TerminalCommand, decode_reclamation, terminal_command
+from .retention_reclamation_models import (
+    RetentionDiscardFailedRequest,
+    RetentionReclaimRequest,
+    RetentionReclamationPlanRequest,
+    RetentionReclamationPlanResponse,
+    RetentionTerminalHttpResponse,
+)
+from .retention_reclamation_plan import parse_plan, plan_command
+from .retention_reclamation_terminal import parse_terminal
+from .retention_scrub import decode_scrub, prepare_scrub, scrub_command
+from .retention_scrub_models import RetentionScrubRequest, RetentionScrubResponse
+from .retention_switch import switch_command
+from .retention_write import (
+    build_command,
+    decode_write,
+    fail_command,
+    prepare_write,
+    register_command,
+)
+from .retention_write_models import (
+    RetentionBuildRequest,
+    RetentionFailRequest,
+    RetentionRegisterRequest,
+    RetentionSwitchRequest,
+    RetentionWriteResponse,
+)
 from .retrieval import parse_evidence_bundle
+from .schema_page import (
+    SchemaCatalogKind,
+    SchemaCatalogPage,
+    SchemaPageRequest,
+    decode_schema_page,
+    schema_page_endpoint,
+)
+from .semantic_page import (
+    ProjectionRowsPage,
+    ProjectionRowsPageRequest,
+    SemanticDerivedPage,
+    SemanticDerivedPageRequest,
+    decode_projection_rows_page,
+    decode_semantic_derived_page,
+    projection_rows_page_endpoint,
+    semantic_derived_page_endpoint,
+)
 from .transport import HttpxSyncTransport, SyncTransport
 
 
 class Client:
     def __init__(self, config: ClientConfig, *, transport: SyncTransport | None = None) -> None:
+        if transport is not None and config.tls_configured:
+            raise ConfigurationError(
+                "built-in TLS material cannot be combined with a custom transport"
+            )
         self._config = config
         self._transport = transport if transport is not None else HttpxSyncTransport(config)
         self._closed = False
@@ -92,6 +211,394 @@ class Client:
         request = prepare_request(self._config, endpoint, body, options or RequestOptions())
         return decode_response(self._config, endpoint, self._transport.execute(request))
 
+    def retention_generations(
+        self,
+        request: RetentionGenerationsRequest | None = None,
+        *,
+        timeout: float | None = None,
+    ) -> RetentionGenerationsResponse:
+        request = RetentionGenerationsRequest() if request is None else request
+        return parse_page(self._retention_json(generations_endpoint(request), timeout), request)
+
+    def retention_generation(
+        self,
+        generation: int,
+        request: RetentionReadRequest | None = None,
+        *,
+        timeout: float | None = None,
+    ) -> RetentionGenerationMetadata:
+        request = RetentionReadRequest() if request is None else request
+        return parse_metadata(
+            self._retention_json(generation_endpoint(generation, request), timeout), generation
+        )
+
+    def retention_health(
+        self,
+        request: RetentionReadRequest | None = None,
+        *,
+        timeout: float | None = None,
+    ) -> RetentionHealthResponse:
+        request = RetentionReadRequest() if request is None else request
+        return parse_health(self._retention_json(read_endpoint(request), timeout))
+
+    def _retention_json(self, endpoint: Endpoint, timeout: float | None) -> Any:
+        self._ensure_open()
+        request = prepare_request(self._config, endpoint, None, RequestOptions(timeout=timeout))
+        result = decode_response(
+            self._config, endpoint, self._transport.execute(request), decode_success=load_exact_json
+        )
+        if not isinstance(result, ApiResponse):
+            raise ProtocolError("retention endpoint returned bytes")
+        return result.value
+
+    def query_audit_history(
+        self,
+        request: QueryAuditReadRequest,
+        expected_tenant: str,
+        *,
+        timeout: float | None = None,
+    ) -> QueryAuditReadPage:
+        self._ensure_open()
+        validate_expected_tenant(expected_tenant)
+        endpoint = query_audit_endpoint(request)
+        prepared = prepare_request(self._config, endpoint, None, RequestOptions(timeout=timeout))
+        return decode_query_audit(
+            self._config,
+            endpoint,
+            self._transport.execute(prepared),
+            request,
+            expected_tenant,
+        )
+
+    def schema_page(
+        self,
+        kind: SchemaCatalogKind,
+        request: SchemaPageRequest | None = None,
+        *,
+        timeout: float | None = None,
+    ) -> SchemaCatalogPage:
+        self._ensure_open()
+        request = SchemaPageRequest() if request is None else request
+        endpoint = schema_page_endpoint(kind, request)
+        prepared = prepare_request(self._config, endpoint, None, RequestOptions(timeout=timeout))
+        return decode_schema_page(
+            self._config, endpoint, self._transport.execute(prepared), kind, request
+        )
+
+    def context_page(
+        self, request: SchemaPageRequest | None = None, *, timeout: float | None = None
+    ) -> SchemaCatalogPage:
+        return self.schema_page("context", request, timeout=timeout)
+
+    def shape_set_page(
+        self, request: SchemaPageRequest | None = None, *, timeout: float | None = None
+    ) -> SchemaCatalogPage:
+        return self.schema_page("shape_set", request, timeout=timeout)
+
+    def ontology_page(
+        self, request: SchemaPageRequest | None = None, *, timeout: float | None = None
+    ) -> SchemaCatalogPage:
+        return self.schema_page("ontology", request, timeout=timeout)
+
+    def projection_set_page(
+        self, request: SchemaPageRequest | None = None, *, timeout: float | None = None
+    ) -> SchemaCatalogPage:
+        return self.schema_page("projection_set", request, timeout=timeout)
+
+    def semantic_derived_page(
+        self,
+        document_id: str,
+        request: SemanticDerivedPageRequest | None = None,
+        *,
+        timeout: float | None = None,
+    ) -> SemanticDerivedPage:
+        self._ensure_open()
+        request = SemanticDerivedPageRequest() if request is None else request
+        endpoint = semantic_derived_page_endpoint(document_id, request)
+        prepared = prepare_request(self._config, endpoint, None, RequestOptions(timeout=timeout))
+        return decode_semantic_derived_page(
+            self._config,
+            endpoint,
+            self._transport.execute(prepared),
+            document_id,
+            request,
+        )
+
+    def projection_rows_page(
+        self,
+        projection_set_id: str,
+        request: ProjectionRowsPageRequest | None = None,
+        *,
+        timeout: float | None = None,
+    ) -> ProjectionRowsPage:
+        self._ensure_open()
+        request = ProjectionRowsPageRequest() if request is None else request
+        endpoint = projection_rows_page_endpoint(projection_set_id, request)
+        prepared = prepare_request(self._config, endpoint, None, RequestOptions(timeout=timeout))
+        return decode_projection_rows_page(
+            self._config,
+            endpoint,
+            self._transport.execute(prepared),
+            projection_set_id,
+            request,
+        )
+
+    def catch_up_retention_generation(
+        self,
+        request: RetentionCatchUpRequest,
+        *,
+        timeout: float | None = None,
+    ) -> RetentionCatchUpSessionResponse:
+        self._ensure_open()
+        command = catch_command("prepare", request)
+        validate_timeout(timeout)
+        prepared = prepare_encoded_request(
+            self._config, command[0], command[1], RequestOptions(timeout=timeout)
+        )
+        response = self._transport.execute(prepared)
+        return catch_decode(
+            self._config, command[0], response, lambda body: catch_parse_session(body, request)
+        )
+
+    def retention_catch_up_status(
+        self,
+        request: RetentionCatchUpSessionRequest,
+        *,
+        timeout: float | None = None,
+    ) -> RetentionCatchUpSessionResponse:
+        self._ensure_open()
+        command = catch_command("status", request)
+        validate_timeout(timeout)
+        prepared = prepare_encoded_request(
+            self._config, command[0], command[1], RequestOptions(timeout=timeout)
+        )
+        response = self._transport.execute(prepared)
+        return catch_decode(
+            self._config, command[0], response, lambda body: catch_parse_session(body, request)
+        )
+
+    def advance_retention_catch_up_session(
+        self,
+        request: RetentionCatchUpSessionRequest,
+        *,
+        timeout: float | None = None,
+    ) -> RetentionCatchUpSessionResponse:
+        self._ensure_open()
+        command = catch_command("advance", request)
+        validate_timeout(timeout)
+        prepared = prepare_encoded_request(
+            self._config, command[0], command[1], RequestOptions(timeout=timeout)
+        )
+        response = self._transport.execute(prepared)
+        return catch_decode(
+            self._config, command[0], response, lambda body: catch_parse_session(body, request)
+        )
+
+    def activate_retention_catch_up_session(
+        self,
+        request: RetentionCatchUpSessionSwitchRequest,
+        *,
+        idempotency_key: str,
+        timeout: float | None = None,
+    ) -> RetentionWriteResponse:
+        self._ensure_open()
+        command = catch_command("activate", request)
+        prepared = prepare_write(self._config, command, idempotency_key, timeout)
+        response = self._transport.execute(prepared)
+        return catch_decode(
+            self._config, command[0], response, lambda body: catch_parse_switch(body, request)
+        )
+
+    def rollback_retention_catch_up_session(
+        self,
+        request: RetentionCatchUpSessionSwitchRequest,
+        *,
+        idempotency_key: str,
+        timeout: float | None = None,
+    ) -> RetentionWriteResponse:
+        self._ensure_open()
+        command = catch_command("rollback", request)
+        prepared = prepare_write(self._config, command, idempotency_key, timeout)
+        response = self._transport.execute(prepared)
+        return catch_decode(
+            self._config, command[0], response, lambda body: catch_parse_switch(body, request)
+        )
+
+    def refresh_retention_catch_up_session(
+        self,
+        request: RetentionCatchUpSessionRequest,
+        *,
+        timeout: float | None = None,
+    ) -> RetentionCatchUpResponse:
+        self._ensure_open()
+        command = catch_command("refresh", request)
+        validate_timeout(timeout)
+        prepared = prepare_encoded_request(
+            self._config, command[0], command[1], RequestOptions(timeout=timeout)
+        )
+        response = self._transport.execute(prepared)
+        return catch_decode(self._config, command[0], response, catch_parse_refresh)
+
+    def cancel_retention_catch_up_session(
+        self,
+        request: RetentionCatchUpSessionRequest,
+        *,
+        timeout: float | None = None,
+    ) -> RetentionCatchUpCancelled:
+        self._ensure_open()
+        command = catch_command("cancel", request)
+        validate_timeout(timeout)
+        prepared = prepare_encoded_request(
+            self._config, command[0], command[1], RequestOptions(timeout=timeout)
+        )
+        response = self._transport.execute(prepared)
+        return catch_decode(self._config, command[0], response, catch_parse_cancel)
+
+    def scrub_retention_generation(
+        self,
+        generation: int,
+        request: RetentionScrubRequest | None = None,
+        *,
+        timeout: float | None = None,
+    ) -> RetentionScrubResponse:
+        """Fresh base check, not a current-overlay or whole-database health proof."""
+        self._ensure_open()
+        command = scrub_command(generation, RetentionScrubRequest() if request is None else request)
+        prepared = prepare_scrub(self._config, command, timeout)
+        return decode_scrub(self._config, command, self._transport.execute(prepared), generation)
+
+    def plan_retention_reclamation(
+        self, request: RetentionReclamationPlanRequest, *, timeout: float | None = None
+    ) -> RetentionReclamationPlanResponse:
+        self._ensure_open()
+        command = plan_command(request)
+        validate_timeout(timeout)
+        prepared = prepare_encoded_request(
+            self._config, command[0], command[1], RequestOptions(timeout=timeout)
+        )
+        return decode_reclamation(
+            self._config,
+            command[0],
+            self._transport.execute(prepared),
+            lambda body: parse_plan(body, command[2]),
+        )
+
+    def reclaim_retention_generations(
+        self,
+        request: RetentionReclaimRequest,
+        *,
+        idempotency_key: str,
+        timeout: float | None = None,
+    ) -> RetentionTerminalHttpResponse:
+        self._ensure_open()
+        return self._reclamation_terminal(
+            terminal_command(request, reclaim=True), idempotency_key, timeout
+        )
+
+    def discard_failed_retention_generations(
+        self,
+        request: RetentionDiscardFailedRequest,
+        *,
+        idempotency_key: str,
+        timeout: float | None = None,
+    ) -> RetentionTerminalHttpResponse:
+        self._ensure_open()
+        return self._reclamation_terminal(
+            terminal_command(request, reclaim=False), idempotency_key, timeout
+        )
+
+    def _reclamation_terminal(
+        self, command: TerminalCommand, key: str, timeout: float | None
+    ) -> RetentionTerminalHttpResponse:
+        prepared = prepare_write(self._config, (command[0], command[1]), key, timeout)
+        return decode_reclamation(
+            self._config,
+            command[0],
+            self._transport.execute(prepared),
+            lambda body: parse_terminal(body, command),
+        )
+
+    def register_retention_generation(
+        self,
+        request: RetentionRegisterRequest,
+        *,
+        idempotency_key: str,
+        timeout: float | None = None,
+    ) -> RetentionWriteResponse:
+        return self._retention_write(
+            register_command(request), "building", None, idempotency_key, timeout
+        )
+
+    def build_retention_generation(
+        self,
+        generation: int,
+        request: RetentionBuildRequest | None = None,
+        *,
+        idempotency_key: str,
+        timeout: float | None = None,
+    ) -> RetentionWriteResponse:
+        request = RetentionBuildRequest() if request is None else request
+        return self._retention_write(
+            build_command(generation, request), "ready", generation, idempotency_key, timeout
+        )
+
+    def fail_retention_generation(
+        self,
+        generation: int,
+        request: RetentionFailRequest,
+        *,
+        idempotency_key: str,
+        timeout: float | None = None,
+    ) -> RetentionWriteResponse:
+        return self._retention_write(
+            fail_command(generation, request), "failed", generation, idempotency_key, timeout
+        )
+
+    def activate_retention_generation(
+        self,
+        generation: int,
+        request: RetentionSwitchRequest,
+        *,
+        idempotency_key: str,
+        timeout: float | None = None,
+    ) -> RetentionWriteResponse:
+        return self._retention_write(
+            switch_command(generation, request, rollback=False),
+            "active",
+            generation,
+            idempotency_key,
+            timeout,
+        )
+
+    def rollback_retention_generation(
+        self,
+        generation: int,
+        request: RetentionSwitchRequest,
+        *,
+        idempotency_key: str,
+        timeout: float | None = None,
+    ) -> RetentionWriteResponse:
+        return self._retention_write(
+            switch_command(generation, request, rollback=True),
+            "active",
+            generation,
+            idempotency_key,
+            timeout,
+        )
+
+    def _retention_write(
+        self,
+        command: tuple[Endpoint, bytes],
+        state: str,
+        generation: int | None,
+        key: str,
+        timeout: float | None,
+    ) -> RetentionWriteResponse:
+        self._ensure_open()
+        request = prepare_write(self._config, command, key, timeout)
+        response = self._transport.execute(request)
+        return decode_write(self._config, command[0], response, state, generation)
+
     def ingest(
         self,
         request: Mapping[str, Any],
@@ -101,6 +608,78 @@ class Client:
     ) -> Any:
         return self._json(
             INGEST,
+            request,
+            RequestOptions(idempotency_key=idempotency_key, timeout=timeout),
+        )
+
+    def build_index_generation(
+        self,
+        request: Mapping[str, Any],
+        *,
+        idempotency_key: str,
+        timeout: float | None = None,
+    ) -> Any:
+        return self._json(
+            BUILD_INDEX_GENERATION,
+            request,
+            RequestOptions(idempotency_key=idempotency_key, timeout=timeout),
+        )
+
+    def active_index_generation(self, index_id: str, *, timeout: float | None = None) -> Any:
+        return self._json(active_index_generation(index_id), None, RequestOptions(timeout=timeout))
+
+    def index_generation(
+        self, index_id: str, generation: int, *, timeout: float | None = None
+    ) -> Any:
+        return self._json(
+            index_generation(index_id, generation), None, RequestOptions(timeout=timeout)
+        )
+
+    def activate_index_generation(
+        self,
+        index_id: str,
+        request: Mapping[str, Any],
+        *,
+        idempotency_key: str,
+        timeout: float | None = None,
+    ) -> Any:
+        return self._index_mutation(
+            activate_index_generation(index_id), request, idempotency_key, timeout
+        )
+
+    def rollback_index_generation(
+        self,
+        index_id: str,
+        request: Mapping[str, Any],
+        *,
+        idempotency_key: str,
+        timeout: float | None = None,
+    ) -> Any:
+        return self._index_mutation(
+            rollback_index_generation(index_id), request, idempotency_key, timeout
+        )
+
+    def reclaim_index_generations(
+        self,
+        index_id: str,
+        request: Mapping[str, Any],
+        *,
+        idempotency_key: str,
+        timeout: float | None = None,
+    ) -> Any:
+        return self._index_mutation(
+            reclaim_index_generations(index_id), request, idempotency_key, timeout
+        )
+
+    def _index_mutation(
+        self,
+        endpoint: Endpoint,
+        request: Mapping[str, Any],
+        idempotency_key: str,
+        timeout: float | None,
+    ) -> Any:
+        return self._json(
+            endpoint,
             request,
             RequestOptions(idempotency_key=idempotency_key, timeout=timeout),
         )
@@ -139,15 +718,16 @@ class Client:
         seen: set[str] = set()
         emitted = 0
         for _ in range(max_pages):
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise RequestTimeoutError("query page iterator deadline expired")
+            remaining = remaining_page_time(deadline)
             page = parse_query_page(
                 self.query_page(request, timeout=min(remaining, self._config.request_timeout))
             )
+            remaining_page_time(deadline)
             if emitted + len(page.rows) > max_rows:
                 raise InvalidRequestError("query page iterator exceeded max_rows")
-            yield from page.rows
+            for row in page.rows:
+                remaining_page_time(deadline)
+                yield row
             emitted += len(page.rows)
             if page.complete:
                 return
@@ -319,6 +899,48 @@ class Client:
             self._json(get_memory_feedback(feedback_id), None, RequestOptions(timeout=timeout))
         )
 
+    def adjudicate_memory_feedback(
+        self,
+        feedback_id: str,
+        request: Mapping[str, Any],
+        *,
+        idempotency_key: str,
+        timeout: float | None = None,
+    ) -> ManagedWriteResponse:
+        return parse_managed_write_response(
+            self._json(
+                adjudicate_memory_feedback(feedback_id),
+                request,
+                RequestOptions(idempotency_key=idempotency_key, timeout=timeout),
+            )
+        )
+
+    def get_memory_feedback_adjudication(
+        self, feedback_id: str, *, timeout: float | None = None
+    ) -> MemoryFeedbackAdjudicationState:
+        return parse_memory_feedback_adjudication_state(
+            self._json(
+                get_memory_feedback_adjudication(feedback_id),
+                None,
+                RequestOptions(timeout=timeout),
+            )
+        )
+
+    def search_memory_feedback_adjudications(
+        self,
+        feedback_id: str,
+        request: Mapping[str, Any],
+        *,
+        timeout: float | None = None,
+    ) -> MemoryFeedbackAdjudicationSearchResponse:
+        return parse_memory_feedback_adjudication_search_response(
+            self._json(
+                search_memory_feedback_adjudications(feedback_id),
+                request,
+                RequestOptions(timeout=timeout),
+            )
+        )
+
     def consolidate_memory(
         self,
         request: Mapping[str, Any],
@@ -370,6 +992,46 @@ class Client:
             ACK_OUTBOX,
             request,
             RequestOptions(idempotency_key=idempotency_key, timeout=timeout),
+        )
+
+    def establish_deletion_hold(
+        self,
+        deletion_id: str,
+        approval_bearer_token: str,
+        request: Mapping[str, Any],
+        *,
+        timeout: float | None = None,
+    ) -> Any:
+        return self._json(
+            establish_deletion_hold(deletion_id),
+            request,
+            RequestOptions(approval_bearer_token=approval_bearer_token, timeout=timeout),
+        )
+
+    def get_deletion_record(
+        self,
+        deletion_id: str,
+        *,
+        timeout: float | None = None,
+    ) -> Any:
+        return self._json(
+            get_deletion_record(deletion_id),
+            None,
+            RequestOptions(timeout=timeout),
+        )
+
+    def release_deletion_hold(
+        self,
+        deletion_id: str,
+        approval_bearer_token: str,
+        request: Mapping[str, Any],
+        *,
+        timeout: float | None = None,
+    ) -> Any:
+        return self._json(
+            release_deletion_hold(deletion_id),
+            request,
+            RequestOptions(approval_bearer_token=approval_bearer_token, timeout=timeout),
         )
 
     def semantic_export(

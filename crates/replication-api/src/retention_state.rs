@@ -153,6 +153,37 @@ impl ReplicationRetentionState {
         Ok(RetentionAdmission::Installed)
     }
 
+    /// Preserve the required replica membership while invalidating every
+    /// acknowledgement imported with a restored source authority.
+    ///
+    /// Restore is an explicit authority transition even when the logical
+    /// source identity is unchanged, so it always advances the revision once.
+    pub fn reset_for_restore(&mut self, source: &ReplicationSourceState) -> Result<()> {
+        self.validate()?;
+        source.validate()?;
+        if self.lineage_id != source.seed.lineage_id
+            || self.seed_digest != source.seed.canonical_digest()
+        {
+            return Err(conflict(
+                "REPLICATION_RETENTION_IDENTITY",
+                "replication retention authority differs from restored source seed",
+            ));
+        }
+        if source.term < self.term {
+            return Err(conflict(
+                "REPLICATION_RETENTION_TERM_STALE",
+                "restored replication source term regresses retention authority",
+            ));
+        }
+        self.source_id = source.source_id.clone();
+        self.term = source.term;
+        for acknowledgement in self.replicas.values_mut() {
+            *acknowledgement = None;
+        }
+        self.revision = next_revision(self.revision)?;
+        Ok(())
+    }
+
     pub fn acknowledge(
         &mut self,
         source: &ReplicationSourceState,
@@ -375,5 +406,27 @@ mod tests {
                 .code,
             "REPLICATION_ACK_IDENTITY"
         );
+    }
+
+    #[test]
+    fn restore_reset_always_advances_once_and_clears_acknowledgements() {
+        let source = source();
+        let mut state = ReplicationRetentionState::new(&source).unwrap();
+        let replica = ReplicaId::parse("replica").unwrap();
+        state.register(replica.clone()).unwrap();
+        let ack = acknowledgement(&source, "replica");
+        state
+            .acknowledge(&source, ack.clone(), &ack.last_package_digest)
+            .unwrap();
+        let before = state.revision;
+
+        state.reset_for_restore(&source).unwrap();
+
+        assert_eq!(state.revision, before + 1);
+        assert_eq!(state.replicas.get(&replica), Some(&None));
+        assert_eq!(state.reclamation_floor().unwrap(), None);
+        let reset_again = state.revision;
+        state.reset_for_restore(&source).unwrap();
+        assert_eq!(state.revision, reset_again + 1);
     }
 }

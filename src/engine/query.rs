@@ -2,14 +2,19 @@ use super::*;
 
 mod access;
 mod authority_scan;
+mod evidence;
+mod evidence_memory;
 mod failure;
 pub(super) mod ordered_identity;
 pub(crate) mod page;
 mod planning;
+mod related_postings;
+mod related_visits;
 mod relationship_access;
 pub(super) mod result_memory;
 mod route;
 mod scalar_access;
+mod secured;
 mod storage_typed;
 
 use access::*;
@@ -18,7 +23,7 @@ use relationship_access::*;
 use scalar_access::*;
 
 pub use failure::{QUERY_FAILURE_RECEIPT_VERSION, QueryFailure};
-pub use page::QueryPageConfig;
+pub use page::{AuthorizedQueryPageResponse, QueryPageConfig};
 
 impl Database {
     pub fn query(&self, tenant: &str, request: &QueryRequest) -> Result<QueryResponse> {
@@ -172,7 +177,7 @@ impl Database {
     ) -> Result<QueryResponse> {
         response.plan.result_admitted_bytes = Some(usize::MAX);
         response.plan.result_retained_bytes = Some(usize::MAX);
-        let retained = memory.admit_response(&response)?;
+        let retained = memory.admit_query_response(&response)?;
         response.plan.result_admitted_bytes = Some(memory.bytes());
         response.plan.result_retained_bytes = Some(retained);
         response._result_memory = Some(memory.finish());
@@ -415,7 +420,7 @@ pub(super) fn scan_query_statistics(
                 .filter(|item| {
                     predicates
                         .iter()
-                        .all(|predicate| evidence_predicate_matches(item, predicate))
+                        .all(|predicate| evidence::metadata_predicate_upper_bound(item, predicate))
                 })
                 .count(),
         }
@@ -463,7 +468,7 @@ pub(super) fn scan_query_statistics(
                                 .all(|predicate| claim_predicate_matches(claim, predicate))
                     })
                     .count() as u64;
-            let estimated_cost = estimated_index_lookup_cost(estimated_rows);
+            let estimated_cost = scalar_lookup_cost(&spec, estimated_rows);
             access_paths.push(AccessPathCandidate {
                 method: spec.method,
                 entity: spec.entity,
@@ -588,20 +593,25 @@ pub(super) fn catalog_query_statistics(
             if spec.watermark < query.snapshot {
                 continue;
             }
-            let estimated_rows = catalog_access_rows(
-                &state.catalog.statistics,
-                tenant,
-                statistics_domain(spec.entity),
-                query,
-                &spec.constraint,
-            );
+            let domain = statistics_domain(spec.entity);
+            let statistics = &state.catalog.statistics;
+            let estimated_rows = match (&spec.membership_keys, &spec.constraint) {
+                (Some(keys), AccessConstraint::Predicate { ordinal }) => {
+                    let field = &predicate_at(query, *ordinal)
+                        .expect("derived predicate ordinal")
+                        .field;
+                    membership_posting_rows(statistics, tenant, domain, field, keys)
+                }
+                _ => catalog_access_rows(statistics, tenant, domain, query, &spec.constraint),
+            };
+            let estimated_cost = scalar_lookup_cost(&spec, estimated_rows);
             access_paths.push(AccessPathCandidate {
                 method: spec.method,
                 entity: spec.entity,
                 alias: spec.alias,
                 constraint: spec.constraint,
                 estimated_rows,
-                estimated_cost: estimated_index_lookup_cost(estimated_rows),
+                estimated_cost,
                 watermark: spec.watermark,
             });
         }
@@ -757,6 +767,13 @@ const fn statistics_domain(entity: EntityKind) -> StatisticsDomain {
     }
 }
 
+fn scalar_lookup_cost(spec: &ScalarAccessSpec, estimated_rows: u64) -> u64 {
+    match &spec.membership_keys {
+        Some(keys) => (keys.len() as u64).saturating_add(estimated_rows.div_ceil(16)),
+        None => estimated_index_lookup_cost(estimated_rows),
+    }
+}
+
 fn estimated_index_lookup_cost(estimated_rows: u64) -> u64 {
     1_u64.saturating_add(estimated_rows.div_ceil(16))
 }
@@ -878,6 +895,15 @@ pub(super) fn catalog_predicate_rows(
     predicate: &BoundPredicate,
 ) -> u64 {
     match predicate.operator {
+        PredicateOperator::In => predicate
+            .value
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|member| {
+                statistics.frequency(tenant, domain, &predicate.field, &statistics_value(member))
+            })
+            .fold(0, u64::saturating_add),
         PredicateOperator::Equal => statistics.frequency(
             tenant,
             domain,
@@ -933,23 +959,12 @@ fn ordered_catalog_frequency(
 
 pub(super) fn query_scalar_key(predicate: &BoundPredicate) -> Option<(String, String)> {
     if predicate.operator != PredicateOperator::Equal
-        || !matches!(predicate.field.as_str(), "id" | "kind")
-            && predicate
-                .field
-                .strip_prefix("attr.")
-                .is_none_or(|name| name.is_empty())
+        || !resource_scalar_field(&predicate.field)
+        || is_float_zero(&predicate.value)
     {
         return None;
     }
-    let value = match &predicate.value {
-        serde_json::Value::String(value) => value.clone(),
-        serde_json::Value::Number(value) => value.to_string(),
-        serde_json::Value::Bool(value) => value.to_string(),
-        serde_json::Value::Null | serde_json::Value::Array(_) | serde_json::Value::Object(_) => {
-            return None;
-        }
-    };
-    Some((predicate.field.clone(), value))
+    Some((predicate.field.clone(), scalar_value(&predicate.value)?))
 }
 
 pub(super) struct EngineQueryStatistics<'a> {
@@ -1057,15 +1072,9 @@ pub(super) fn execute_bound_query(
         .as_ref()
         .is_some_and(|relationship| relationship.kind == RelationshipKind::EvidencedBy)
     {
-        return execute_evidence_query(
-            state,
-            tenant,
-            query,
-            started,
-            deadline,
-            limits,
-            result_memory,
-        );
+        return Err(Error::Conflict(
+            "Evidence query requires the fixed authority dispatcher".into(),
+        ));
     }
     if query.relationship.is_some() {
         return execute_relationship_query(state, tenant, query, physical_plan, context);
@@ -1272,7 +1281,9 @@ pub(super) fn index_query_for_access(
                 PredicateOperator::LessThanOrEqual => (None, Some(value), false, true),
                 PredicateOperator::GreaterThan => (Some(value), None, false, false),
                 PredicateOperator::GreaterThanOrEqual => (Some(value), None, true, false),
-                PredicateOperator::Equal | PredicateOperator::StartsWith => return None,
+                PredicateOperator::Equal
+                | PredicateOperator::StartsWith
+                | PredicateOperator::In => return None,
             };
             Some((
                 IndexQuery::Range {
@@ -1675,128 +1686,6 @@ pub(super) fn execute_relationship_query(
     })
 }
 
-pub(super) fn execute_evidence_query(
-    state: &State,
-    tenant: &str,
-    query: &BoundQuery,
-    started: Instant,
-    deadline: Duration,
-    limits: QueryExecutionLimits,
-    result_memory: &result_memory::QueryResultMemory,
-) -> Result<QueryExecution> {
-    let relationship = query
-        .relationship
-        .as_ref()
-        .ok_or_else(|| Error::InvalidInput("evidence relationship plan is missing".into()))?;
-    if query.entity != EntityKind::Claim
-        || relationship.entity != EntityKind::Evidence
-        || relationship.kind != RelationshipKind::EvidencedBy
-    {
-        return Err(Error::InvalidInput(
-            "evidence relationship plan has incompatible endpoint types".into(),
-        ));
-    }
-    let right_predicates: Vec<_> = query
-        .predicates
-        .iter()
-        .filter(|predicate| predicate.alias == relationship.alias)
-        .collect();
-    let left_predicates: Vec<_> = query
-        .predicates
-        .iter()
-        .filter(|predicate| predicate.alias == query.primary_alias)
-        .collect();
-    let mut scanned_rows = 0_usize;
-    let mut join_build_rows = 0_usize;
-    let mut evidence_by_id = BTreeMap::new();
-    for evidence in state.knowledge.evidence.values() {
-        query_deadline(started, deadline)?;
-        if evidence.tenant_id != tenant {
-            continue;
-        }
-        consume_query_scan(&mut scanned_rows, limits.max_scan_rows)?;
-        if evidence.commit_seq > query.snapshot
-            || !right_predicates
-                .iter()
-                .all(|predicate| evidence_predicate_matches(evidence, predicate))
-        {
-            continue;
-        }
-        join_build_rows = join_build_rows
-            .checked_add(1)
-            .ok_or_else(query_budget_exceeded)?;
-        if join_build_rows > limits.max_join_build_rows {
-            return Err(query_budget_exceeded());
-        }
-        evidence_by_id.insert(evidence.id.clone(), evidence);
-    }
-
-    let mut claims = Vec::new();
-    for claim in &state.knowledge.claim_versions {
-        query_deadline(started, deadline)?;
-        if claim.tenant_id != tenant {
-            continue;
-        }
-        consume_query_scan(&mut scanned_rows, limits.max_scan_rows)?;
-        if claim.visible_at(query.snapshot, query.valid_time)
-            && left_predicates
-                .iter()
-                .all(|predicate| claim_predicate_matches(claim, predicate))
-        {
-            claims.push(claim);
-        }
-    }
-    claims.sort_by(|left, right| left.id.cmp(&right.id));
-
-    let mut collector =
-        result_memory::QueryRowCollector::new(query, limits.max_sort_rows, result_memory)?;
-    let mut join_probe_rows = 0_usize;
-    for claim in claims {
-        let mut evidence_ids = claim.evidence_ids.clone();
-        evidence_ids.sort();
-        evidence_ids.dedup();
-        for evidence_id in evidence_ids {
-            query_deadline(started, deadline)?;
-            join_probe_rows = join_probe_rows
-                .checked_add(1)
-                .ok_or_else(query_budget_exceeded)?;
-            let Some(evidence) = evidence_by_id.get(&evidence_id) else {
-                continue;
-            };
-            // The map is not itself an authorization proof: recheck both the
-            // tenant and the claim-owned reference immediately before output.
-            if evidence.tenant_id != tenant || !claim.evidence_ids.contains(&evidence.id) {
-                continue;
-            }
-            if query.aggregate_count {
-                collector.increment_count()?;
-            } else {
-                let logical_id = format!("{}\0{}", claim.id, evidence.id);
-                collector.push_pair(&logical_id, claim, *evidence, || {
-                    project_evidence_row(claim, evidence, query)
-                })?;
-            }
-        }
-    }
-    let (rows, result_memory) = collector.finish()?;
-    let (rows, sort_rows) = finalize_query_rows(rows, query, limits.max_sort_rows)?;
-    Ok(QueryExecution {
-        rows,
-        result_memory,
-        scanned_rows,
-        join_build_rows,
-        join_probe_rows,
-        path_frontier_rows: 0,
-        expanded_edges: 0,
-        sort_rows,
-        actual_access_operator: None,
-        candidate_rows: None,
-        candidate_rows_by_path: Vec::new(),
-        degraded: false,
-        degradation_reason: None,
-    })
-}
-
 pub(super) fn execute_resource_then_claim_relationship(
     state: &State,
     tenant: &str,
@@ -1989,9 +1878,9 @@ pub(super) fn execute_related_query(
     if claims.len() > limits.max_join_build_rows {
         return Err(query_budget_exceeded());
     }
-    let mut by_identity: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    let mut by_identity: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
     for (index, claim) in claims.iter().enumerate() {
-        for identity in claim_relationship_identities(claim) {
+        for identity in related_postings::identities(claim).into_iter().flatten() {
             by_identity.entry(identity).or_default().push(index);
         }
     }
@@ -2008,8 +1897,7 @@ pub(super) fn execute_related_query(
             continue;
         }
         let mut queue = VecDeque::from([(start_index, 0_u8)]);
-        let mut visited = BTreeSet::from([(start_index, 0_u8)]);
-        let mut emitted = BTreeSet::new();
+        let mut visits = related_visits::Visits::new(start_index, relationship.max_hops)?;
         path_frontier_rows = path_frontier_rows
             .checked_add(1)
             .ok_or_else(query_budget_exceeded)?;
@@ -2022,25 +1910,13 @@ pub(super) fn execute_related_query(
                 continue;
             }
             let next_depth = depth + 1;
-            let mut neighbors = BTreeSet::new();
-            for identity in claim_relationship_identities(claims[current_index]) {
-                if let Some(indexes) = by_identity.get(&identity) {
-                    for neighbor in indexes {
-                        expanded_edges = expanded_edges
-                            .checked_add(1)
-                            .ok_or_else(query_budget_exceeded)?;
-                        if expanded_edges > limits.max_expanded_edges {
-                            return Err(query_budget_exceeded());
-                        }
-                        if *neighbor != current_index {
-                            neighbors.insert(*neighbor);
-                        }
-                    }
-                }
-            }
+            let postings = related_postings::identities(claims[current_index])
+                .map(|id| id.and_then(|key| by_identity.get(key)).map(Vec::as_slice));
+            let neighbors = related_postings::Neighbors::new(current_index, postings);
+            neighbors.charge(&mut expanded_edges, limits.max_expanded_edges)?;
             for neighbor in neighbors {
-                if neighbor != start_index
-                    && emitted.insert(neighbor)
+                let step = visits.record(neighbor, next_depth, |_| Ok(()))?;
+                if step.emit
                     && right_predicates
                         .iter()
                         .all(|predicate| claim_predicate_matches(claims[neighbor], predicate))
@@ -2057,7 +1933,7 @@ pub(super) fn execute_related_query(
                         })?;
                     }
                 }
-                if next_depth < relationship.max_hops && visited.insert((neighbor, next_depth)) {
+                if step.enqueue {
                     path_frontier_rows = path_frontier_rows
                         .checked_add(1)
                         .ok_or_else(query_budget_exceeded)?;
@@ -2300,6 +2176,13 @@ pub(super) fn predicate_matches(
     };
     match predicate.operator {
         PredicateOperator::Equal => value == &predicate.value,
+        PredicateOperator::In => {
+            !value.is_null()
+                && predicate
+                    .value
+                    .as_array()
+                    .is_some_and(|members| members.contains(value))
+        }
         PredicateOperator::StartsWith => value
             .as_str()
             .zip(predicate.value.as_str())
@@ -2341,7 +2224,7 @@ pub(super) fn ordered_predicate_matches(
         PredicateOperator::LessThanOrEqual => order.is_le(),
         PredicateOperator::GreaterThan => order.is_gt(),
         PredicateOperator::GreaterThanOrEqual => order.is_ge(),
-        PredicateOperator::Equal | PredicateOperator::StartsWith => false,
+        PredicateOperator::Equal | PredicateOperator::StartsWith | PredicateOperator::In => false,
     })
 }
 
@@ -2380,6 +2263,7 @@ pub(super) fn project_resource(
 pub(super) fn claim_field(claim: &Claim, field: &str) -> Option<serde_json::Value> {
     match field {
         "id" => Some(claim.id.clone().into()),
+        "tenant_id" => Some(claim.tenant_id.clone().into()),
         "subject" => Some(claim.subject.clone().into()),
         "predicate" => Some(claim.predicate.clone().into()),
         "object" => serde_json::to_value(&claim.object).ok(),
@@ -2388,7 +2272,21 @@ pub(super) fn claim_field(claim: &Claim, field: &str) -> Option<serde_json::Valu
         "valid_to" => Some(claim.valid_to.map_or(serde_json::Value::Null, Into::into)),
         "system_from" => Some(claim.system_from.into()),
         "system_to" => Some(claim.system_to.map_or(serde_json::Value::Null, Into::into)),
-        _ => None,
+        "evidence_ids" => serde_json::to_value(&claim.evidence_ids).ok(),
+        "confidence" => serde_json::to_value(claim.confidence).ok(),
+        "text" => Some(claim.text.clone().into()),
+        "embedding" => serde_json::to_value(&claim.embedding).ok(),
+        "observation_id" => Some(claim.observation_id.clone().into()),
+        "attributes" => serde_json::to_value(&claim.attributes).ok(),
+        "superseded_by" => Some(
+            claim
+                .superseded_by
+                .clone()
+                .map_or(serde_json::Value::Null, Into::into),
+        ),
+        _ => field
+            .strip_prefix("attr.")
+            .and_then(|name| claim.attributes.get(name).cloned()),
     }
 }
 

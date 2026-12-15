@@ -1,11 +1,24 @@
 use cognivium_common::{Result, StableError};
 use cognivium_index_api::{
-    ArtifactManifestSeed, ArtifactOpenMode, ArtifactStore, ExternalPublishedArtifacts,
-    IndexBuildMode, IndexDeltaSource, IndexDescriptor, IndexProvider, descriptor_digest,
+    ArtifactManifestSeed, ArtifactOpenMode, ArtifactStore, ExternalIndexBuildOutput,
+    ExternalIndexBuilder, ExternalPublishedArtifacts, ExternalWorkspaceUsage, IndexBuildMode,
+    IndexDeltaSource, IndexDescriptor, IndexProvider, descriptor_digest,
 };
 use std::time::Instant;
 
 use crate::IndexMemoryRuntime;
+
+/// Provider output coupled to a physical publisher-owned transaction value.
+///
+/// The runtime deliberately knows nothing about the transaction value. This
+/// keeps plan validation, peak-memory admission, provider execution, receipt
+/// validation and metrics identical for plaintext and encrypted publishers.
+#[derive(Debug)]
+pub struct ExternalBuildPublication<T> {
+    pub publication: T,
+    pub output: ExternalIndexBuildOutput,
+    pub workspace: ExternalWorkspaceUsage,
+}
 
 impl IndexMemoryRuntime {
     pub fn build_external_and_publish(
@@ -17,6 +30,46 @@ impl IndexMemoryRuntime {
         seed: ArtifactManifestSeed,
         source: &mut dyn IndexDeltaSource,
     ) -> Result<ExternalPublishedArtifacts> {
+        let published = self.build_external_with(
+            provider,
+            descriptor,
+            normalized_config,
+            seed,
+            source,
+            |seed, source, plan, builder| {
+                let published = store.publish_external(seed, source, plan, builder)?;
+                Ok(ExternalBuildPublication {
+                    publication: published.manifest,
+                    output: published.output,
+                    workspace: published.workspace,
+                })
+            },
+        )?;
+        Ok(ExternalPublishedArtifacts {
+            manifest: published.publication,
+            output: published.output,
+            workspace: published.workspace,
+        })
+    }
+
+    /// Runs one External provider build while delegating only physical
+    /// publication to the caller. The closure is invoked after every
+    /// deterministic binding check and after the provider peak-memory
+    /// reservation has succeeded.
+    pub fn build_external_with<T>(
+        &self,
+        provider: &dyn IndexProvider,
+        descriptor: IndexDescriptor,
+        normalized_config: &[u8],
+        seed: ArtifactManifestSeed,
+        source: &mut dyn IndexDeltaSource,
+        publish: impl FnOnce(
+            ArtifactManifestSeed,
+            &mut dyn IndexDeltaSource,
+            cognivium_index_api::ExternalBuildPlan,
+            Box<dyn ExternalIndexBuilder>,
+        ) -> Result<ExternalBuildPublication<T>>,
+    ) -> Result<ExternalBuildPublication<T>> {
         let started = Instant::now();
         let mut source = crate::observed_source::ObservedSource::new(source);
         let result = (|| {
@@ -66,7 +119,7 @@ impl IndexMemoryRuntime {
                 .validate(source_shape)?;
             let _reservation = self.reserve(plan.memory)?;
             let builder = provider.create_external(descriptor, normalized_config, plan)?;
-            let published = store.publish_external(seed, &mut source, plan, builder)?;
+            let published = publish(seed, &mut source, plan, builder)?;
             published.output.receipt.validate(source_shape, plan)?;
             published
                 .workspace

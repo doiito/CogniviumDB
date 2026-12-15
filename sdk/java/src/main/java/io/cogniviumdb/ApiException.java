@@ -55,6 +55,11 @@ public final class ApiException extends Exception {
         return rawBody.clone();
     }
 
+    /** Known bounded observations only; parsing errors never replace this API error. */
+    public RetentionBuildProgress retentionBuildProgress() throws ClientException {
+        return RetentionWriteCodec.progress(details.get("retention_build_progress_v1"));
+    }
+
     @Override
     public String toString() {
         return "CogniviumDB HTTP " + status + " " + code + " (trace " + traceId + ")";

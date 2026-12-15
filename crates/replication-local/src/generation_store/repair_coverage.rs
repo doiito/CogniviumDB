@@ -337,25 +337,25 @@ fn limit(message: impl Into<String>) -> StableError {
 
 #[cfg(test)]
 mod tests {
-    use std::{fs, io::Write};
+    use std::{
+        fs,
+        io::Write,
+        time::{Duration, SystemTime},
+    };
 
     use super::*;
 
     #[test]
-    fn member_identity_detects_same_length_changes_in_constant_space() {
+    fn member_identity_detects_same_length_replacement_in_constant_space() {
         let root_parent = Path::new(env!("CARGO_MANIFEST_DIR")).join("target-test-data");
         fs::create_dir_all(&root_parent).unwrap();
         let temporary = tempfile::tempdir_in(root_parent).unwrap();
         fs::create_dir(temporary.path().join("database")).unwrap();
-        fs::write(temporary.path().join("database/data.bin"), b"payload").unwrap();
+        let path = temporary.path().join("database/data.bin");
+        fs::write(&path, b"payload").unwrap();
         assert!(std::mem::size_of::<RepairAttemptCoverage>() < 512);
         let governor = DeviceIoGovernor::new(Default::default()).unwrap();
-        let identity = named_identity(
-            &temporary.path().join("database/data.bin"),
-            &governor,
-            IoContext::maintenance(),
-        )
-        .unwrap();
+        let identity = named_identity(&path, &governor, IoContext::maintenance()).unwrap();
         let before = member_identity_digest(
             &Digest::blake3(b"before"),
             &Digest::blake3(b"execution"),
@@ -364,26 +364,14 @@ mod tests {
             "database/data.bin",
             &identity,
         );
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .open(temporary.path().join("database/data.bin"))
-            .unwrap();
-        file.write_all(b"P").unwrap();
-        file.sync_all().unwrap();
-        let changed = named_identity(
-            &temporary.path().join("database/data.bin"),
-            &governor,
-            IoContext::maintenance(),
-        )
-        .unwrap();
+        let replacement = temporary.path().join("database/replacement.bin");
+        fs::write(&replacement, b"Payload").unwrap();
+        #[cfg(not(unix))]
+        fs::remove_file(&path).unwrap();
+        fs::rename(replacement, &path).unwrap();
+        let changed = named_identity(&path, &governor, IoContext::maintenance()).unwrap();
         assert!(
-            require_named_identity(
-                &temporary.path().join("database/data.bin"),
-                identity,
-                &governor,
-                IoContext::maintenance(),
-            )
-            .is_err()
+            require_named_identity(&path, identity, &governor, IoContext::maintenance(),).is_err()
         );
         let after = member_identity_digest(
             &Digest::blake3(b"before"),
@@ -394,6 +382,25 @@ mod tests {
             &changed,
         );
         assert_ne!(before, after);
+    }
+
+    #[test]
+    fn member_identity_detects_metadata_visible_same_length_write() {
+        let root_parent = Path::new(env!("CARGO_MANIFEST_DIR")).join("target-test-data");
+        fs::create_dir_all(&root_parent).unwrap();
+        let temporary = tempfile::tempdir_in(root_parent).unwrap();
+        let path = temporary.path().join("data.bin");
+        fs::write(&path, b"payload").unwrap();
+        let governor = DeviceIoGovernor::new(Default::default()).unwrap();
+        let identity = named_identity(&path, &governor, IoContext::maintenance()).unwrap();
+        let mut file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+        file.write_all(b"P").unwrap();
+        file.sync_all().unwrap();
+        file.set_modified(SystemTime::now() + Duration::from_secs(1))
+            .unwrap();
+        assert!(
+            require_named_identity(&path, identity, &governor, IoContext::maintenance(),).is_err()
+        );
     }
 
     #[test]

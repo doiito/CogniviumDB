@@ -4,7 +4,7 @@ use crate::{
 };
 use cognivium_common::{Result, StableError, checksum, stream_io::DigestReader};
 use cognivium_page_codec::{PageCodecDecoderPool, PageCodecKey};
-use cognivium_resource_governor::{DeviceIoGovernor, IoContext, stream_io::GovernedReader};
+use cognivium_resource_governor::{DeviceIoGovernor, IoContext};
 use std::{
     io::{BufReader, Read},
     path::Path,
@@ -88,10 +88,36 @@ pub fn visit_with_resources(
     descriptor: &PackDescriptor,
     config: &RecoveryPackConfig,
     resources: RecoveryPackResources<'_>,
-    mut visitor: impl FnMut(u64, &[u8]) -> Result<()>,
+    visitor: impl FnMut(u64, &[u8]) -> Result<()>,
 ) -> Result<PackInspection> {
+    let io = resources.io();
+    io.check_deadline()?;
     config.validate()?;
     validate_descriptor(descriptor, config)?;
+    let decoders = prepare_decoders(descriptor, config, resources)?;
+    crate::namespace::ensure_directory(directory, io)?;
+    let path = files::descriptor_path(directory, &descriptor.file_name)?;
+    let verified = crate::namespace::verified_open(&path, false, io)?;
+    if verified.bytes != descriptor.bytes {
+        return Err(format::corrupt(
+            "recovery pack length differs from descriptor",
+        ));
+    }
+    let governed = io.reader(verified.file);
+    visit_stream(
+        BufReader::with_capacity(64 * 1024, governed),
+        descriptor,
+        config,
+        decoders,
+        visitor,
+    )
+}
+
+pub(crate) fn prepare_decoders(
+    descriptor: &PackDescriptor,
+    config: &RecoveryPackConfig,
+    resources: RecoveryPackResources<'_>,
+) -> Result<PageCodecDecoderPool> {
     let mut decoders = PageCodecDecoderPool::with_runtime(resources.page_codecs.clone());
     if let Some(key) = descriptor_codec(descriptor.compression)
         && descriptor.compressed_pages > 0
@@ -105,31 +131,18 @@ pub fn visit_with_resources(
             .prepare(key, maximum_decoded)
             .map_err(codec_error)?;
     }
-    crate::namespace::ensure_directory(
-        directory,
-        resources.device_io,
-        resources.context,
-        resources.namespace_counters,
-    )?;
-    let path = files::descriptor_path(directory, &descriptor.file_name)?;
-    let verified = crate::namespace::verified_open(
-        &path,
-        false,
-        resources.device_io,
-        resources.context,
-        resources.namespace_counters,
-    )?;
-    if verified.bytes != descriptor.bytes {
-        return Err(format::corrupt(
-            "recovery pack length differs from descriptor",
-        ));
-    }
-    let governed = GovernedReader::new(
-        verified.file,
-        resources.device_io.clone(),
-        resources.context,
-    );
-    let mut reader = DigestReader::new(BufReader::with_capacity(64 * 1024, governed));
+    Ok(decoders)
+}
+
+/// Shared logical parser for plaintext files and authenticated encrypted views.
+pub(crate) fn visit_stream<R: Read>(
+    source: R,
+    descriptor: &PackDescriptor,
+    config: &RecoveryPackConfig,
+    mut decoders: PageCodecDecoderPool,
+    mut visitor: impl FnMut(u64, &[u8]) -> Result<()>,
+) -> Result<PackInspection> {
+    let mut reader = DigestReader::new(source);
     let mut header_bytes = [0; format::FILE_HEADER_BYTES];
     reader
         .read_exact(&mut header_bytes)
@@ -262,7 +275,7 @@ pub fn visit_with_resources(
     })
 }
 
-fn validate_descriptor(d: &PackDescriptor, config: &RecoveryPackConfig) -> Result<()> {
+pub(crate) fn validate_descriptor(d: &PackDescriptor, config: &RecoveryPackConfig) -> Result<()> {
     let empty = d.record_count == 0;
     if d.format_version != format::FORMAT_VERSION
         || files::parse_pack_name(&d.file_name).is_none()

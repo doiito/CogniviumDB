@@ -16,6 +16,14 @@ pub struct OwnedFileLock {
 }
 
 impl OwnedFileLock {
+    pub fn acquire(file: File, mode: FileLockMode) -> std::io::Result<Self> {
+        match mode {
+            FileLockMode::Shared => file.lock_shared()?,
+            FileLockMode::Exclusive => file.lock()?,
+        }
+        Ok(Self { file })
+    }
+
     pub fn try_acquire(file: File, mode: FileLockMode) -> Result<Self, TryLockError> {
         match mode {
             FileLockMode::Shared => file.try_lock_shared()?,
@@ -103,5 +111,30 @@ mod tests {
         let writer = OwnedFileLock::try_acquire(open(&path), FileLockMode::Exclusive).unwrap();
         drop(writer);
         drop(duplicate);
+    }
+
+    #[test]
+    fn blocking_owner_waits_for_the_previous_logical_owner() {
+        use std::sync::{Arc, Barrier};
+
+        let (_directory, path) = fixture();
+        let owner = OwnedFileLock::acquire(open(&path), FileLockMode::Exclusive).unwrap();
+        let started = Arc::new(Barrier::new(2));
+        let completed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        std::thread::scope(|scope| {
+            let child_started = Arc::clone(&started);
+            let child_completed = Arc::clone(&completed);
+            let path = path.clone();
+            scope.spawn(move || {
+                child_started.wait();
+                let waiting = OwnedFileLock::acquire(open(&path), FileLockMode::Exclusive).unwrap();
+                child_completed.store(true, std::sync::atomic::Ordering::Release);
+                drop(waiting);
+            });
+            started.wait();
+            assert!(!completed.load(std::sync::atomic::Ordering::Acquire));
+            drop(owner);
+        });
+        assert!(completed.load(std::sync::atomic::Ordering::Acquire));
     }
 }

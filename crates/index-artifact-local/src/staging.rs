@@ -1,8 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use cognivium_common::Result;
-use cognivium_common::SharedMemoryBudget;
+use cognivium_common::{Deadline, Result, SharedMemoryBudget};
 use cognivium_resource_governor::IoContext;
 use cognivium_resource_governor::directory_cleanup::{
     CleanupEvent, FLAT_CLEANUP_MEMORY_BYTES, FlatCleanupPolicy, remove_flat_directory,
@@ -17,7 +16,7 @@ use crate::{
 pub(crate) const DIRECTORY: &str = "staging";
 const BUILD_PREFIX: &str = "build-";
 const LEGACY_PREFIX: &str = ".tmp-";
-const LAYOUT_MARKER_DIRECTORY: &str = ".layout-v1";
+pub(crate) const LAYOUT_MARKER_DIRECTORY: &str = ".layout-v1";
 const MAX_STAGING_DIRECTORIES: usize = 4_096;
 const MAX_STAGING_MEMBER_ENTRIES: usize = MAX_ARTIFACT_FILES + 1;
 
@@ -35,13 +34,31 @@ pub(crate) struct OwnedStaging<'a> {
 
 impl<'a> OwnedStaging<'a> {
     pub(crate) fn create(store: &'a LocalArtifactStore, context: IoContext) -> Result<Self> {
+        Self::create_inner(store, context, None)
+    }
+
+    pub(crate) fn create_until(
+        store: &'a LocalArtifactStore,
+        context: IoContext,
+        deadline: Deadline,
+    ) -> Result<Self> {
+        Self::create_inner(store, context, Some(deadline))
+    }
+
+    fn create_inner(
+        store: &'a LocalArtifactStore,
+        context: IoContext,
+        deadline: Option<Deadline>,
+    ) -> Result<Self> {
         let cleanup_memory = store
             .load_memory
             .reserve_reconcile(FLAT_CLEANUP_MEMORY_BYTES)?
             .into_prepaid_budget();
         let parent = store.root.join(DIRECTORY);
         let path = parent.join(format!("{BUILD_PREFIX}{}", Uuid::now_v7()));
-        crate::io::metadata(&store.device_io, context, || fs::create_dir(&path))?;
+        crate::io::metadata_with_deadline(&store.device_io, context, deadline, || {
+            fs::create_dir(&path)
+        })?;
         let staging = Self {
             store,
             path,
@@ -49,7 +66,7 @@ impl<'a> OwnedStaging<'a> {
             cleanup_memory,
             installed: false,
         };
-        crate::io::sync_directory(&parent, &store.device_io, context)?;
+        crate::io::sync_directory_with_deadline(&parent, &store.device_io, context, deadline)?;
         Ok(staging)
     }
 
@@ -57,8 +74,31 @@ impl<'a> OwnedStaging<'a> {
     /// On any error the original Drop cleanup remains armed, including rename
     /// uncertainty and failure of either parent synchronization.
     pub(crate) fn install(mut self, final_path: &Path) -> Result<()> {
+        self.install_inner(final_path, None)
+    }
+
+    pub(crate) fn install_until(mut self, final_path: &Path, deadline: Deadline) -> Result<()> {
+        self.install_inner(final_path, Some(deadline))
+    }
+
+    fn install_inner(&mut self, final_path: &Path, deadline: Option<Deadline>) -> Result<()> {
         self.store
-            .install_staging(&self.path, final_path, self.context)?;
+            .install_staging(&self.path, final_path, self.context, deadline)?;
+        self.installed = true;
+        Ok(())
+    }
+
+    /// Deterministically removes an unpublished staging generation. Drop
+    /// remains armed when cleanup fails, so callers never mistake an
+    /// uncertain candidate for a clean rollback.
+    pub(crate) fn discard(mut self) -> Result<()> {
+        cleanup_directory(
+            &self.path,
+            self.store,
+            self.context,
+            &self.cleanup_memory,
+            |_| Ok(()),
+        )?;
         self.installed = true;
         Ok(())
     }
@@ -84,13 +124,25 @@ impl LocalArtifactStore {
         reconcile::initialize(self)
     }
 
-    fn install_staging(&self, staging: &Path, final_path: &Path, context: IoContext) -> Result<()> {
-        #[cfg(test)]
+    fn install_staging(
+        &self,
+        staging: &Path,
+        final_path: &Path,
+        context: IoContext,
+        deadline: Option<Deadline>,
+    ) -> Result<()> {
+        #[cfg(any(test, feature = "fault-injection"))]
         self.maybe_fail(crate::PublishFailurePoint::TemporaryDirectorySync)?;
-        crate::io::sync_directory(staging, &self.device_io, context)?;
-        #[cfg(test)]
+        crate::io::sync_directory_with_deadline(staging, &self.device_io, context, deadline)?;
+        #[cfg(any(test, feature = "fault-injection"))]
         self.maybe_fail(crate::PublishFailurePoint::Rename)?;
-        if !crate::io::rename_no_replace(staging, final_path, &self.device_io, context)? {
+        if !crate::io::rename_no_replace_with_deadline(
+            staging,
+            final_path,
+            &self.device_io,
+            context,
+            deadline,
+        )? {
             return Err(error(
                 "ARTIFACT_EXISTS",
                 "published artifact generation is immutable",
@@ -99,17 +151,27 @@ impl LocalArtifactStore {
 
         let generations = self.root.join("generations");
         let staging_parent = self.root.join(DIRECTORY);
-        #[cfg(test)]
+        #[cfg(any(test, feature = "fault-injection"))]
         self.maybe_fail(crate::PublishFailurePoint::ParentDirectorySync)
             .inspect_err(|_| self.quarantine_uncertain_install(final_path, context))?;
-        if let Err(value) = crate::io::sync_directory(&generations, &self.device_io, context) {
+        if let Err(value) = crate::io::sync_directory_with_deadline(
+            &generations,
+            &self.device_io,
+            context,
+            deadline,
+        ) {
             self.quarantine_uncertain_install(final_path, context);
             return Err(value);
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "fault-injection"))]
         self.maybe_fail(crate::PublishFailurePoint::StagingDirectorySync)
             .inspect_err(|_| self.quarantine_uncertain_install(final_path, context))?;
-        if let Err(value) = crate::io::sync_directory(&staging_parent, &self.device_io, context) {
+        if let Err(value) = crate::io::sync_directory_with_deadline(
+            &staging_parent,
+            &self.device_io,
+            context,
+            deadline,
+        ) {
             self.quarantine_uncertain_install(final_path, context);
             return Err(value);
         }

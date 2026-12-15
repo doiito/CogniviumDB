@@ -8,21 +8,65 @@ pub(super) struct IndexSyncFailure {
     pub(super) reason_code: String,
 }
 
+struct IndexCommitProjection {
+    claims: Vec<IndexDelta>,
+    resources: Vec<IndexDelta>,
+    memories: Vec<IndexDelta>,
+    sparse: Option<Result<sparse_generation::OnlineSparseBatch>>,
+}
+
 pub(super) fn sync_indexes(
     indexes: &Mutex<RetainedIndexHandles>,
     state: &State,
     seq: u64,
     learned_sparse_runtime: Option<&learned_sparse::LearnedSparseRuntime>,
 ) -> Result<Vec<IndexSyncFailure>> {
-    let claims = claim_deltas(state, seq)?;
-    let resources = resource_deltas(state, seq)?;
-    let memories = memory_deltas(state, seq)?;
     let has_sparse = indexes
         .lock()
         .map_err(lock_error)?
         .keys()
         .any(|(index_id, _)| index_id.as_str() == "claim-sparse");
-    let sparse_batch = has_sparse.then(|| {
+    let projection =
+        prepare_index_commit_projection(state, seq, learned_sparse_runtime, has_sparse)?;
+    let indexes = indexes.lock().map_err(lock_error)?;
+    apply_index_commit_projection(
+        &projection,
+        seq,
+        learned_sparse_runtime,
+        indexes
+            .iter()
+            .map(|((index_id, generation), index)| (index_id, *generation, index)),
+    )
+}
+
+pub(in crate::engine::indexes) fn sync_index_handles<'a>(
+    state: &State,
+    seq: u64,
+    learned_sparse_runtime: Option<&learned_sparse::LearnedSparseRuntime>,
+    has_sparse: bool,
+    indexes: impl IntoIterator<
+        Item = (
+            &'a IndexId,
+            Generation,
+            &'a Arc<dyn cognivium_index_api::MutableIndex>,
+        ),
+    >,
+) -> Result<Vec<IndexSyncFailure>> {
+    let projection =
+        prepare_index_commit_projection(state, seq, learned_sparse_runtime, has_sparse)?;
+    apply_index_commit_projection(&projection, seq, learned_sparse_runtime, indexes)
+}
+
+fn prepare_index_commit_projection(
+    state: &State,
+    seq: u64,
+    learned_sparse_runtime: Option<&learned_sparse::LearnedSparseRuntime>,
+    has_sparse: bool,
+) -> Result<IndexCommitProjection> {
+    let claims = claim_deltas(state, seq)?;
+    let resources = resource_deltas(state, seq)?;
+    let memories = memory_deltas(state, seq)?;
+    let sparse = has_sparse.then(|| {
         learned_sparse_runtime
             .ok_or_else(|| {
                 Error::Conflict("claim-sparse synchronization requires its model runtime".into())
@@ -31,9 +75,28 @@ pub(super) fn sync_indexes(
                 sparse_generation::project_online_commit(state, CommitSeq(seq), runtime)
             })
     });
-    let indexes = indexes.lock().map_err(lock_error)?;
+    Ok(IndexCommitProjection {
+        claims,
+        resources,
+        memories,
+        sparse,
+    })
+}
+
+fn apply_index_commit_projection<'a>(
+    projection: &IndexCommitProjection,
+    seq: u64,
+    learned_sparse_runtime: Option<&learned_sparse::LearnedSparseRuntime>,
+    indexes: impl IntoIterator<
+        Item = (
+            &'a IndexId,
+            Generation,
+            &'a Arc<dyn cognivium_index_api::MutableIndex>,
+        ),
+    >,
+) -> Result<Vec<IndexSyncFailure>> {
     let mut failures = Vec::new();
-    for ((index_id, generation), index) in indexes.iter() {
+    for (index_id, generation, index) in indexes {
         let watermark = index.watermark().delta_seq;
         if watermark == CommitSeq(seq) {
             continue;
@@ -41,19 +104,19 @@ pub(super) fn sync_indexes(
         if watermark.0.checked_add(1) != Some(seq) {
             failures.push(IndexSyncFailure {
                 index_id: index_id.clone(),
-                generation: *generation,
+                generation,
                 trigger_seq: seq,
                 reason_code: "INDEX_SYNC_WATERMARK_GAP".into(),
             });
             continue;
         }
         if index_id.as_str() == "claim-sparse" {
-            let (batch, runtime) = match (sparse_batch.as_ref(), learned_sparse_runtime) {
+            let (batch, runtime) = match (projection.sparse.as_ref(), learned_sparse_runtime) {
                 (Some(Ok(batch)), Some(runtime)) => (batch, runtime),
                 (Some(Err(error)), _) => {
                     failures.push(IndexSyncFailure {
                         index_id: index_id.clone(),
-                        generation: *generation,
+                        generation,
                         trigger_seq: seq,
                         reason_code: sync_error_code(error),
                     });
@@ -62,7 +125,7 @@ pub(super) fn sync_indexes(
                 _ => {
                     failures.push(IndexSyncFailure {
                         index_id: index_id.clone(),
-                        generation: *generation,
+                        generation,
                         trigger_seq: seq,
                         reason_code: "SPARSE_RUNTIME_UNAVAILABLE".into(),
                     });
@@ -72,7 +135,7 @@ pub(super) fn sync_indexes(
             if let Err(error) = batch.apply(index.as_ref(), CommitSeq(seq), runtime) {
                 failures.push(IndexSyncFailure {
                     index_id: index_id.clone(),
-                    generation: *generation,
+                    generation,
                     trigger_seq: seq,
                     reason_code: sync_error_code(&error),
                 });
@@ -84,9 +147,9 @@ pub(super) fn sync_indexes(
             | "claim-fulltext"
             | "claim-vector"
             | "claim-graph"
-            | "claim-graph-analytics" => &claims,
-            "resource-current" => &resources,
-            "memory-fulltext" | "memory-temporal" => &memories,
+            | "claim-graph-analytics" => &projection.claims,
+            "resource-current" => &projection.resources,
+            "memory-fulltext" | "memory-temporal" => &projection.memories,
             other => {
                 return Err(Error::Conflict(format!(
                     "index coordinator does not support logical index {other}"
@@ -96,14 +159,14 @@ pub(super) fn sync_indexes(
         if let Err(error) = index.apply(deltas) {
             failures.push(IndexSyncFailure {
                 index_id: index_id.clone(),
-                generation: *generation,
+                generation,
                 trigger_seq: seq,
                 reason_code: error.code,
             });
         } else if let Some(stale_since) = index.stale_since() {
             failures.push(IndexSyncFailure {
                 index_id: index_id.clone(),
-                generation: *generation,
+                generation,
                 trigger_seq: stale_since.0,
                 reason_code: format!("GRAPH_ANALYTICS_STALE_AT_{}", stale_since.0),
             });

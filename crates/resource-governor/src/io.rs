@@ -13,6 +13,7 @@ mod counters;
 use counters::AtomicIoCounters;
 mod operation;
 mod scoped_operation;
+mod source_operation;
 use operation::OperationTicket;
 pub use operation::{
     DeviceIoOperationLimits, DeviceIoOperationObserver, DeviceIoOperationReceipt,
@@ -137,6 +138,9 @@ pub struct IoClassSnapshot {
     pub completed_total: u64,
     pub failed_total: u64,
     pub cancelled_total: u64,
+    /// Device admission expiry, including requests that never queued and
+    /// reservations cancelled before permit delivery. The latter also count
+    /// as cancellations; these totals are not disjoint request populations.
     pub timed_out_total: u64,
     pub queue_rejected_total: u64,
     pub oversized_rejected_total: u64,
@@ -165,7 +169,11 @@ pub struct DeviceIoSnapshot {
 }
 
 #[derive(Debug, Clone)]
-pub struct DeviceIoGovernor(Arc<Inner>, Option<DeviceIoOperationObserver>);
+pub struct DeviceIoGovernor(
+    Arc<Inner>,
+    Option<DeviceIoOperationObserver>,
+    Option<Deadline>,
+);
 
 #[derive(Debug)]
 struct Inner {
@@ -214,6 +222,7 @@ impl DeviceIoGovernor {
                 capacity: DeviceCapacityGovernor::default(),
             }),
             None,
+            None,
         ))
     }
 
@@ -232,7 +241,10 @@ impl DeviceIoGovernor {
             ));
         }
         let observer = DeviceIoOperationObserver::new(parent_memory, limits, deadline, false, 0)?;
-        Ok((Self(self.0.clone(), Some(observer.clone())), observer))
+        Ok((
+            Self(self.0.clone(), Some(observer.clone()), self.2),
+            observer,
+        ))
     }
 
     /// Starts an operation after bounded metadata work was required to resolve
@@ -259,7 +271,10 @@ impl DeviceIoGovernor {
             false,
             bootstrap_metadata_operations,
         )?;
-        Ok((Self(self.0.clone(), Some(observer.clone())), observer))
+        Ok((
+            Self(self.0.clone(), Some(observer.clone()), self.2),
+            observer,
+        ))
     }
 
     /// Fails before device admission if a data request is not explicitly a read.
@@ -276,7 +291,10 @@ impl DeviceIoGovernor {
             ));
         }
         let observer = DeviceIoOperationObserver::new(parent_memory, limits, deadline, true, 0)?;
-        Ok((Self(self.0.clone(), Some(observer.clone())), observer))
+        Ok((
+            Self(self.0.clone(), Some(observer.clone()), self.2),
+            observer,
+        ))
     }
 
     /// Read-only counterpart of `observe_operation_with_bootstrap_metadata`.
@@ -300,14 +318,131 @@ impl DeviceIoGovernor {
             true,
             bootstrap_metadata_operations,
         )?;
-        Ok((Self(self.0.clone(), Some(observer.clone())), observer))
+        Ok((
+            Self(self.0.clone(), Some(observer.clone()), self.2),
+            observer,
+        ))
     }
 
     pub fn config(&self) -> &IoGovernorConfig {
         &self.0.config
     }
 
+    /// Retains the exact current write-capable operation account when an
+    /// acquired owner escapes its synchronous scope or moves to another thread.
+    /// This creates no scope, scheduler, capacity domain or fresh budget.
+    pub fn capture_write_operation(&self) -> Result<Self> {
+        self.check_operation_available()?;
+        let observer = scoped_operation::resolve(self)?;
+        if let Some(observer) = &observer {
+            observer.require_write_allowed()?;
+        }
+        Ok(Self(
+            self.0.clone(),
+            observer,
+            scoped_operation::deadline(self)?,
+        ))
+    }
+
+    /// Strict capture for bounded work that must debit an original account.
+    /// Unlike maintenance capture, an unobserved handle is insufficient.
+    pub fn capture_required_write_operation(&self) -> Result<Self> {
+        let captured = self.capture_write_operation()?;
+        if captured.1.is_none() {
+            return Err(StableError::new(
+                "IO_OPERATION_REQUIRED",
+                "an original I/O account is required",
+            ));
+        }
+        Ok(captured)
+    }
+
+    /// Retains the exact current read or write operation account.
+    ///
+    /// This is for read-capable owners that escape a synchronous scope. It
+    /// never creates a scope or upgrades a read-only account to write access.
+    pub fn capture_required_operation(&self) -> Result<Self> {
+        self.check_operation_available()?;
+        let observer = scoped_operation::resolve(self)?;
+        let Some(observer) = observer else {
+            return Err(StableError::new(
+                "IO_OPERATION_REQUIRED",
+                "an original I/O account is required",
+            ));
+        };
+        observer.check_available()?;
+        Ok(Self(
+            self.0.clone(),
+            Some(observer),
+            scoped_operation::deadline(self)?,
+        ))
+    }
+
+    /// Intersects a caller's single absolute deadline with the actual current
+    /// read or write operation, without creating or renewing any account.
+    pub fn operation_deadline(&self, requested: Deadline) -> Result<Deadline> {
+        let requested =
+            scoped_operation::deadline(self)?.map_or(requested, |deadline| deadline.min(requested));
+        let observer = scoped_operation::resolve(self)?;
+        let deadline = if let Some(observer) = observer {
+            observer.check_available()?;
+            requested.min(observer.deadline())
+        } else {
+            requested
+        };
+        deadline.check()?;
+        Ok(deadline)
+    }
+
+    /// For immediate memory-only health checks: refuses a busy original
+    /// operation account instead of waiting for its counter lock. It neither
+    /// admits I/O nor creates/refills an observer or extends the original TTL.
+    pub fn try_operation_deadline(&self, requested: Deadline) -> Result<Deadline> {
+        let requested =
+            scoped_operation::deadline(self)?.map_or(requested, |deadline| deadline.min(requested));
+        let observer = scoped_operation::resolve(self)?;
+        let deadline = if let Some(observer) = observer {
+            observer.try_check_available()?;
+            requested.min(observer.deadline())
+        } else {
+            requested
+        };
+        deadline.check()?;
+        Ok(deadline)
+    }
+
+    /// Intersects a caller's single absolute deadline with the actual current
+    /// write operation. Does not create an observer or refill its allowances.
+    pub fn write_operation_deadline(&self, requested: Deadline) -> Result<Deadline> {
+        let requested =
+            scoped_operation::deadline(self)?.map_or(requested, |deadline| deadline.min(requested));
+        let observer = scoped_operation::resolve(self)?;
+        let deadline = if let Some(observer) = observer {
+            observer.require_write_allowed()?;
+            requested.min(observer.deadline())
+        } else {
+            requested
+        };
+        deadline.check()?;
+        Ok(deadline)
+    }
+
+    /// Check the current operation domain, account state and earliest deadline.
+    /// An unobserved operation is valid. Scheduling and capacity admission stay
+    /// in `acquire`; this check preserves the original account and allowance.
+    pub fn check_operation_available(&self) -> Result<()> {
+        if let Some(deadline) = scoped_operation::deadline(self)? {
+            deadline.check().map_err(|_| admission_timeout())?;
+        }
+        scoped_operation::resolve(self)?
+            .as_ref()
+            .map(DeviceIoOperationObserver::check_available)
+            .transpose()?;
+        Ok(())
+    }
+
     pub(crate) fn require_write_allowed(&self) -> Result<()> {
+        self.check_operation_available()?;
         scoped_operation::resolve(self)?
             .as_ref()
             .map(DeviceIoOperationObserver::require_write_allowed)
@@ -321,6 +456,18 @@ impl DeviceIoGovernor {
         Arc::ptr_eq(&self.0, &other.0)
     }
 
+    /// Lifetime owners must not replace an explicitly captured account. Base
+    /// handles continue to resolve the caller's valid synchronous TLS window.
+    pub(crate) fn shares_operation_binding(&self, other: &Self) -> bool {
+        match (&self.1, &other.1) {
+            (None, None) => true,
+            (Some(left), Some(right)) => left.shares_account(right),
+            _ => false,
+        }
+    }
+
+    /// Applies the configured absolute admission deadline from this call,
+    /// including uncontended admission. This is not an I/O service-time SLA.
     pub fn acquire_default(&self, request: IoRequest) -> Result<IoPermit> {
         self.acquire(
             request,
@@ -359,14 +506,14 @@ impl DeviceIoGovernor {
             .as_ref()
             .map(|observer| observer.reserve(request))
             .transpose()?;
+        let deadline =
+            scoped_operation::deadline(self)?.map_or(deadline, |bound| deadline.min(bound));
         let deadline = observer
             .as_ref()
             .map_or(deadline, |observer| deadline.min(observer.deadline()));
         deadline.check().map_err(|_| {
-            retryable(
-                "IO_ADMISSION_TIMEOUT",
-                "device I/O admission deadline expired",
-            )
+            self.0.counters.record_admission_timeout(request.class);
+            admission_timeout()
         })?;
         if self.0.counters.queued() == 0
             && self.0.counters.try_reserve(&self.0.config, request.bytes)
@@ -379,11 +526,7 @@ impl DeviceIoGovernor {
                 self.0
                     .counters
                     .record_admission(request.class, request.kind, request.bytes, 0);
-                if deadline.check().is_err() {
-                    self.release(request.class, request.bytes, None);
-                    return Err(admission_timeout());
-                }
-                return Ok(self.permit(request, operation_ticket.take()));
+                return self.finish_admission(request, deadline, operation_ticket.take());
             }
             self.0.counters.rollback_reservation(request.bytes);
         }
@@ -451,11 +594,7 @@ impl DeviceIoGovernor {
                     StableError::new("IO_GOVERNOR_STATE", "admitted I/O waiter disappeared")
                 })?;
                 drop(state);
-                if deadline.check().is_err() {
-                    self.release(waiter.request.class, waiter.request.bytes, None);
-                    return Err(admission_timeout());
-                }
-                return Ok(self.permit(waiter.request, operation_ticket.take()));
+                return self.finish_admission(waiter.request, deadline, operation_ticket.take());
             }
             let remaining = deadline.remaining();
             if remaining.is_zero() {
@@ -494,6 +633,24 @@ impl DeviceIoGovernor {
                 ));
             }
         }
+    }
+
+    // Both paths have already admitted the request and own no queue slot.
+    // Preserve the final deadline check and the original cancellation/RAII
+    // protocol; a late reservation never becomes an executable I/O permit.
+    #[inline]
+    fn finish_admission(
+        &self,
+        request: IoRequest,
+        deadline: Deadline,
+        operation_ticket: Option<OperationTicket>,
+    ) -> Result<IoPermit> {
+        if deadline.check().is_err() {
+            self.0.counters.record_admission_timeout(request.class);
+            self.release(request.class, request.bytes, None);
+            return Err(admission_timeout());
+        }
+        Ok(self.permit(request, operation_ticket))
     }
 
     pub fn snapshot(&self) -> Result<DeviceIoSnapshot> {
@@ -697,3 +854,5 @@ fn lock_error() -> StableError {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod timeout_tests;

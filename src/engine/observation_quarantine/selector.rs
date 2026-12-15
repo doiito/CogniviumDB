@@ -1,38 +1,90 @@
 //! Fixed-head, bounded range selection from the persistent expiry schedule.
 
 use std::mem::size_of;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use cognivium_common::Deadline;
 use cognivium_common::read_observer::ReadOperationObserver;
-use cognivium_storage_api::{IdRangePageRequest, StorageEngine, StorageReadReceipt};
+use cognivium_common::{Deadline, MemoryReservation, SharedMemoryBudget};
+use cognivium_storage_api::{
+    IdRangePageRequest, SnapshotReader, StorageEngine, StorageReadReceipt,
+};
 use cognivium_types::{CommitSeq, ResourceId};
 
 use super::super::*;
-use super::format;
+use super::{ExpiryReadWork, format};
 
 const MAX_ITEMS: usize = 1_000;
 const MAX_DEADLINE_MS: u64 = 60_000;
 const MAX_AUTHORITY_VALIDATION_BYTES: usize = 256 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
-pub(super) struct ExpiryCandidate {
-    pub(super) key: ResourceId,
-    pub(super) observation_id: String,
-    pub(super) expected_commit_seq: u64,
-    pub(super) expected_status: ObservationStatus,
-    pub(super) expected_expires_at: TimestampMillis,
-    pub(super) expected_policy_version: u32,
+pub(in crate::engine) struct ExpiryCandidate {
+    pub(in crate::engine) key: ResourceId,
+    pub(in crate::engine) observation_id: String,
+    pub(in crate::engine) expected_commit_seq: u64,
+    pub(in crate::engine) expected_status: ObservationStatus,
+    pub(in crate::engine) expected_expires_at: TimestampMillis,
+    pub(in crate::engine) expected_policy_version: u32,
 }
 
-pub(super) struct CandidatePage {
-    pub(super) authority_head: u64,
-    pub(super) candidates: Vec<ExpiryCandidate>,
-    pub(super) scanned: usize,
-    pub(super) next_after: Option<ResourceId>,
-    pub(super) authority_validation_bytes: usize,
-    pub(super) read: StorageReadReceipt,
-    _memory: cognivium_common::MemoryReservation,
+pub(in crate::engine) struct CandidatePage {
+    pub(in crate::engine) authority_head: u64,
+    pub(in crate::engine) candidates: Vec<ExpiryCandidate>,
+    pub(in crate::engine) scanned: usize,
+    pub(in crate::engine) next_after: Option<ResourceId>,
+    pub(in crate::engine) read: StorageReadReceipt,
+    pub(in crate::engine) work: ExpiryReadWork,
+    _memory: MemoryReservation,
+}
+
+pub(in crate::engine) struct PreparedCandidateSelection {
+    authority_head: u64,
+    schedule_snapshot: Box<dyn SnapshotReader>,
+    authority: Box<dyn authority::AuthorityReadSnapshot>,
+    tenant: String,
+    cutoff: TimestampMillis,
+    cursor: Option<ResourceId>,
+    max_items: usize,
+    max_schedule_materialized_bytes: usize,
+    work: ExpiryReadWork,
+    deadline: Deadline,
+    memory: MemoryReservation,
+}
+
+pub(in crate::engine) struct ExpirySelectionContext<'a> {
+    config: &'a DatabaseConfig,
+    memory_budget: &'a SharedMemoryBudget,
+    storage: &'a LocalStorage,
+    authority_head: u64,
+    request_started: Instant,
+}
+
+impl<'a> ExpirySelectionContext<'a> {
+    pub(in crate::engine) const fn new(
+        config: &'a DatabaseConfig,
+        memory_budget: &'a SharedMemoryBudget,
+        storage: &'a LocalStorage,
+        authority_head: u64,
+        request_started: Instant,
+    ) -> Self {
+        Self {
+            config,
+            memory_budget,
+            storage,
+            authority_head,
+            request_started,
+        }
+    }
+
+    pub(in crate::engine) fn capture(
+        self,
+        tenant: &str,
+        cutoff: TimestampMillis,
+        after: Option<&ObservationExpiryCursor>,
+        request: &ObservationQuarantineReapRequest,
+    ) -> Result<PreparedCandidateSelection> {
+        capture_expiry_selection(self, tenant, cutoff, after, request)
+    }
 }
 
 impl Database {
@@ -42,100 +94,176 @@ impl Database {
         cutoff: TimestampMillis,
         after: Option<&ObservationExpiryCursor>,
         request: &ObservationQuarantineReapRequest,
+        request_started: Instant,
     ) -> Result<CandidatePage> {
-        validate_request(self, tenant, cutoff, after, request)?;
-        let (lower, upper) = format::due_range(tenant, cutoff)?;
-        let cursor = after
-            .map(|cursor| ResourceId::parse(cursor.token.clone()).map_err(resource_error))
-            .transpose()?;
-        if cursor
-            .as_ref()
-            .is_some_and(|cursor| cursor < &lower || cursor >= &upper)
-        {
-            return Err(Error::InvalidInput(
-                "observation expiry cursor is outside the tenant/cutoff range".into(),
-            ));
-        }
-        let candidate_bytes = request
-            .max_items
-            .checked_add(1)
-            .and_then(|items| items.checked_mul(size_of::<ExpiryCandidate>()))
-            .and_then(|bytes| bytes.checked_add(request.max_schedule_materialized_bytes))
-            .and_then(|bytes| bytes.checked_add(request.max_authority_validation_bytes))
-            .ok_or_else(|| limit("observation expiry memory plan overflows"))?;
-        let memory = self
-            .resource_governor
-            .retained_memory()
-            .reserve(candidate_bytes)
-            .map_err(|error| Error::Backpressure {
-                code: "OBSERVATION_EXPIRY_MEMORY".into(),
-                message: error.to_string(),
-            })?;
-        let deadline = Deadline::after(Duration::from_millis(request.deadline_ms));
-        let (authority_head, schedule_snapshot, authority) = {
+        let prepared = {
             let _commit_guard = self.lock_commit()?;
             let authority_head = self.state.read().map_err(lock_error)?.commit_seq;
-            if self.storage.head().map_err(storage_error)?.0 != authority_head {
-                return Err(Error::Conflict(
-                    "observation expiry authority requires recovery".into(),
-                ));
-            }
-            let schedule_snapshot = self
-                .storage
-                .snapshot(CommitSeq(authority_head))
-                .map_err(storage_error)?;
-            let authority = authority::AuthorityRepository::capture_authority(
+            ExpirySelectionContext::new(
+                &self.config,
+                self.resource_governor.retained_memory(),
                 &self.storage,
                 authority_head,
-                authority_head,
-            )?;
-            (authority_head, schedule_snapshot, authority)
+                request_started,
+            )
+            .capture(tenant, cutoff, after, request)?
         };
+        prepared.scan()
+    }
+}
+
+fn capture_expiry_selection(
+    context: ExpirySelectionContext<'_>,
+    tenant: &str,
+    cutoff: TimestampMillis,
+    after: Option<&ObservationExpiryCursor>,
+    request: &ObservationQuarantineReapRequest,
+) -> Result<PreparedCandidateSelection> {
+    validate_request(context.config, tenant, cutoff, after, request)?;
+    let candidate_bytes = request
+        .max_items
+        .checked_add(1)
+        .and_then(|items| items.checked_mul(size_of::<ExpiryCandidate>()))
+        .and_then(|bytes| bytes.checked_add(request.max_schedule_materialized_bytes))
+        .and_then(|bytes| bytes.checked_add(request.max_authority_validation_bytes))
+        .and_then(|bytes| {
+            tenant
+                .len()
+                .checked_mul(2)
+                .and_then(|n| bytes.checked_add(n))
+        })
+        .and_then(|bytes| {
+            after
+                .map_or(0, |v| v.token.len())
+                .checked_mul(2)
+                .and_then(|n| bytes.checked_add(n))
+        })
+        .and_then(|bytes| bytes.checked_add(4096))
+        .ok_or_else(|| limit("observation expiry memory plan overflows"))?;
+    let expires_at = context
+        .request_started
+        .checked_add(Duration::from_millis(request.deadline_ms))
+        .ok_or_else(|| limit("observation expiry deadline overflows"))?;
+    let deadline = Deadline::at(expires_at);
+    deadline.check().map_err(|_| Error::DeadlineExceeded)?;
+    let mut memory = context
+        .memory_budget
+        .reserve(candidate_bytes)
+        .map_err(|error| Error::Backpressure {
+            code: "OBSERVATION_EXPIRY_MEMORY".into(),
+            message: error.to_string(),
+        })?;
+    deadline.check().map_err(|_| Error::DeadlineExceeded)?;
+    let work = ExpiryReadWork::new(
+        request.max_items,
+        request.max_authority_validation_bytes,
+        deadline,
+        memory
+            .split_off(request.max_authority_validation_bytes)
+            .map_err(storage_error)?,
+    )?;
+    let (lower, upper) = format::due_range(tenant, cutoff)?;
+    let cursor = after
+        .map(|cursor| ResourceId::parse(cursor.token.clone()).map_err(resource_error))
+        .transpose()?;
+    if cursor
+        .as_ref()
+        .is_some_and(|cursor| cursor < &lower || cursor >= &upper)
+    {
+        return Err(Error::InvalidInput(
+            "observation expiry cursor is outside the tenant/cutoff range".into(),
+        ));
+    }
+    if context.storage.head().map_err(storage_error)?.0 != context.authority_head {
+        return Err(Error::Conflict(
+            "observation expiry authority requires recovery".into(),
+        ));
+    }
+    let schedule_snapshot = context
+        .storage
+        .snapshot(CommitSeq(context.authority_head))
+        .map_err(storage_error)?;
+    let authority = authority::AuthorityRepository::capture_authority(
+        context.storage,
+        context.authority_head,
+        context.authority_head,
+    )?;
+    Ok(PreparedCandidateSelection {
+        authority_head: context.authority_head,
+        schedule_snapshot,
+        authority,
+        tenant: tenant.to_owned(),
+        cutoff,
+        cursor,
+        max_items: request.max_items,
+        max_schedule_materialized_bytes: request.max_schedule_materialized_bytes,
+        work,
+        deadline,
+        memory,
+    })
+}
+
+impl PreparedCandidateSelection {
+    pub(in crate::engine) fn scan(mut self) -> Result<CandidatePage> {
+        self.deadline.check().map_err(|_| Error::DeadlineExceeded)?;
+        let (lower, upper) = format::due_range(&self.tenant, self.cutoff)?;
         let observer = ReadOperationObserver::new();
-        let scan_rows = request
+        let scan_rows = self
             .max_items
             .checked_add(1)
             .ok_or_else(|| limit("observation expiry page size overflows"))?;
-        let page = schedule_snapshot
+        let page = self
+            .schedule_snapshot
             .scan_id_range_page(&IdRangePageRequest {
                 lower_inclusive: lower,
                 upper_exclusive: upper,
-                after: cursor,
+                after: self.cursor,
                 max_rows: scan_rows,
-                max_materialized_bytes: request.max_schedule_materialized_bytes,
-                deadline: Some(deadline),
+                max_materialized_bytes: self.max_schedule_materialized_bytes,
+                deadline: Some(self.deadline),
                 observer: Some(observer),
             })
-            .map_err(storage_error)?;
+            .map_err(|error| range_error(error, self.deadline))?;
         let scanned_rows = page.rows.len();
         let mut candidates = Vec::new();
         candidates
             .try_reserve_exact(scanned_rows)
             .map_err(|_| limit("observation expiry candidate allocation failed"))?;
-        let mut authority_validation_bytes = 0usize;
         for row in page.rows {
-            deadline.check().map_err(storage_error)?;
+            self.deadline.check().map_err(|_| Error::DeadlineExceeded)?;
+            let decode_bytes = row
+                .payload
+                .len()
+                .checked_mul(2)
+                .and_then(|n| {
+                    row.resource_id
+                        .as_str()
+                        .len()
+                        .checked_mul(2)
+                        .and_then(|id| n.checked_add(id))
+                })
+                .and_then(|n| n.checked_add(1024))
+                .ok_or_else(|| limit("expiry schedule decode size overflows"))?;
+            self.memory
+                .grow(decode_bytes)
+                .map_err(|error| Error::Backpressure {
+                    code: "OBSERVATION_EXPIRY_MEMORY".into(),
+                    message: error.message,
+                })?;
             let entry = format::decode(&row)?;
-            if entry.tenant_id != tenant || entry.expires_at > cutoff {
+            if entry.tenant_id != self.tenant || entry.expires_at > self.cutoff {
                 return Err(corrupt_message(
                     "observation expiry row escaped its tenant/cutoff range",
                 ));
             }
-            let observation = authority.observation(tenant, &entry.observation_id)?;
+            let parts =
+                self.work
+                    .read(self.authority.as_ref(), &self.tenant, &entry.observation_id)?;
+            let owner = parts.1;
+            let observation = parts.0;
             format::verify_schedule_binding(&entry, &observation)?;
-            let mut counter = cognivium_common::stream_io::DigestWriter::default();
-            serde_json::to_writer(&mut counter, &observation)?;
-            let (_, bytes) = counter.finish();
-            let bytes = usize::try_from(bytes)
-                .map_err(|_| limit("observation authority row exceeds address space"))?;
-            authority_validation_bytes = authority_validation_bytes
-                .checked_add(bytes)
-                .ok_or_else(|| limit("observation authority validation size overflows"))?;
-            if authority_validation_bytes > request.max_authority_validation_bytes {
-                return Err(limit(
-                    "observation authority validation exceeds requested byte limit",
-                ));
-            }
+            drop(observation);
+            self.work.recycle(owner)?;
             candidates.push(ExpiryCandidate {
                 key: entry.key,
                 observation_id: entry.observation_id,
@@ -145,26 +273,27 @@ impl Database {
                 expected_policy_version: entry.policy_version,
             });
         }
-        let has_more = candidates.len() > request.max_items;
-        candidates.truncate(request.max_items);
+        let has_more = candidates.len() > self.max_items;
+        candidates.truncate(self.max_items);
         let scanned = candidates.len();
         let next_after = has_more
             .then(|| candidates.last().map(|candidate| candidate.key.clone()))
             .flatten();
+        self.deadline.check().map_err(|_| Error::DeadlineExceeded)?;
         Ok(CandidatePage {
-            authority_head,
+            authority_head: self.authority_head,
             candidates,
             scanned,
             next_after,
-            authority_validation_bytes,
             read: page.read,
-            _memory: memory,
+            work: self.work,
+            _memory: self.memory,
         })
     }
 }
 
 fn validate_request(
-    database: &Database,
+    config: &DatabaseConfig,
     tenant: &str,
     cutoff: TimestampMillis,
     after: Option<&ObservationExpiryCursor>,
@@ -182,9 +311,9 @@ fn validate_request(
         || request
             .max_items
             .checked_add(1)
-            .is_none_or(|rows| rows > database.config.storage.max_range_page_rows)
+            .is_none_or(|rows| rows > config.storage.max_range_page_rows)
         || request.max_schedule_materialized_bytes
-            > database.config.storage.max_range_page_materialized_bytes
+            > config.storage.max_range_page_materialized_bytes
         || after.is_some_and(|cursor| cursor.token.is_empty() || cursor.token.len() > 512)
     {
         return Err(Error::InvalidInput(
@@ -198,5 +327,16 @@ fn limit(message: impl Into<String>) -> Error {
     Error::Backpressure {
         code: "OBSERVATION_EXPIRY_LIMIT".into(),
         message: message.into(),
+    }
+}
+
+fn range_error(error: cognivium_common::StableError, deadline: Deadline) -> Error {
+    match error.code.as_str() {
+        "DEADLINE_EXCEEDED" => Error::DeadlineExceeded,
+        "STORAGE_LIMIT" | "IO_ADMISSION_TIMEOUT" if deadline.check().is_err() => {
+            Error::DeadlineExceeded
+        }
+        "STORAGE_LIMIT" => limit(error.message),
+        _ => storage_error(error),
     }
 }

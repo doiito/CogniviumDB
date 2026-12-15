@@ -82,17 +82,13 @@ pub(crate) struct FilterReadCounters {
 }
 
 impl FilterReadCounters {
-    pub(crate) fn for_groups(groups: &[crate::model::GroupMetadata]) -> Self {
-        let mut counts = Self::default();
-        for group in groups {
-            if let crate::model::GroupStorage::V3(layout) = &group.storage
-                && layout.membership_digest.is_some()
-            {
-                counts.partitions += 1;
-                counts.encoded_bytes += layout.columns[9].range.len();
-            }
+    pub(crate) fn include_group(&mut self, group: &crate::model::GroupMetadata) {
+        if let crate::model::GroupStorage::V3(layout) = &group.storage
+            && layout.membership_digest.is_some()
+        {
+            self.partitions += 1;
+            self.encoded_bytes += layout.columns[9].range.len();
         }
-        counts
     }
 
     pub(crate) fn usage(&self) -> PointFilterUsage {
@@ -111,7 +107,7 @@ impl FilterReadCounters {
 
 impl crate::SegmentReader {
     pub fn point_filter_usage(&self) -> PointFilterUsage {
-        self.filter_counters.usage()
+        self.filter_counters().usage()
     }
 
     pub(super) fn filter_may_contain(
@@ -140,24 +136,19 @@ impl crate::SegmentReader {
         if self.limits.point_filter == PointFilterPolicy::Off {
             return Ok(true);
         }
+        let counters = self.filter_counters();
         let crate::model::GroupStorage::V3(layout) = &group.storage else {
-            self.filter_counters
-                .bypasses
-                .fetch_add(1, Ordering::Relaxed);
+            counters.bypasses.fetch_add(1, Ordering::Relaxed);
             return Ok(true);
         };
         let Some(digest) = layout.membership_digest else {
-            self.filter_counters
-                .bypasses
-                .fetch_add(1, Ordering::Relaxed);
+            counters.bypasses.fetch_add(1, Ordering::Relaxed);
             return Ok(true);
         };
         let location = &layout.columns[9];
         let length = location.range.len();
         if length > self.limits.max_point_filter_bytes {
-            self.filter_counters
-                .bypasses
-                .fetch_add(1, Ordering::Relaxed);
+            counters.bypasses.fetch_add(1, Ordering::Relaxed);
             return Ok(true);
         }
         let key = FilterCacheKey {
@@ -165,15 +156,13 @@ impl crate::SegmentReader {
             partition: digest,
             first_row: group.first_row,
         };
-        let result = self.decoded_groups.filters.get_or_load(key, length, || {
+        let result = self.decoded_groups.filters().get_or_load(key, length, || {
             let offset = self
                 .region_start
                 .checked_add(location.range.start as u64)
                 .ok_or_else(|| corrupt("filter position overflow"))?;
             let mut bytes = vec![0; length];
-            self.filter_counters
-                .read_calls
-                .fetch_add(1, Ordering::Relaxed);
+            counters.read_calls.fetch_add(1, Ordering::Relaxed);
             match observer {
                 Some(observer) => self
                     .source
@@ -181,7 +170,7 @@ impl crate::SegmentReader {
                 None => self.source.read_exact_at(offset, &mut bytes),
             }
             .map_err(|_| corrupt("membership partition read failed"))?;
-            self.filter_counters
+            counters
                 .read_bytes
                 .fetch_add(length as u64, Ordering::Relaxed);
             if cognivium_common::checksum::hash(&bytes) != location.crc32
@@ -194,28 +183,22 @@ impl crate::SegmentReader {
         let bytes = match result {
             Ok(Some(bytes)) => bytes,
             Ok(None) => {
-                self.filter_counters
-                    .bypasses
-                    .fetch_add(1, Ordering::Relaxed);
+                counters.bypasses.fetch_add(1, Ordering::Relaxed);
                 return Ok(true);
             }
             Err(error) => {
-                self.filter_counters.errors.fetch_add(1, Ordering::Relaxed);
+                counters.errors.fetch_add(1, Ordering::Relaxed);
                 return Err(error);
             }
         };
         let Some(filter) = self.codec_registry.filters().view(&bytes)? else {
-            self.filter_counters
-                .bypasses
-                .fetch_add(1, Ordering::Relaxed);
+            counters.bypasses.fetch_add(1, Ordering::Relaxed);
             return Ok(true);
         };
-        self.filter_counters.probes.fetch_add(1, Ordering::Relaxed);
+        counters.probes.fetch_add(1, Ordering::Relaxed);
         let present = filter.may_contain(lookup.fingerprint())?;
         if !present {
-            self.filter_counters
-                .negatives
-                .fetch_add(1, Ordering::Relaxed);
+            counters.negatives.fetch_add(1, Ordering::Relaxed);
         }
         Ok(present)
     }

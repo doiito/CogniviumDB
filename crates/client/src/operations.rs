@@ -36,6 +36,100 @@ impl Client {
             .await
     }
 
+    pub async fn build_index_generation<Request, Response>(
+        &self,
+        idempotency_key: impl Into<String>,
+        request: &Request,
+    ) -> Result<Response, ClientError>
+    where
+        Request: Serialize + ?Sized,
+        Response: DeserializeOwned,
+    {
+        self.send_json(
+            Endpoint::build_index_generation(),
+            request,
+            keyed(idempotency_key),
+        )
+        .await
+    }
+
+    pub async fn active_index_generation<Response>(
+        &self,
+        index_id: &str,
+    ) -> Result<Response, ClientError>
+    where
+        Response: DeserializeOwned,
+    {
+        self.send_without_body(Endpoint::active_index_generation(index_id)?)
+            .await
+    }
+
+    pub async fn index_generation<Response>(
+        &self,
+        index_id: &str,
+        generation: u64,
+    ) -> Result<Response, ClientError>
+    where
+        Response: DeserializeOwned,
+    {
+        self.send_without_body(Endpoint::index_generation(index_id, generation)?)
+            .await
+    }
+
+    pub async fn activate_index_generation<Request, Response>(
+        &self,
+        index_id: &str,
+        idempotency_key: impl Into<String>,
+        request: &Request,
+    ) -> Result<Response, ClientError>
+    where
+        Request: Serialize + ?Sized,
+        Response: DeserializeOwned,
+    {
+        self.send_json(
+            Endpoint::activate_index_generation(index_id)?,
+            request,
+            keyed(idempotency_key),
+        )
+        .await
+    }
+
+    pub async fn rollback_index_generation<Request, Response>(
+        &self,
+        index_id: &str,
+        idempotency_key: impl Into<String>,
+        request: &Request,
+    ) -> Result<Response, ClientError>
+    where
+        Request: Serialize + ?Sized,
+        Response: DeserializeOwned,
+    {
+        self.send_json(
+            Endpoint::rollback_index_generation(index_id)?,
+            request,
+            keyed(idempotency_key),
+        )
+        .await
+    }
+
+    pub async fn reclaim_index_generations<Request, Response>(
+        &self,
+        index_id: &str,
+        idempotency_key: impl Into<String>,
+        request: &Request,
+    ) -> Result<Response, ClientError>
+    where
+        Request: Serialize + ?Sized,
+        Response: DeserializeOwned,
+    {
+        self.send_json(
+            Endpoint::reclaim_index_generations(index_id)?,
+            request,
+            keyed(idempotency_key),
+        )
+        .await
+    }
+
     pub async fn query<Request, Response>(&self, request: &Request) -> Result<Response, ClientError>
     where
         Request: Serialize + ?Sized,
@@ -261,6 +355,52 @@ impl Client {
             .await
     }
 
+    pub async fn adjudicate_memory_feedback<Request, Response>(
+        &self,
+        id: &str,
+        idempotency_key: impl Into<String>,
+        request: &Request,
+    ) -> Result<Response, ClientError>
+    where
+        Request: Serialize + ?Sized,
+        Response: DeserializeOwned,
+    {
+        self.send_json(
+            Endpoint::adjudicate_memory_feedback(id)?,
+            request,
+            keyed(idempotency_key),
+        )
+        .await
+    }
+
+    pub async fn get_memory_feedback_adjudication<Response>(
+        &self,
+        id: &str,
+    ) -> Result<Response, ClientError>
+    where
+        Response: DeserializeOwned,
+    {
+        self.send_without_body(Endpoint::get_memory_feedback_adjudication(id)?)
+            .await
+    }
+
+    pub async fn search_memory_feedback_adjudications<Request, Response>(
+        &self,
+        id: &str,
+        request: &Request,
+    ) -> Result<Response, ClientError>
+    where
+        Request: Serialize + ?Sized,
+        Response: DeserializeOwned,
+    {
+        self.send_json(
+            Endpoint::search_memory_feedback_adjudications(id)?,
+            request,
+            RequestOptions::default(),
+        )
+        .await
+    }
+
     pub async fn consolidate_memory<Request, Response>(
         &self,
         idempotency_key: impl Into<String>,
@@ -287,6 +427,54 @@ impl Client {
     {
         self.send_without_body(Endpoint::get_memory_consolidation(id)?)
             .await
+    }
+
+    pub async fn register_provenance<Request, Response>(
+        &self,
+        idempotency_key: impl Into<String>,
+        request: &Request,
+    ) -> Result<Response, ClientError>
+    where
+        Request: Serialize + ?Sized,
+        Response: DeserializeOwned,
+    {
+        self.send_json(
+            Endpoint::register_provenance(),
+            request,
+            keyed(idempotency_key),
+        )
+        .await
+    }
+
+    pub async fn get_provenance<Response>(&self, id: &str) -> Result<Response, ClientError>
+    where
+        Response: DeserializeOwned,
+    {
+        self.send_without_body(Endpoint::get_provenance(id)?).await
+    }
+
+    pub async fn record_execution<Request, Response>(
+        &self,
+        idempotency_key: impl Into<String>,
+        request: &Request,
+    ) -> Result<Response, ClientError>
+    where
+        Request: Serialize + ?Sized,
+        Response: DeserializeOwned,
+    {
+        self.send_json(
+            Endpoint::record_execution(),
+            request,
+            keyed(idempotency_key),
+        )
+        .await
+    }
+
+    pub async fn get_execution<Response>(&self, id: &str) -> Result<Response, ClientError>
+    where
+        Response: DeserializeOwned,
+    {
+        self.send_without_body(Endpoint::get_execution(id)?).await
     }
 
     pub async fn reap_expired_memories<Request, Response>(
@@ -404,7 +592,7 @@ impl Client {
     }
 }
 
-fn keyed(idempotency_key: impl Into<String>) -> RequestOptions {
+pub(crate) fn keyed(idempotency_key: impl Into<String>) -> RequestOptions {
     RequestOptions {
         idempotency_key: Some(idempotency_key.into()),
         timeout: None,

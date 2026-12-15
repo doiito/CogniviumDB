@@ -1,5 +1,7 @@
 package io.cogniviumdb;
 
+import java.math.BigInteger;
+import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -7,19 +9,67 @@ import java.util.Map;
 
 final class JsonObjectParser {
     private static final int MAX_DEPTH = 32;
+    static final BigInteger U64_MAX = new BigInteger("18446744073709551615");
+    private static final BigInteger I64_MIN = new BigInteger("-9223372036854775808");
 
     private final String input;
+    private final boolean exact;
+    private final boolean signedNumbers;
+    private final boolean generalNumbers;
+    private final int maximumNodes;
+    private final int maximumDepth;
     private int position;
+    private int nodes;
 
     private JsonObjectParser(String input) {
+        this(input, false);
+    }
+
+    private JsonObjectParser(String input, boolean exact) {
+        this(input, exact, false, false, 16384, 16);
+    }
+
+    private JsonObjectParser(String input, boolean exact, boolean signed, boolean general,
+            int nodesLimit, int depthLimit) {
         this.input = input;
+        this.exact = exact;
+        this.signedNumbers = signed;
+        this.generalNumbers = general;
+        this.maximumNodes = nodesLimit;
+        this.maximumDepth = depthLimit;
     }
 
     static Map<String, Object> parse(String input) throws ClientException {
-        JsonObjectParser parser = new JsonObjectParser(input);
+        return parseObject(new JsonObjectParser(input));
+    }
+
+    static Map<String, Object> parseExact(byte[] input) throws ClientException {
+        return parseExact(input, 131072, 16384, false);
+    }
+
+    static Map<String, Object> parseExact(byte[] input, int maximumBytes, int maximumNodes,
+            boolean signedNumbers) throws ClientException {
+        if (input == null || maximumBytes < 1 || maximumNodes < 1 || input.length > maximumBytes) {
+            throw protocol("exact JSON byte bound");
+        }
+        return parseObject(new JsonObjectParser(CogniviumClient.decodeUtf8(input), true,
+                signedNumbers, false, maximumNodes, 16));
+    }
+
+    static Map<String, Object> parseGeneralExact(byte[] input, int maximumBytes,
+            int maximumNodes, int maximumDepth) throws ClientException {
+        if (input == null || maximumBytes < 1 || maximumNodes < 1 || maximumDepth < 1
+                || input.length == 0 || input.length > maximumBytes) {
+            throw protocol("general JSON byte bound");
+        }
+        return parseObject(new JsonObjectParser(CogniviumClient.decodeUtf8(input), true,
+                true, true, maximumNodes, maximumDepth));
+    }
+
+    private static Map<String, Object> parseObject(JsonObjectParser parser) throws ClientException {
         Object value = parser.value(0);
         parser.space();
-        if (parser.position != input.length() || !(value instanceof Map)) {
+        if (parser.position != parser.input.length() || !(value instanceof Map)) {
             throw protocol("expected one JSON object");
         }
         @SuppressWarnings("unchecked")
@@ -28,14 +78,17 @@ final class JsonObjectParser {
     }
 
     private Object value(int depth) throws ClientException {
-        if (depth > MAX_DEPTH) {
-            throw protocol("JSON nesting exceeds 32");
+        if (depth > (exact ? maximumDepth : MAX_DEPTH) || (exact && ++nodes > maximumNodes)) {
+            throw protocol("JSON structure exceeds bound");
         }
         space();
         if (position >= input.length()) {
             throw protocol("unexpected end of JSON");
         }
         char current = input.charAt(position);
+        if (exact && depth >= maximumDepth && (current == '{' || current == '[')) {
+            throw protocol("JSON container depth exceeds bound");
+        }
         if (current == '{') {
             return object(depth + 1);
         }
@@ -73,6 +126,9 @@ final class JsonObjectParser {
                 throw protocol("JSON object key must be a string");
             }
             String key = string();
+            if (output.containsKey(key)) {
+                throw protocol("duplicate JSON object key");
+            }
             space();
             require(':');
             Object value = value(depth);
@@ -177,7 +233,7 @@ final class JsonObjectParser {
         return (char) value;
     }
 
-    private String number() throws ClientException {
+    private Object number() throws ClientException {
         int start = position;
         consume('-');
         if (position >= input.length()) {
@@ -199,7 +255,37 @@ final class JsonObjectParser {
             }
             digits();
         }
-        return input.substring(start, position);
+        String number = input.substring(start, position);
+        if (!exact) { return number; }
+        if (generalNumbers) {
+            if (number.length() > 128) { throw protocol("JSON number exceeds bound"); }
+            try {
+                return number.indexOf('.') >= 0 || number.indexOf('e') >= 0 || number.indexOf('E') >= 0
+                        ? new BigDecimal(number) : new BigInteger(number);
+            } catch (NumberFormatException error) {
+                throw protocol("invalid JSON number");
+            }
+        }
+        if (number.length() > 20) { throw protocol("integer exceeds u64"); }
+        if (signedNumbers && number.startsWith("-")) {
+            if ("-0".equals(number)) { throw protocol("negative zero is not canonical"); }
+            for (int index = 1; index < number.length(); index++) {
+                if (!isDigit(number.charAt(index))) { throw protocol("integer required"); }
+            }
+            BigInteger signed = new BigInteger(number);
+            if (signed.compareTo(I64_MIN) < 0) { throw protocol("integer below i64"); }
+            return signed;
+        }
+        for (int index = 0; index < number.length(); index++) {
+            if (!isDigit(number.charAt(index))) {
+                throw protocol("unsigned integer required");
+            }
+        }
+        BigInteger value = new BigInteger(number);
+        if (value.compareTo(U64_MAX) > 0) {
+            throw protocol("integer exceeds u64");
+        }
+        return value;
     }
 
     private void digits() throws ClientException {

@@ -10,6 +10,12 @@ use crate::model::{ColumnarLimits, PhysicalRow};
 use crate::read_memory::ReadMemoryPool;
 use crate::stream_encoder::maximum_encode_memory_bytes;
 
+mod authority;
+#[cfg(test)]
+mod recency_tests;
+
+pub(crate) use authority::SharedAuthorityMetadata;
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
 pub struct RowGroupCacheUsage {
     pub registered_segments: usize,
@@ -18,6 +24,21 @@ pub struct RowGroupCacheUsage {
     pub groups: usize,
     pub estimated_bytes: usize,
     pub pinned_groups: usize,
+    pub authority_metadata_entries: usize,
+    pub authority_metadata_bytes: usize,
+    pub authority_metadata_pinned_entries: usize,
+    pub authority_metadata_hits: u64,
+    pub authority_metadata_misses: u64,
+    pub authority_metadata_insertions: u64,
+    pub authority_metadata_evictions: u64,
+    pub authority_metadata_oversized_bypasses: u64,
+    pub authority_metadata_capacity_bypasses: u64,
+    pub authority_metadata_duplicate_loads: u64,
+    pub authority_metadata_pinned_eviction_skips: u64,
+    pub authority_metadata_resident_loads: u64,
+    pub authority_metadata_transient_loads: u64,
+    pub authority_metadata_loader_failures: u64,
+    pub authority_metadata_memory_rejections: u64,
     pub hits: u64,
     pub misses: u64,
     pub insertions: u64,
@@ -42,6 +63,12 @@ pub struct RowGroupCacheUsage {
     pub lazy_extent_memory_rejections: u64,
     pub lazy_decode_memory: cognivium_common::MemoryUsage,
     pub lazy_decode_memory_rejections: u64,
+    pub directory_page_memory: cognivium_common::MemoryUsage,
+    pub directory_page_memory_rejections: u64,
+    pub directory_memory: cognivium_common::MemoryUsage,
+    pub directory_memory_rejections: u64,
+    pub directory_scratch_memory: cognivium_common::MemoryUsage,
+    pub directory_scratch_memory_rejections: u64,
     pub encode_buffered_memory: cognivium_common::MemoryUsage,
     pub encode_buffered_memory_rejections: u64,
     pub encode_scratch_memory: cognivium_common::MemoryUsage,
@@ -50,15 +77,22 @@ pub struct RowGroupCacheUsage {
 
 #[derive(Debug, Clone)]
 pub struct ReadCachePool {
-    inner: Arc<Mutex<CacheState>>,
-    admit_all: Arc<AtomicBool>,
+    shared: Arc<CachePoolShared>,
+}
+
+// Reader and registration clones retain the same complete resource set with
+// one reference operation, independent of the number of accounting domains.
+#[derive(Debug)]
+struct CachePoolShared {
+    state: Mutex<CacheState>,
+    admit_all: AtomicBool,
     max_groups: usize,
     max_estimated_bytes: usize,
     resident_memory: SharedMemoryBudget,
     transient_memory: SharedMemoryBudget,
     read_memory: ReadMemoryPool,
     encode_memory: EncodeMemoryPool,
-    pub(crate) filters: crate::point_filter::FilterCache,
+    filters: crate::point_filter::FilterCache,
 }
 
 /// Compatibility name for the shared database read-resource pool.
@@ -74,6 +108,12 @@ pub(crate) struct RowGroupCacheRegistration {
 pub(crate) struct RowGroupCacheKey {
     pub segment_digest: [u8; 32],
     pub first_row: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum ResidentCacheKey {
+    Decoded(RowGroupCacheKey),
+    Authority(RowGroupCacheKey),
 }
 
 #[derive(Debug)]
@@ -119,13 +159,17 @@ impl Iterator for DecodedRowsIntoIter {
 
 impl ExactSizeIterator for DecodedRowsIntoIter {}
 
-pub(crate) fn into_decoded_rows(rows: SharedDecodedRows) -> Result<DecodedRowsIntoIter> {
-    let DecodedRows { rows, _reservation } = Arc::try_unwrap(rows)
-        .map_err(|_| cache_error("transient decoded row-group unexpectedly has multiple owners"))?;
-    Ok(DecodedRowsIntoIter {
-        rows: rows.into_vec().into_iter(),
-        _reservation,
-    })
+impl IntoIterator for DecodedRows {
+    type Item = PhysicalRow;
+    type IntoIter = DecodedRowsIntoIter;
+
+    fn into_iter(self) -> Self::IntoIter {
+        // The iterator owns the charge even when a cursor pauses mid-group.
+        DecodedRowsIntoIter {
+            rows: self.rows.into_vec().into_iter(),
+            _reservation: self._reservation,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -138,9 +182,11 @@ enum DecodeAdmission {
 #[derive(Debug, Default)]
 struct CacheState {
     entries: BTreeMap<RowGroupCacheKey, CacheEntry>,
-    recency: BTreeSet<(u64, RowGroupCacheKey)>,
+    authority_entries: BTreeMap<RowGroupCacheKey, authority::AuthorityCacheEntry>,
+    recency: BTreeSet<(u64, ResidentCacheKey)>,
     estimated_bytes: usize,
     logical_clock: u64,
+    latest_stamp: u64,
     registered_segments: BTreeMap<[u8; 32], RegisteredSegment>,
     registered_groups: usize,
     registered_estimated_bytes: usize,
@@ -156,6 +202,18 @@ struct CacheState {
     transient_loads: u64,
     loader_failures: u64,
     memory_rejections: u64,
+    authority_metadata_hits: u64,
+    authority_metadata_misses: u64,
+    authority_metadata_insertions: u64,
+    authority_metadata_evictions: u64,
+    authority_metadata_oversized_bypasses: u64,
+    authority_metadata_capacity_bypasses: u64,
+    authority_metadata_duplicate_loads: u64,
+    authority_metadata_pinned_eviction_skips: u64,
+    authority_metadata_resident_loads: u64,
+    authority_metadata_transient_loads: u64,
+    authority_metadata_loader_failures: u64,
+    authority_metadata_memory_rejections: u64,
 }
 
 #[derive(Debug)]
@@ -192,18 +250,20 @@ impl RowGroupCachePool {
         let read_memory = ReadMemoryPool::new(&parent);
         let encode_memory = EncodeMemoryPool::new(&parent);
         Ok(Self {
-            inner: Arc::new(Mutex::new(CacheState::default())),
-            admit_all: Arc::new(AtomicBool::new(true)),
-            max_groups,
-            max_estimated_bytes,
-            resident_memory,
-            transient_memory,
-            read_memory,
-            encode_memory,
-            filters: crate::point_filter::FilterCache::with_budget(
-                max_filter_entries,
-                parent.child(max_filter_bytes),
-            ),
+            shared: Arc::new(CachePoolShared {
+                state: Mutex::new(CacheState::default()),
+                admit_all: AtomicBool::new(true),
+                max_groups,
+                max_estimated_bytes,
+                resident_memory,
+                transient_memory,
+                read_memory,
+                encode_memory,
+                filters: crate::point_filter::FilterCache::with_budget(
+                    max_filter_entries,
+                    parent.child(max_filter_bytes),
+                ),
+            }),
         })
     }
 
@@ -227,22 +287,42 @@ impl RowGroupCachePool {
     }
 
     pub fn usage(&self) -> Result<RowGroupCacheUsage> {
-        let state = self.inner.lock().map_err(|_| lock_error())?;
-        let resident = self.resident_memory.usage();
-        let transient = self.transient_memory.usage();
-        let read = self.read_memory.usage();
-        let encode = self.encode_memory.usage();
+        let state = self.shared.state.lock().map_err(|_| lock_error())?;
+        let resident = self.shared.resident_memory.usage();
+        let transient = self.shared.transient_memory.usage();
+        let read = self.shared.read_memory.usage();
+        let encode = self.shared.encode_memory.usage();
         Ok(RowGroupCacheUsage {
             registered_segments: state.registered_segments.len(),
             registered_groups: state.registered_groups,
             registered_estimated_bytes: state.registered_estimated_bytes,
-            groups: state.entries.len(),
+            groups: state.entry_count(),
             estimated_bytes: state.estimated_bytes,
-            pinned_groups: state
-                .entries
+            pinned_groups: state.pinned_entry_count(),
+            authority_metadata_entries: state.authority_entries.len(),
+            authority_metadata_bytes: state
+                .authority_entries
                 .values()
-                .filter(|entry| Arc::strong_count(&entry.rows) > 1)
+                .map(|entry| entry.estimated_bytes)
+                .fold(0usize, usize::saturating_add),
+            authority_metadata_pinned_entries: state
+                .authority_entries
+                .values()
+                .filter(|entry| Arc::strong_count(&entry.metadata) > 1)
                 .count(),
+            authority_metadata_hits: state.authority_metadata_hits,
+            authority_metadata_misses: state.authority_metadata_misses,
+            authority_metadata_insertions: state.authority_metadata_insertions,
+            authority_metadata_evictions: state.authority_metadata_evictions,
+            authority_metadata_oversized_bypasses: state.authority_metadata_oversized_bypasses,
+            authority_metadata_capacity_bypasses: state.authority_metadata_capacity_bypasses,
+            authority_metadata_duplicate_loads: state.authority_metadata_duplicate_loads,
+            authority_metadata_pinned_eviction_skips: state
+                .authority_metadata_pinned_eviction_skips,
+            authority_metadata_resident_loads: state.authority_metadata_resident_loads,
+            authority_metadata_transient_loads: state.authority_metadata_transient_loads,
+            authority_metadata_loader_failures: state.authority_metadata_loader_failures,
+            authority_metadata_memory_rejections: state.authority_metadata_memory_rejections,
             hits: state.hits,
             misses: state.misses,
             insertions: state.insertions,
@@ -267,6 +347,12 @@ impl RowGroupCachePool {
             lazy_extent_memory_rejections: read.lazy_extent_rejections,
             lazy_decode_memory: read.lazy_decode,
             lazy_decode_memory_rejections: read.lazy_decode_rejections,
+            directory_page_memory: read.directory_pages,
+            directory_page_memory_rejections: read.directory_pages_rejections,
+            directory_memory: read.directory,
+            directory_memory_rejections: read.directory_rejections,
+            directory_scratch_memory: read.directory_scratch,
+            directory_scratch_memory_rejections: read.directory_scratch_rejections,
             encode_buffered_memory: encode.buffered,
             encode_buffered_memory_rejections: encode.buffered_rejections,
             encode_scratch_memory: encode.scratch,
@@ -275,18 +361,22 @@ impl RowGroupCachePool {
     }
 
     pub(crate) fn read_memory(&self) -> &ReadMemoryPool {
-        &self.read_memory
+        &self.shared.read_memory
     }
 
     pub fn encode_memory_pool(&self) -> EncodeMemoryPool {
-        self.encode_memory.clone()
+        self.shared.encode_memory.clone()
     }
 
     pub fn filter_usage(&self) -> Result<cognivium_common::cache::CacheUsage> {
-        self.filters.usage()
+        self.shared.filters.usage()
     }
     pub fn clear_filters(&self) -> Result<()> {
-        self.filters.clear()
+        self.shared.filters.clear()
+    }
+
+    pub(crate) fn filters(&self) -> &crate::point_filter::FilterCache {
+        &self.shared.filters
     }
 
     pub(crate) fn register_segment(
@@ -295,7 +385,7 @@ impl RowGroupCachePool {
         groups: usize,
         estimated_bytes: usize,
     ) -> Result<Arc<RowGroupCacheRegistration>> {
-        let mut state = self.inner.lock().map_err(|_| lock_error())?;
+        let mut state = self.shared.state.lock().map_err(|_| lock_error())?;
         if let Some(registered) = state.registered_segments.get_mut(&segment_digest) {
             if registered.groups != groups || registered.estimated_bytes != estimated_bytes {
                 return Err(cache_error(
@@ -334,27 +424,33 @@ impl RowGroupCachePool {
     }
 
     pub(crate) fn registered_set_fits(&self) -> bool {
-        self.admit_all.load(Ordering::Acquire)
+        self.shared.admit_all.load(Ordering::Acquire)
     }
 
     pub(crate) fn get(&self, key: &RowGroupCacheKey) -> Result<Option<SharedDecodedRows>> {
-        let mut state = self.inner.lock().map_err(|_| lock_error())?;
-        let Some(previous_access) = state.entries.get(key).map(|entry| entry.last_access) else {
+        let mut guard = self.shared.state.lock().map_err(|_| lock_error())?;
+        let state = &mut *guard;
+        let single_recency = state.recency.len() == 1;
+        let Some(entry) = resident_entry_mut(&mut state.entries, key) else {
             state.misses = state.misses.saturating_add(1);
             return Ok(None);
         };
-        let access = state.next_access();
-        state.recency.remove(&(previous_access, key.clone()));
-        let rows = {
-            let entry = state
-                .entries
-                .get_mut(key)
-                .ok_or_else(|| cache_error("cache entry disappeared during hit"))?;
+        let previous_access = entry.last_access;
+        let access = hit_stamp(
+            &mut state.logical_clock,
+            &mut state.latest_stamp,
+            previous_access,
+            single_recency,
+        );
+        let rows = entry.rows.clone();
+        if let Some(access) = access {
+            let resident_key = take_hit_key(&mut state.recency, previous_access, || {
+                ResidentCacheKey::Decoded(key.clone())
+            });
             entry.last_access = access;
-            entry.rows.clone()
-        };
-        if !state.recency.insert((access, key.clone())) {
-            return Err(cache_error("cache recency key collided during hit"));
+            if !state.recency.insert((access, resident_key)) {
+                return Err(cache_error("cache recency key collided during hit"));
+            }
         }
         state.hits = state.hits.saturating_add(1);
         Ok(Some(rows))
@@ -429,18 +525,18 @@ impl RowGroupCachePool {
         &self,
         estimated_bytes: usize,
         loader: impl FnOnce() -> Result<Vec<PhysicalRow>>,
-    ) -> Result<SharedDecodedRows> {
+    ) -> Result<DecodedRows> {
         if estimated_bytes == 0 || estimated_bytes > isize::MAX as usize {
             return Err(cache_error("decoded row-group estimate is invalid"));
         }
-        let reservation = match self.transient_memory.reserve(estimated_bytes) {
+        let reservation = match self.shared.transient_memory.reserve(estimated_bytes) {
             Ok(reservation) => {
-                let mut state = self.inner.lock().map_err(|_| lock_error())?;
+                let mut state = self.shared.state.lock().map_err(|_| lock_error())?;
                 state.transient_loads = state.transient_loads.saturating_add(1);
                 reservation
             }
             Err(error) => {
-                let mut state = self.inner.lock().map_err(|_| lock_error())?;
+                let mut state = self.shared.state.lock().map_err(|_| lock_error())?;
                 state.memory_rejections = state.memory_rejections.saturating_add(1);
                 return Err(memory_error(error));
             }
@@ -465,10 +561,10 @@ impl RowGroupCachePool {
                 "decoded row-group footprint changed after segment validation",
             ));
         }
-        Ok(Arc::new(DecodedRows {
+        Ok(DecodedRows {
             rows: decoded.into_boxed_slice(),
             _reservation: reservation,
-        }))
+        })
     }
 
     fn admit_decode(
@@ -477,10 +573,13 @@ impl RowGroupCachePool {
         estimated_bytes: usize,
     ) -> Result<DecodeAdmission> {
         let resident = {
-            let mut state = self.inner.lock().map_err(|_| lock_error())?;
+            let mut state = self.shared.state.lock().map_err(|_| lock_error())?;
             if let Some(previous_access) = state.entries.get(key).map(|entry| entry.last_access) {
                 let access = state.next_access();
-                state.recency.remove(&(previous_access, key.clone()));
+                let resident_key = ResidentCacheKey::Decoded(key.clone());
+                state
+                    .recency
+                    .remove(&(previous_access, resident_key.clone()));
                 let rows = {
                     let entry = state
                         .entries
@@ -489,24 +588,25 @@ impl RowGroupCachePool {
                     entry.last_access = access;
                     entry.rows.clone()
                 };
-                if !state.recency.insert((access, key.clone())) {
+                if !state.recency.insert((access, resident_key)) {
                     return Err(cache_error("cache recency key collided during admission"));
                 }
                 state.hits = state.hits.saturating_add(1);
                 return Ok(DecodeAdmission::Hit(rows));
             }
-            if estimated_bytes > self.max_estimated_bytes {
+            if estimated_bytes > self.shared.max_estimated_bytes {
                 state.oversized_bypasses = state.oversized_bypasses.saturating_add(1);
                 None
             } else {
                 loop {
-                    let logical_fits = state.entries.len() < self.max_groups
+                    let logical_fits = state.entry_count() < self.shared.max_groups
                         && state
                             .estimated_bytes
                             .checked_add(estimated_bytes)
-                            .is_some_and(|bytes| bytes <= self.max_estimated_bytes);
+                            .is_some_and(|bytes| bytes <= self.shared.max_estimated_bytes);
                     if logical_fits
-                        && let Ok(reservation) = self.resident_memory.reserve(estimated_bytes)
+                        && let Ok(reservation) =
+                            self.shared.resident_memory.reserve(estimated_bytes)
                     {
                         state.resident_loads = state.resident_loads.saturating_add(1);
                         break Some(reservation);
@@ -521,15 +621,15 @@ impl RowGroupCachePool {
         if let Some(reservation) = resident {
             return Ok(DecodeAdmission::Resident(reservation));
         }
-        match self.transient_memory.reserve(estimated_bytes) {
+        match self.shared.transient_memory.reserve(estimated_bytes) {
             Ok(reservation) => {
-                let mut state = self.inner.lock().map_err(|_| lock_error())?;
+                let mut state = self.shared.state.lock().map_err(|_| lock_error())?;
                 state.transient_loads = state.transient_loads.saturating_add(1);
                 drop(state);
                 Ok(DecodeAdmission::Transient(reservation))
             }
             Err(error) => {
-                let mut state = self.inner.lock().map_err(|_| lock_error())?;
+                let mut state = self.shared.state.lock().map_err(|_| lock_error())?;
                 state.memory_rejections = state.memory_rejections.saturating_add(1);
                 Err(memory_error(error))
             }
@@ -542,10 +642,13 @@ impl RowGroupCachePool {
         decoded: SharedDecodedRows,
         estimated_bytes: usize,
     ) -> Result<SharedDecodedRows> {
-        let mut state = self.inner.lock().map_err(|_| lock_error())?;
+        let mut state = self.shared.state.lock().map_err(|_| lock_error())?;
         if let Some(previous_access) = state.entries.get(&key).map(|entry| entry.last_access) {
             let access = state.next_access();
-            state.recency.remove(&(previous_access, key.clone()));
+            let resident_key = ResidentCacheKey::Decoded(key.clone());
+            state
+                .recency
+                .remove(&(previous_access, resident_key.clone()));
             let rows = {
                 let entry = state
                     .entries
@@ -554,17 +657,17 @@ impl RowGroupCachePool {
                 entry.last_access = access;
                 entry.rows.clone()
             };
-            if !state.recency.insert((access, key)) {
+            if !state.recency.insert((access, resident_key)) {
                 return Err(cache_error("cache recency key collided during insert race"));
             }
             state.duplicate_decodes = state.duplicate_decodes.saturating_add(1);
             return Ok(rows);
         }
-        while state.entries.len() >= self.max_groups
+        while state.entry_count() >= self.shared.max_groups
             || state
                 .estimated_bytes
                 .checked_add(estimated_bytes)
-                .is_none_or(|bytes| bytes > self.max_estimated_bytes)
+                .is_none_or(|bytes| bytes > self.shared.max_estimated_bytes)
         {
             if !state.evict_one()? {
                 state.capacity_bypasses = state.capacity_bypasses.saturating_add(1);
@@ -576,7 +679,10 @@ impl RowGroupCachePool {
             .checked_add(estimated_bytes)
             .ok_or_else(|| cache_error("cache byte count overflow"))?;
         let access = state.next_access();
-        if !state.recency.insert((access, key.clone())) {
+        if !state
+            .recency
+            .insert((access, ResidentCacheKey::Decoded(key.clone())))
+        {
             return Err(cache_error("cache recency key collided during insertion"));
         }
         if state
@@ -601,15 +707,15 @@ impl RowGroupCachePool {
     }
 
     fn record_loader_failure(&self) {
-        if let Ok(mut state) = self.inner.lock() {
+        if let Ok(mut state) = self.shared.state.lock() {
             state.loader_failures = state.loader_failures.saturating_add(1);
         }
     }
 
     fn publish_admission(&self, state: &CacheState) {
-        self.admit_all.store(
-            state.registered_groups <= self.max_groups
-                && state.registered_estimated_bytes <= self.max_estimated_bytes,
+        self.shared.admit_all.store(
+            state.registered_groups <= self.shared.max_groups
+                && state.registered_estimated_bytes <= self.shared.max_estimated_bytes,
             Ordering::Release,
         );
     }
@@ -635,7 +741,7 @@ pub fn maximum_isolated_columnar_memory_bytes(limits: &ColumnarLimits) -> Result
 
 impl Drop for RowGroupCacheRegistration {
     fn drop(&mut self) {
-        let Ok(mut state) = self.pool.inner.lock() else {
+        let Ok(mut state) = self.pool.shared.state.lock() else {
             return;
         };
         let Some(registered) = state.registered_segments.get_mut(&self.segment_digest) else {
@@ -662,7 +768,24 @@ impl Drop for RowGroupCacheRegistration {
             let Some(entry) = state.entries.remove(&key) else {
                 continue;
             };
-            state.recency.remove(&(entry.last_access, key));
+            state
+                .recency
+                .remove(&(entry.last_access, ResidentCacheKey::Decoded(key)));
+            state.estimated_bytes = state.estimated_bytes.saturating_sub(entry.estimated_bytes);
+        }
+        let authority_keys = state
+            .authority_entries
+            .keys()
+            .filter(|key| key.segment_digest == self.segment_digest)
+            .cloned()
+            .collect::<Vec<_>>();
+        for key in authority_keys {
+            let Some(entry) = state.authority_entries.remove(&key) else {
+                continue;
+            };
+            state
+                .recency
+                .remove(&(entry.last_access, ResidentCacheKey::Authority(key)));
             state.estimated_bytes = state.estimated_bytes.saturating_sub(entry.estimated_bytes);
         }
         self.pool.publish_admission(&state);
@@ -670,49 +793,154 @@ impl Drop for RowGroupCacheRegistration {
 }
 
 impl CacheState {
+    fn entry_count(&self) -> usize {
+        self.entries
+            .len()
+            .saturating_add(self.authority_entries.len())
+    }
+
+    fn pinned_entry_count(&self) -> usize {
+        self.entries
+            .values()
+            .filter(|entry| Arc::strong_count(&entry.rows) > 1)
+            .count()
+            .saturating_add(
+                self.authority_entries
+                    .values()
+                    .filter(|entry| Arc::strong_count(&entry.metadata) > 1)
+                    .count(),
+            )
+    }
+
     fn next_access(&mut self) -> u64 {
-        self.logical_clock = self.logical_clock.saturating_add(1);
-        self.logical_clock
+        self.latest_stamp = advance_access(&mut self.logical_clock);
+        self.latest_stamp
     }
 
     fn evict_one(&mut self) -> Result<bool> {
-        let attempts = self.entries.len();
+        let attempts = self.entry_count();
         for _ in 0..attempts {
             let Some((previous_access, key)) = self.recency.first().cloned() else {
                 return Err(cache_error("cache recency is empty while entries remain"));
             };
-            let pinned = self
-                .entries
-                .get(&key)
-                .is_none_or(|entry| Arc::strong_count(&entry.rows) > 1);
+            let pinned = match &key {
+                ResidentCacheKey::Decoded(key) => self
+                    .entries
+                    .get(key)
+                    .is_none_or(|entry| Arc::strong_count(&entry.rows) > 1),
+                ResidentCacheKey::Authority(key) => self
+                    .authority_entries
+                    .get(key)
+                    .is_none_or(|entry| Arc::strong_count(&entry.metadata) > 1),
+            };
             if pinned {
                 self.recency.remove(&(previous_access, key.clone()));
                 let access = self.next_access();
-                let entry = self
-                    .entries
-                    .get_mut(&key)
-                    .ok_or_else(|| cache_error("pinned cache entry disappeared"))?;
-                entry.last_access = access;
+                match &key {
+                    ResidentCacheKey::Decoded(key) => {
+                        let entry = self
+                            .entries
+                            .get_mut(key)
+                            .ok_or_else(|| cache_error("pinned decoded cache entry disappeared"))?;
+                        entry.last_access = access;
+                        self.pinned_eviction_skips = self.pinned_eviction_skips.saturating_add(1);
+                    }
+                    ResidentCacheKey::Authority(key) => {
+                        let entry = self.authority_entries.get_mut(key).ok_or_else(|| {
+                            cache_error("pinned authority cache entry disappeared")
+                        })?;
+                        entry.last_access = access;
+                        self.authority_metadata_pinned_eviction_skips = self
+                            .authority_metadata_pinned_eviction_skips
+                            .saturating_add(1);
+                    }
+                }
                 if !self.recency.insert((access, key)) {
                     return Err(cache_error("cache recency key collided on second chance"));
                 }
-                self.pinned_eviction_skips = self.pinned_eviction_skips.saturating_add(1);
                 continue;
             }
             self.recency.remove(&(previous_access, key.clone()));
-            let entry = self
-                .entries
-                .remove(&key)
-                .ok_or_else(|| cache_error("evicted cache entry disappeared"))?;
+            let estimated_bytes =
+                match key {
+                    ResidentCacheKey::Decoded(key) => {
+                        let entry = self.entries.remove(&key).ok_or_else(|| {
+                            cache_error("evicted decoded cache entry disappeared")
+                        })?;
+                        self.evictions = self.evictions.saturating_add(1);
+                        entry.estimated_bytes
+                    }
+                    ResidentCacheKey::Authority(key) => {
+                        let entry = self.authority_entries.remove(&key).ok_or_else(|| {
+                            cache_error("evicted authority cache entry disappeared")
+                        })?;
+                        self.authority_metadata_evictions =
+                            self.authority_metadata_evictions.saturating_add(1);
+                        entry.estimated_bytes
+                    }
+                };
             self.estimated_bytes = self
                 .estimated_bytes
-                .checked_sub(entry.estimated_bytes)
+                .checked_sub(estimated_bytes)
                 .ok_or_else(|| cache_error("cache byte count underflow"))?;
-            self.evictions = self.evictions.saturating_add(1);
             return Ok(true);
         }
         Ok(false)
     }
+}
+
+// With one entry there is no ordering decision to make. Compare the whole
+// key, even when the other resident map holds a group from the same segment.
+#[inline]
+fn resident_entry_mut<'a, T>(
+    entries: &'a mut BTreeMap<RowGroupCacheKey, T>,
+    key: &RowGroupCacheKey,
+) -> Option<&'a mut T> {
+    if entries.len() == 1 {
+        let entry = entries.first_entry()?;
+        return (entry.key() == key).then(|| entry.into_mut());
+    }
+    entries.get_mut(key)
+}
+
+#[inline]
+fn advance_access(clock: &mut u64) -> u64 {
+    *clock = clock.saturating_add(1);
+    *clock
+}
+
+// Tick even when the shared order is unchanged. Before saturation each
+// issued stamp is unique, so removing its owner can only miss a shortcut.
+// At MAX we must rekey on every hit to preserve key-based tie breaking.
+#[inline]
+fn hit_stamp(clock: &mut u64, latest: &mut u64, previous: u64, single: bool) -> Option<u64> {
+    let access = advance_access(clock);
+    if access != u64::MAX && (single || previous == *latest) {
+        None
+    } else {
+        *latest = access;
+        Some(access)
+    }
+}
+
+// A sequential scan often visits the least recently used group next.
+// Below saturation each stamp identifies one entry across both cache kinds.
+// At MAX ties require the full key, even when the first stamp matches.
+#[inline]
+fn take_hit_key(
+    recency: &mut BTreeSet<(u64, ResidentCacheKey)>,
+    previous: u64,
+    key: impl FnOnce() -> ResidentCacheKey,
+) -> ResidentCacheKey {
+    if previous != u64::MAX
+        && recency.first().is_some_and(|(stamp, _)| *stamp == previous)
+        && let Some((_, oldest)) = recency.pop_first()
+    {
+        return oldest;
+    }
+    let key = key();
+    recency.remove(&(previous, key.clone()));
+    key
 }
 
 fn cache_error(message: impl Into<String>) -> StableError {
@@ -767,6 +995,100 @@ mod tests {
         cache
             .get_or_decode(key, estimate(id), || Ok(rows(id)))
             .unwrap()
+    }
+
+    #[test]
+    fn newest_hits_keep_the_tree_stamp_until_another_entry_moves() {
+        let cache = RowGroupCachePool::new(2, 1024).unwrap();
+        drop(load(&cache, key(1), "a"));
+        drop(load(&cache, key(2), "b"));
+        for (byte, stamp, clock) in [(2, 2, 3), (2, 2, 4), (1, 5, 5), (1, 5, 6), (2, 7, 7)] {
+            drop(cache.get(&key(byte)).unwrap().unwrap());
+            let state = cache.shared.state.lock().unwrap();
+            assert_eq!(state.logical_clock, clock);
+            assert_eq!(state.latest_stamp, stamp);
+            assert_eq!(state.entries[&key(byte)].last_access, stamp);
+            assert_eq!(
+                state.recency.last(),
+                Some(&(stamp, ResidentCacheKey::Decoded(key(byte))))
+            );
+        }
+    }
+
+    #[test]
+    fn repeated_single_hits_preserve_eviction_order_after_the_cache_grows() {
+        let bytes = estimate("a");
+        let parent = SharedMemoryBudget::new(bytes * 2);
+        let cache = RowGroupCachePool::with_memory(2, bytes * 2, 0, 0, parent.clone()).unwrap();
+        drop(load(&cache, key(1), "a"));
+        for _ in 0..64 {
+            drop(cache.get(&key(1)).unwrap().unwrap());
+        }
+        assert_eq!(cache.shared.state.lock().unwrap().logical_clock, 65);
+        assert_eq!(cache.usage().unwrap().hits, 64);
+        drop(load(&cache, key(2), "b"));
+        drop(cache.get(&key(1)).unwrap().unwrap());
+        drop(load(&cache, key(3), "c"));
+        assert!(cache.get(&key(2)).unwrap().is_none());
+        drop(load(&cache, key(4), "d"));
+        assert!(cache.get(&key(1)).unwrap().is_none());
+        assert!(cache.get(&key(3)).unwrap().is_some());
+        assert!(cache.get(&key(4)).unwrap().is_some());
+        let usage = cache.usage().unwrap();
+        assert_eq!(usage.groups, 2);
+        assert_eq!(usage.evictions, 2);
+        assert_eq!(parent.usage().used, bytes * 2);
+        drop(cache);
+        assert_eq!(parent.usage().used, 0);
+    }
+
+    #[test]
+    fn single_hits_preserve_original_key_order_at_clock_saturation() {
+        for (hits, evicted) in [(1, 2), (2, 1), (3, 1)] {
+            let cache = RowGroupCachePool::new(2, 1024).unwrap();
+            drop(load(&cache, key(2), "b"));
+            cache.shared.state.lock().unwrap().logical_clock = u64::MAX - 2;
+            for _ in 0..hits {
+                drop(cache.get(&key(2)).unwrap().unwrap());
+            }
+            drop(load(&cache, key(1), "a"));
+            drop(load(&cache, key(3), "c"));
+            // Before saturation the original entry is older. At saturation
+            // the original implementation breaks timestamp ties by key.
+            assert!(cache.get(&key(evicted)).unwrap().is_none());
+            assert!(cache.get(&key(3 - evicted)).unwrap().is_some());
+            assert!(cache.get(&key(3)).unwrap().is_some());
+            let state = cache.shared.state.lock().unwrap();
+            assert_eq!(state.logical_clock, u64::MAX);
+            assert_eq!(state.recency.len(), state.entry_count());
+        }
+    }
+
+    #[test]
+    fn repeated_single_hits_keep_pinned_second_chance_and_last_owner_accounting() {
+        let bytes = estimate("a");
+        let parent = SharedMemoryBudget::new(bytes * 2);
+        let cache = RowGroupCachePool::with_memory(1, bytes, 0, 0, parent.clone()).unwrap();
+        let registration = cache.register_segment([1; 32], 1, bytes).unwrap();
+        drop(load(&cache, key(1), "a"));
+        for _ in 0..64 {
+            drop(cache.get(&key(1)).unwrap().unwrap());
+        }
+        let pinned = cache.get(&key(1)).unwrap().unwrap();
+        let transient = load(&cache, key(2), "b");
+        let usage = cache.usage().unwrap();
+        assert_eq!(usage.pinned_eviction_skips, 1);
+        assert_eq!(usage.transient_loads, 1);
+        assert_eq!(usage.groups, 1);
+        assert_eq!(parent.usage().used, bytes * 2);
+        drop(transient);
+        drop(registration);
+        assert_eq!(cache.usage().unwrap().groups, 0);
+        drop(cache);
+        assert_eq!(parent.usage().used, bytes);
+        assert_eq!(pinned[0].resource_id.as_str(), "a");
+        drop(pinned);
+        assert_eq!(parent.usage().used, 0);
     }
 
     #[test]
@@ -928,6 +1250,31 @@ mod tests {
         assert_eq!(usage.resident_memory_used_bytes, bytes);
         drop(pinned);
         assert_eq!(cache.usage().unwrap().resident_memory_used_bytes, 0);
+        assert_eq!(parent.usage().used, 0);
+    }
+
+    #[test]
+    fn registration_outlives_pool_handles_and_last_pinned_row_keeps_its_charge() {
+        let bytes = estimate("a");
+        let parent = SharedMemoryBudget::new(bytes * 2);
+        let cache = RowGroupCachePool::with_memory(1, bytes, 0, 0, parent.clone()).unwrap();
+        let registration = cache.register_segment([1; 32], 1, bytes).unwrap();
+        let observer = cache.clone();
+        let pinned = load(&cache, key(1), "a");
+        drop(cache);
+        assert_eq!(observer.usage().unwrap().registered_segments, 1);
+        assert_eq!(observer.usage().unwrap().groups, 1);
+        drop(observer);
+
+        // The registration is the last pool owner and can still access the
+        // same cache. Unregistering removes its entry; the escaped row remains.
+        let usage = registration.pool.usage().unwrap();
+        assert_eq!(usage.registered_segments, 1);
+        assert_eq!(usage.resident_memory_used_bytes, bytes);
+        drop(registration);
+        assert_eq!(parent.usage().used, bytes);
+        assert_eq!(pinned[0].resource_id.as_str(), "a");
+        drop(pinned);
         assert_eq!(parent.usage().used, 0);
     }
 }

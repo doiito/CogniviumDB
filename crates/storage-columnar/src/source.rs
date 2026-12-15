@@ -3,6 +3,8 @@ use std::io::{Error, ErrorKind};
 use std::ops::{Deref, Range};
 use std::sync::Arc;
 
+use cognivium_common::io_errors::stable_io_error;
+use cognivium_common::positioned_io::PositionedRead;
 use cognivium_common::positioned_io::PositionedReadReceipt;
 use cognivium_common::read_observer::ReadOperationObserver;
 use cognivium_common::{MemoryReservation, Result, StableError};
@@ -23,6 +25,28 @@ pub trait ByteSource: Debug + Send + Sync {
     fn len(&self) -> u64;
 
     fn read_exact_at(&self, offset: u64, buffer: &mut [u8]) -> std::io::Result<()>;
+
+    /// Opt in to a single bounded read of adjacent complete groups during
+    /// an eager full scan. Only immutable sources that admit the combined
+    /// request under their original operation and byte limits may opt in.
+    fn contiguous_scan_limit(&self) -> usize {
+        0
+    }
+
+    /// Recheck deadlines and operation validity before consuming another
+    /// group from the same read. No additional bytes are transferred here.
+    fn check_buffered_scan_group(&self) -> std::io::Result<()> {
+        Ok(())
+    }
+
+    /// Optional complete physical backing, without namespace/KMS/allocation.
+    /// The raw input must expose real EOF and perform no resource admission;
+    /// callers govern each read with their original operation account.
+    /// Logical plaintext bytes and physical ciphertext bytes are distinct.
+    /// Capability and length remain stable for this immutable source's life.
+    fn physical_backup_input(&self) -> Option<PhysicalBackupInput<'_>> {
+        None
+    }
 
     fn read_exact_at_observed(
         &self,
@@ -59,6 +83,34 @@ pub trait ByteSource: Debug + Send + Sync {
 
     fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+
+    /// Optional operation-local immutable view in the same logical coordinates.
+    /// All extra owned heap must use `memory`; unsupported sources return None.
+    /// The caller destroys the view before retaining the original source. A
+    /// fresh operation creates a fresh view, never a cross-request data cache.
+    fn read_scope<'a>(
+        &'a self,
+        _memory: crate::SourceReadMemory<'_>,
+    ) -> Result<Option<Box<dyn ByteSource + 'a>>> {
+        Ok(None)
+    }
+}
+
+#[cfg(test)]
+mod physical_backup_tests;
+
+#[derive(Clone, Copy)]
+pub struct PhysicalBackupInput<'a> {
+    pub input: &'a dyn PositionedRead,
+    pub bytes: u64,
+}
+
+impl Debug for PhysicalBackupInput<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PhysicalBackupInput")
+            .field("bytes", &self.bytes)
+            .finish_non_exhaustive()
     }
 }
 
@@ -162,6 +214,21 @@ impl Deref for SourceBytes<'_> {
 pub(crate) struct GovernedSourceBytes<'a> {
     bytes: SourceBytes<'a>,
     _reservation: Option<MemoryReservation>,
+}
+
+impl GovernedSourceBytes<'_> {
+    /// Move only a buffer fully covered by the destination reservation.
+    /// The source reservation remains live until this owner is dropped.
+    pub(crate) fn take_for_extent(&mut self, extent: &MemoryReservation) -> Option<Vec<u8>> {
+        match &mut self.bytes {
+            SourceBytes::Owned(buffer)
+                if buffer.len() == extent.bytes() && buffer.capacity() == buffer.len() =>
+            {
+                Some(std::mem::take(buffer))
+            }
+            _ => None,
+        }
+    }
 }
 
 impl Deref for GovernedSourceBytes<'_> {
@@ -353,7 +420,8 @@ pub(crate) fn columnar_source_error(error: StableError) -> StableError {
     match error.code.as_str() {
         "BYTE_SOURCE_LIMIT" => StableError::new("COLUMNAR_LIMIT", error.message),
         "COLUMNAR_READ_MEMORY" => error,
-        _ => StableError::new("COLUMNAR_CORRUPT", error.message),
+        "BYTE_SOURCE_CORRUPT" => StableError::new("COLUMNAR_CORRUPT", error.message),
+        _ => error,
     }
 }
 
@@ -375,8 +443,18 @@ fn validate_source_range(source: &dyn ByteSource, offset: u64, length: usize) ->
     Ok(())
 }
 
-fn source_io_error(error: std::io::Error) -> StableError {
-    StableError::new("BYTE_SOURCE_IO", error.to_string())
+pub(crate) fn source_io_error(error: std::io::Error) -> StableError {
+    let raw_unexpected_eof = error.kind() == ErrorKind::UnexpectedEof
+        && error
+            .get_ref()
+            .and_then(|source| source.downcast_ref::<StableError>())
+            .is_none();
+    if raw_unexpected_eof {
+        return corrupt(format!(
+            "byte source ended before its declared length: {error}"
+        ));
+    }
+    stable_io_error("BYTE_SOURCE_IO", error)
 }
 
 fn corrupt(message: impl Into<String>) -> StableError {
@@ -413,6 +491,46 @@ mod tests {
             buffer.copy_from_slice(&self.bytes[start..start + buffer.len()]);
             Ok(())
         }
+    }
+
+    #[test]
+    fn transfer_requires_owned_input_and_exact_destination_charge() {
+        let parent = SharedMemoryBudget::new(1024);
+        let memory = ReadMemoryPool::new(&parent);
+        let bytes = [1, 2, 3, 4];
+        let full = memory.reserve_lazy_extent(4).unwrap();
+        let short = memory.reserve_lazy_extent(3).unwrap();
+        let mut borrowed = GovernedSourceBytes {
+            bytes: SourceBytes::Borrowed(&bytes),
+            _reservation: None,
+        };
+        assert!(borrowed.take_for_extent(&full).is_none());
+        assert_eq!(&*borrowed, &bytes);
+        let mut spare = Vec::with_capacity(8);
+        spare.extend_from_slice(&bytes);
+        let mut oversized = GovernedSourceBytes {
+            bytes: SourceBytes::Owned(spare),
+            _reservation: Some(memory.reserve_source(8).unwrap()),
+        };
+        assert!(oversized.take_for_extent(&full).is_none());
+        assert_eq!(&*oversized, &bytes);
+        drop(oversized);
+        let src = CountingSource {
+            bytes: bytes.to_vec(),
+            calls: AtomicU64::new(0),
+        };
+        let mut owned = read_source_bytes_governed(&src, 0, 4, &memory).unwrap();
+        assert!(owned.take_for_extent(&short).is_none());
+        let addr = owned.as_ptr();
+        let output = owned.take_for_extent(&full).unwrap();
+        assert_eq!(output.as_ptr(), addr);
+        assert_eq!(output, bytes);
+        assert_eq!(memory.usage().source.used, 4);
+        drop(owned);
+        assert_eq!(memory.usage().source.used, 0);
+        drop(output);
+        drop((full, short));
+        assert_eq!(parent.usage().used, 0);
     }
 
     #[test]
@@ -508,5 +626,60 @@ mod tests {
             "BYTE_SOURCE_CORRUPT"
         );
         assert_eq!(parent.usage().peak, 0);
+    }
+
+    #[test]
+    fn source_io_preserves_nested_stable_admission_failures() {
+        let stable = StableError::new("IO_OPERATION_LIMIT", "fixed operation allowance");
+        let mapped = source_io_error(std::io::Error::other(stable.clone()));
+        assert_eq!(mapped, stable);
+        assert_eq!(columnar_source_error(mapped), stable);
+    }
+
+    #[test]
+    fn source_io_classifies_raw_short_reads_without_flattening_stable_errors() {
+        let mapped = source_io_error(std::io::Error::new(
+            ErrorKind::UnexpectedEof,
+            "short source read",
+        ));
+        assert_eq!(mapped.code, "BYTE_SOURCE_CORRUPT");
+        assert!(!mapped.retryable);
+        assert_eq!(columnar_source_error(mapped).code, "COLUMNAR_CORRUPT");
+
+        let stable = StableError {
+            code: "IO_OPERATION_DEADLINE".into(),
+            message: "read deadline expired".into(),
+            retryable: true,
+        };
+        let mapped = source_io_error(std::io::Error::new(
+            ErrorKind::UnexpectedEof,
+            stable.clone(),
+        ));
+        assert_eq!(mapped, stable);
+    }
+
+    #[test]
+    fn columnar_source_classifies_structure_without_flattening_operations() {
+        let corrupt = columnar_source_error(StableError::new(
+            "BYTE_SOURCE_CORRUPT",
+            "invalid source range",
+        ));
+        assert_eq!(corrupt.code, "COLUMNAR_CORRUPT");
+        assert!(!corrupt.retryable);
+
+        let retryable = StableError {
+            code: "DEVICE_CAPACITY_IO".into(),
+            message: "capacity temporarily unavailable".into(),
+            retryable: true,
+        };
+        assert_eq!(columnar_source_error(retryable.clone()), retryable);
+
+        let ordinary = source_io_error(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "denied",
+        ));
+        assert_eq!(ordinary.code, "BYTE_SOURCE_IO");
+        assert!(!ordinary.retryable);
+        assert_eq!(columnar_source_error(ordinary.clone()), ordinary);
     }
 }

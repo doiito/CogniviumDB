@@ -1,10 +1,15 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use cognivium_common::{ResourceBudget, Result, StableError};
 use cognivium_types::ResourceId;
 
 use crate::config::GraphConfig;
 use crate::model::{BaseData, EdgeDocument, EdgeKey, OverlayData, VertexKey};
+
+#[cfg(test)]
+mod tests;
+
+type Frontier<'a> = BTreeMap<&'a EdgeKey, &'a EdgeDocument>;
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct TraversalReport {
@@ -46,19 +51,8 @@ pub(crate) fn traverse(
         });
     }
 
-    let mut frontier = request
-        .seeds
-        .iter()
-        .map(|seed| EdgeKey {
-            tenant: request.tenant.to_owned(),
-            id: seed.as_str().to_owned(),
-        })
-        .filter(|key| {
-            current_document(base, overlay, key)
-                .is_some_and(|document| document.visible_at(request.valid_at))
-        })
-        .collect::<BTreeSet<_>>();
-    let mut visited = frontier.clone();
+    let mut frontier = seed_frontier(base, overlay, &request);
+    let mut visited: BTreeSet<_> = frontier.keys().copied().collect();
     let mut ranked = Vec::new();
     let candidate_allowance = budget.remaining_candidates();
     let fail_on_candidate_overflow = request.limit > candidate_allowance;
@@ -70,20 +64,18 @@ pub(crate) fn traverse(
             break;
         }
         let remaining = request.limit - ranked.len();
-        let mut selected = BTreeSet::<EdgeKey>::new();
-        let mut endpoints = BTreeSet::<VertexKey>::new();
-        for edge in &frontier {
+        let mut selected = Frontier::new();
+        let mut endpoints = BTreeSet::<&VertexKey>::new();
+        for document in frontier.values() {
             meter.record(32, budget)?;
-            if let Some(document) = current_document(base, overlay, edge) {
-                endpoints.extend(document.endpoints().cloned());
-            }
+            endpoints.extend(document.endpoints());
         }
         for endpoint in endpoints {
             for ordinal in base
                 .topology
-                .outgoing(&endpoint)
+                .outgoing(endpoint)
                 .iter()
-                .chain(base.topology.incoming(&endpoint))
+                .chain(base.topology.incoming(endpoint))
             {
                 meter.record(4, budget)?;
                 let edge = base
@@ -108,10 +100,10 @@ pub(crate) fn traverse(
             }
             for edge in overlay
                 .outgoing
-                .get(&endpoint)
+                .get(endpoint)
                 .into_iter()
                 .flatten()
-                .chain(overlay.incoming.get(&endpoint).into_iter().flatten())
+                .chain(overlay.incoming.get(endpoint).into_iter().flatten())
             {
                 meter.record(4, budget)?;
                 offer(
@@ -133,7 +125,7 @@ pub(crate) fn traverse(
         }
         reached_hops = hop;
         let score = 1.0 / f32::from(hop);
-        for edge in &selected {
+        for edge in selected.keys() {
             ranked.push((
                 ResourceId::parse(edge.id.clone())
                     .map_err(|_| corrupt("stored edge ID is invalid"))?,
@@ -143,7 +135,7 @@ pub(crate) fn traverse(
         if ranked.len() >= request.limit {
             break;
         }
-        visited.extend(selected.iter().cloned());
+        visited.extend(selected.keys().copied());
         frontier = selected;
     }
     meter.finish(budget)?;
@@ -154,12 +146,35 @@ pub(crate) fn traverse(
     })
 }
 
+fn seed_frontier<'a>(
+    base: &'a BaseData,
+    overlay: &'a OverlayData,
+    request: &TraversalRequest<'_>,
+) -> Frontier<'a> {
+    let mut frontier = Frontier::new();
+    let mut lookup = EdgeKey {
+        tenant: request.tenant.to_owned(),
+        id: String::new(),
+    };
+    for seed in request.seeds {
+        lookup.id.clear();
+        lookup.id.push_str(seed.as_str());
+        // Borrow only from the pinned index or overlay, never from lookup.
+        if let Some((key, document)) = overlay.current_entry(base, &lookup)
+            && document.visible_at(request.valid_at)
+        {
+            frontier.insert(key, document);
+        }
+    }
+    frontier
+}
+
 #[allow(clippy::too_many_arguments)]
-fn offer(
-    key: &EdgeKey,
-    document: Option<&EdgeDocument>,
-    visited: &BTreeSet<EdgeKey>,
-    selected: &mut BTreeSet<EdgeKey>,
+fn offer<'a>(
+    key: &'a EdgeKey,
+    document: Option<&'a EdgeDocument>,
+    visited: &BTreeSet<&EdgeKey>,
+    selected: &mut Frontier<'a>,
     ranked: &[(ResourceId, f32)],
     remaining: usize,
     candidate_allowance: usize,
@@ -177,7 +192,7 @@ fn offer(
     {
         return Ok(());
     }
-    if !selected.insert(key.clone()) {
+    if selected.insert(key, document).is_some() {
         return Ok(());
     }
     if fail_on_candidate_overflow
@@ -192,14 +207,6 @@ fn offer(
         selected.pop_last();
     }
     Ok(())
-}
-
-fn current_document<'a>(
-    base: &'a BaseData,
-    overlay: &'a OverlayData,
-    key: &EdgeKey,
-) -> Option<&'a EdgeDocument> {
-    overlay.current(base, key)
 }
 
 #[derive(Debug, Default)]

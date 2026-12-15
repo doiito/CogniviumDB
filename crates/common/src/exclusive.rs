@@ -6,6 +6,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 pub struct ExclusiveGate(Arc<AtomicBool>);
 
 impl ExclusiveGate {
+    /// Compares the original admission identity without acquiring either gate.
+    pub fn same_gate(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
     pub fn is_held(&self) -> bool {
         self.0.load(Ordering::Acquire)
     }
@@ -42,6 +47,8 @@ mod tests {
     fn ownership_transfer_and_drop_restore_admission() {
         let gate = ExclusiveGate::default();
         let permit = gate.try_acquire().unwrap();
+        assert!(gate.same_gate(&gate.clone()));
+        assert!(!gate.same_gate(&ExclusiveGate::default()));
         assert!(permit.belongs_to(&gate.clone()));
         assert!(!permit.belongs_to(&ExclusiveGate::default()));
         assert!(gate.try_acquire().is_none());

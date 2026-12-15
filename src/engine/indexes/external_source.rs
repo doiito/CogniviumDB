@@ -24,7 +24,7 @@ enum SourceCursor<'a> {
 /// Engine state. `new` performs the shape pass without retaining deltas; the
 /// `IndexDeltaSource` implementation is the independent emission pass.
 #[derive(Debug)]
-pub(super) struct EngineExternalDeltaSource<'a> {
+pub(in crate::engine) struct EngineExternalDeltaSource<'a> {
     snapshot: CommitSeq,
     shape: ExternalBuildSourceShape,
     projection: Option<ExternalBuildProjection>,
@@ -32,7 +32,7 @@ pub(super) struct EngineExternalDeltaSource<'a> {
 }
 
 impl<'a> EngineExternalDeltaSource<'a> {
-    pub(super) fn new(
+    pub(in crate::engine) fn new(
         state: &'a State,
         index_id: &IndexId,
         mut profiler: Option<Box<dyn ExternalBuildProfiler>>,

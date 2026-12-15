@@ -4,6 +4,15 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use cognivium_common::{Result, StableError};
 
+mod adjacency_builder;
+#[cfg(test)]
+mod compact_offsets;
+#[cfg(test)]
+mod incidence_checks;
+mod layout;
+use adjacency_builder::AdjacencyBuilder;
+use layout::Offset;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TopologyEdge<V, E> {
     pub id: E,
@@ -18,27 +27,21 @@ pub struct TopologyEntry<E> {
     pub destination_ordinal: Option<u32>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TopologyParts<V, E> {
-    pub vertices: Vec<V>,
-    pub edges: Vec<TopologyEntry<E>>,
-    pub csr_offsets: Vec<u64>,
-    pub csr_edge_ordinals: Vec<u32>,
-    pub csc_offsets: Vec<u64>,
-    pub csc_edge_ordinals: Vec<u32>,
+/// The original public representation keeps 64-bit offsets.
+pub type TopologyParts<V, E> = layout::TopologyParts<V, E, u64>;
+pub type CsrCscTopology<V, E> = layout::CsrCscTopology<V, E, u64>;
+
+/// Each direction contains at most one incidence per u32-indexed edge.
+pub mod compact {
+    pub type TopologyParts<V, E> = super::layout::TopologyParts<V, E, u32>;
+    pub type CsrCscTopology<V, E> = super::layout::CsrCscTopology<V, E, u32>;
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CsrCscTopology<V, E> {
-    parts: TopologyParts<V, E>,
-    vertex_lookup: BTreeMap<V, u32>,
-    edge_lookup: BTreeMap<E, u32>,
-}
-
-impl<V, E> CsrCscTopology<V, E>
+impl<V, E, O> layout::CsrCscTopology<V, E, O>
 where
     V: Ord + Clone,
     E: Ord + Clone,
+    O: Offset,
 {
     pub fn build(mut input: Vec<TopologyEdge<V, E>>) -> Result<Self> {
         input.sort_by(|left, right| left.id.cmp(&right.id));
@@ -52,30 +55,18 @@ where
         let vertices = input
             .iter()
             .flat_map(|edge| std::iter::once(&edge.source).chain(edge.destination.as_ref()))
-            .cloned()
             .collect::<BTreeSet<_>>()
             .into_iter()
+            .cloned()
             .collect::<Vec<_>>();
         if vertices.len() > u32::MAX as usize {
             return Err(limit("vertex count exceeds ordinal range"));
         }
-        let vertex_lookup = vertices
-            .iter()
-            .enumerate()
-            .map(|(ordinal, vertex)| {
-                Ok((
-                    vertex.clone(),
-                    u32::try_from(ordinal).map_err(|_| limit("vertex ordinal overflow"))?,
-                ))
-            })
-            .collect::<Result<BTreeMap<_, _>>>()?;
-
-        let mut csr = vec![Vec::<u32>::new(); vertices.len()];
-        let mut csc = vec![Vec::<u32>::new(); vertices.len()];
+        let vertex_lookup = strict_lookup(&vertices, |vertex| vertex, "vertex dictionary")?;
+        let mut csr = AdjacencyBuilder::<O>::new(vertices.len())?;
+        let mut csc = AdjacencyBuilder::<O>::new(vertices.len())?;
         let mut edges = Vec::with_capacity(input.len());
-        for (edge_ordinal, edge) in input.into_iter().enumerate() {
-            let edge_ordinal =
-                u32::try_from(edge_ordinal).map_err(|_| limit("edge ordinal overflow"))?;
+        for edge in input {
             let source_ordinal = *vertex_lookup
                 .get(&edge.source)
                 .ok_or_else(|| corrupt("source vertex is missing"))?;
@@ -89,9 +80,9 @@ where
                         .ok_or_else(|| corrupt("destination vertex is missing"))
                 })
                 .transpose()?;
-            csr[source_ordinal as usize].push(edge_ordinal);
+            csr.count(source_ordinal)?;
             if let Some(destination) = destination_ordinal {
-                csc[destination as usize].push(edge_ordinal);
+                csc.count(destination)?;
             }
             edges.push(TopologyEntry {
                 id: edge.id,
@@ -99,29 +90,43 @@ where
                 destination_ordinal,
             });
         }
-        let (csr_offsets, csr_edge_ordinals) = flatten(csr)?;
-        let (csc_offsets, csc_edge_ordinals) = flatten(csc)?;
-        Self::from_parts(TopologyParts {
-            vertices,
-            edges,
-            csr_offsets,
-            csr_edge_ordinals,
-            csc_offsets,
-            csc_edge_ordinals,
-        })
+        csr.prepare(edges.len())?;
+        csc.prepare(edges.len())?;
+        for (ordinal, edge) in edges.iter().enumerate().rev() {
+            let ordinal = u32::try_from(ordinal).map_err(|_| limit("edge ordinal overflow"))?;
+            csr.place(edge.source_ordinal, ordinal)?;
+            if let Some(destination) = edge.destination_ordinal {
+                csc.place(destination, ordinal)?;
+            }
+        }
+        let (csr_offsets, csr_edge_ordinals) = csr.finish();
+        let (csc_offsets, csc_edge_ordinals) = csc.finish();
+        Self::from_indexed_vertices(
+            layout::TopologyParts {
+                vertices,
+                edges,
+                csr_offsets,
+                csr_edge_ordinals,
+                csc_offsets,
+                csc_edge_ordinals,
+            },
+            vertex_lookup,
+        )
     }
 
-    pub fn from_parts(parts: TopologyParts<V, E>) -> Result<Self> {
+    pub fn from_parts(parts: layout::TopologyParts<V, E, O>) -> Result<Self> {
         if parts.vertices.len() > u32::MAX as usize || parts.edges.len() > u32::MAX as usize {
             return Err(limit("topology count exceeds ordinal range"));
         }
-        let vertex_lookup = strict_lookup(&parts.vertices, "vertex dictionary")?;
-        let edge_ids = parts
-            .edges
-            .iter()
-            .map(|entry| entry.id.clone())
-            .collect::<Vec<_>>();
-        let edge_lookup = strict_lookup(&edge_ids, "edge dictionary")?;
+        let vertex_lookup = strict_lookup(&parts.vertices, |vertex| vertex, "vertex dictionary")?;
+        Self::from_indexed_vertices(parts, vertex_lookup)
+    }
+
+    fn from_indexed_vertices(
+        parts: layout::TopologyParts<V, E, O>,
+        vertex_lookup: BTreeMap<V, u32>,
+    ) -> Result<Self> {
+        let edge_lookup = strict_lookup(&parts.edges, |edge| &edge.id, "edge dictionary")?;
         let topology = Self {
             parts,
             vertex_lookup,
@@ -131,11 +136,11 @@ where
         Ok(topology)
     }
 
-    pub fn parts(&self) -> &TopologyParts<V, E> {
+    pub fn parts(&self) -> &layout::TopologyParts<V, E, O> {
         &self.parts
     }
 
-    pub fn into_parts(self) -> TopologyParts<V, E> {
+    pub fn into_parts(self) -> layout::TopologyParts<V, E, O> {
         self.parts
     }
 
@@ -215,8 +220,6 @@ where
             "CSC",
         )?;
 
-        let mut csr_counts = vec![0_u8; self.parts.edges.len()];
-        let mut csc_counts = vec![0_u8; self.parts.edges.len()];
         for vertex in 0..self.parts.vertices.len() {
             validate_slice(
                 &self.parts.csr_offsets,
@@ -224,7 +227,6 @@ where
                 vertex,
                 &self.parts.edges,
                 true,
-                &mut csr_counts,
             )?;
             validate_slice(
                 &self.parts.csc_offsets,
@@ -232,26 +234,41 @@ where
                 vertex,
                 &self.parts.edges,
                 false,
-                &mut csc_counts,
             )?;
         }
-        for (ordinal, edge) in self.parts.edges.iter().enumerate() {
+        // The offsets partition each direction. Strict row order forbids repeats
+        // within a row, and endpoint alignment forbids repeats across rows.
+        // Each direction is therefore complete iff its cardinality matches.
+        let mut expected_incoming = 0_usize;
+        for edge in &self.parts.edges {
             if edge.source_ordinal as usize >= self.parts.vertices.len()
                 || edge
                     .destination_ordinal
                     .is_some_and(|destination| destination as usize >= self.parts.vertices.len())
-                || csr_counts[ordinal] != 1
-                || csc_counts[ordinal] != u8::from(edge.destination_ordinal.is_some())
             {
                 return Err(corrupt("edge incidence counts are invalid"));
             }
+            // At most one per edge, bounded by edges.len() even on 32-bit hosts.
+            expected_incoming += usize::from(edge.destination_ordinal.is_some());
+        }
+        if self.parts.csr_edge_ordinals.len() != self.parts.edges.len()
+            || self.parts.csc_edge_ordinals.len() != expected_incoming
+        {
+            return Err(corrupt("edge incidence counts are invalid"));
         }
         Ok(())
     }
 }
 
-fn strict_lookup<T: Ord + Clone>(values: &[T], label: &str) -> Result<BTreeMap<T, u32>> {
-    if values.windows(2).any(|window| window[0] >= window[1]) {
+fn strict_lookup<T, K: Ord + Clone>(
+    values: &[T],
+    key: impl Fn(&T) -> &K,
+    label: &str,
+) -> Result<BTreeMap<K, u32>> {
+    if values
+        .windows(2)
+        .any(|window| key(&window[0]) >= key(&window[1]))
+    {
         return Err(corrupt(format!("{label} is not strictly ordered")));
     }
     values
@@ -259,36 +276,30 @@ fn strict_lookup<T: Ord + Clone>(values: &[T], label: &str) -> Result<BTreeMap<T
         .enumerate()
         .map(|(ordinal, value)| {
             Ok((
-                value.clone(),
+                key(value).clone(),
                 u32::try_from(ordinal).map_err(|_| limit("dictionary ordinal overflow"))?,
             ))
         })
         .collect()
 }
 
-fn flatten(rows: Vec<Vec<u32>>) -> Result<(Vec<u64>, Vec<u32>)> {
-    let mut offsets = Vec::with_capacity(rows.len().saturating_add(1));
-    let mut values = Vec::new();
-    offsets.push(0);
-    for row in rows {
-        values.extend(row);
-        offsets.push(u64::try_from(values.len()).map_err(|_| limit("adjacency offset overflow"))?);
-    }
-    Ok((offsets, values))
-}
-
-fn adjacency<'a>(offsets: &[u64], values: &'a [u32], ordinal: u32) -> Option<&'a [u32]> {
+fn adjacency<'a>(offsets: &[impl Offset], values: &'a [u32], ordinal: u32) -> Option<&'a [u32]> {
     let ordinal = ordinal as usize;
-    let start = usize::try_from(*offsets.get(ordinal)?).ok()?;
-    let end = usize::try_from(*offsets.get(ordinal.checked_add(1)?)?).ok()?;
+    let start = usize::try_from((*offsets.get(ordinal)?).into()).ok()?;
+    let end = usize::try_from((*offsets.get(ordinal.checked_add(1)?)?).into()).ok()?;
     values.get(start..end)
 }
 
-fn validate_offsets(offsets: &[u64], vertices: usize, values: usize, label: &str) -> Result<()> {
-    if offsets.len() != vertices.saturating_add(1)
-        || offsets.first() != Some(&0)
+fn validate_offsets(
+    offsets: &[impl Offset],
+    vertices: usize,
+    values: usize,
+    label: &str,
+) -> Result<()> {
+    if Some(offsets.len()) != vertices.checked_add(1)
+        || offsets.first().copied().map(Into::into) != Some(0_u64)
         || offsets.windows(2).any(|window| window[0] > window[1])
-        || offsets.last().copied() != Some(values as u64)
+        || offsets.last().copied().map(Into::into) != Some(values as u64)
     {
         return Err(corrupt(format!("{label} offsets are invalid")));
     }
@@ -296,15 +307,15 @@ fn validate_offsets(offsets: &[u64], vertices: usize, values: usize, label: &str
 }
 
 fn validate_slice<E>(
-    offsets: &[u64],
+    offsets: &[impl Offset],
     ordinals: &[u32],
     vertex: usize,
     edges: &[TopologyEntry<E>],
     outgoing: bool,
-    counts: &mut [u8],
 ) -> Result<()> {
-    let start = usize::try_from(offsets[vertex]).map_err(|_| corrupt("offset overflow"))?;
-    let end = usize::try_from(offsets[vertex + 1]).map_err(|_| corrupt("offset overflow"))?;
+    let start = usize::try_from(offsets[vertex].into()).map_err(|_| corrupt("offset overflow"))?;
+    let end =
+        usize::try_from(offsets[vertex + 1].into()).map_err(|_| corrupt("offset overflow"))?;
     let slice = ordinals
         .get(start..end)
         .ok_or_else(|| corrupt("adjacency slice is out of bounds"))?;
@@ -324,9 +335,6 @@ fn validate_slice<E>(
         if !aligned {
             return Err(corrupt("adjacency edge is aligned to the wrong vertex"));
         }
-        counts[ordinal] = counts[ordinal]
-            .checked_add(1)
-            .ok_or_else(|| corrupt("duplicate edge incidence"))?;
     }
     Ok(())
 }

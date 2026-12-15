@@ -10,6 +10,8 @@ mod metrics;
 mod model;
 mod overlay;
 mod query_memory;
+mod query_terms;
+mod rank;
 mod scrub;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -27,10 +29,7 @@ use cognivium_index_api::{
     IndexDescriptor, IndexProvider, IndexQuery, IndexStatistics, IndexVerificationReport,
     IndexWatermark, MutableIndex, QueryCapability, descriptor_digest,
 };
-use cognivium_index_bm25_core::{
-    bm25_term_score, candidate_keys, index_document, matches_phrase, normalize_query_terms,
-    sort_ranked,
-};
+use cognivium_index_bm25_core::{bm25_term_score, index_document, normalize_query_terms};
 use cognivium_page_codec::PageCodecRuntime;
 use cognivium_types::{
     CandidateSet, CommitSeq, FilterProvenance, Generation, IdSet, ProviderId, ResourceId, ScoredId,
@@ -47,10 +46,9 @@ use crate::build::{ArtifactMetadata, PagedFullTextArtifactProducer};
 use crate::format::{
     DataIndex, DirectoryIndex, EntryKey, ReadBudget, inspect_root_memory, read_source_vec,
 };
-use crate::model::{
-    DocumentKey, IndexedDocument, MemoryBase, Posting, TenantStatistics, build_base,
-};
+use crate::model::{DocumentKey, IndexedDocument, MemoryBase, TenantStatistics, build_base};
 use crate::overlay::{DocumentChange, OverlayData};
+use crate::query_terms::{Candidates, DecodedPosting, QueryTerms, TermHit};
 
 pub(crate) const META_FILE: &str = "fulltext.meta.json";
 pub(crate) const DIRECTORY_FILE: &str = "fulltext.directory.bin";
@@ -152,7 +150,7 @@ impl PagedFullTextIndex {
             .query_memory
             .reserve(memory::query_scratch(&self.config, terms.len())?)?;
         let overlay = self.overlay()?;
-        let (statistics, postings_by_term, lengths, _posting_memory) = {
+        let (statistics, postings_by_term, candidates, _posting_memory) = {
             let mut read_budget = ReadBudget::new(budget, self.config.max_query_io_bytes);
             let statistics = self.live_statistics(tenant, &overlay, &mut read_budget)?;
             if statistics.document_count == 0 {
@@ -164,25 +162,20 @@ impl PagedFullTextIndex {
                 );
             }
             let with_positions = mode == FullTextMode::Phrase;
-            let mut postings_by_term = Vec::with_capacity(terms.len());
-            let mut lengths = BTreeMap::<DocumentKey, u32>::new();
+            let mut postings_by_term = QueryTerms::new(mode, terms.len());
+            let mut candidates = Candidates::default();
             let mut posting_memory = Vec::with_capacity(terms.len());
             for term in &terms {
                 let (postings, reservation) =
                     self.live_postings(tenant, term, &overlay, &mut read_budget, with_positions)?;
                 posting_memory.push(reservation);
-                let mut positions = BTreeMap::new();
-                for (key, posting) in postings {
-                    lengths.insert(key.clone(), posting.document_length);
-                    positions.insert(key, posting.positions);
-                }
-                postings_by_term.push(positions);
+                postings_by_term.push(postings, &mut candidates);
             }
-            (statistics, postings_by_term, lengths, posting_memory)
+            (statistics, postings_by_term, candidates, posting_memory)
         };
         let document_count = statistics.document_count as f32;
         let average_length = statistics.total_document_length as f32 / document_count;
-        let keys = candidate_keys(&postings_by_term, mode);
+        let keys = candidates.finish(mode, terms.len());
         if keys.len() as u64 > self.config.max_query_candidates {
             self.resources.metrics.budget_failure();
             return Err(StableError::new(
@@ -191,47 +184,29 @@ impl PagedFullTextIndex {
             ));
         }
         budget.consume_candidates(keys.len())?;
-        let mut ranked = Vec::with_capacity(keys.len().min(limit));
-        for key in keys {
+        let mut ranked = rank::RankedHits::new(keys.len(), limit);
+        for (key, document_length) in keys {
             budget.check_deadline()?;
-            if mode == FullTextMode::Phrase && !matches_phrase(&key, &postings_by_term) {
-                continue;
-            }
-            let document_length = *lengths
-                .get(&key)
-                .ok_or_else(|| corrupt("candidate document length is missing"))?
-                as f32;
-            let mut score = 0.0_f32;
-            for postings in &postings_by_term {
-                let Some(positions) = postings.get(&key) else {
-                    continue;
-                };
-                score += bm25_term_score(
+            let Some(score) = postings_by_term.score(&key, |df, tf| {
+                bm25_term_score(
                     document_count,
-                    postings.len() as f32,
-                    positions.len() as f32,
-                    document_length,
+                    df as f32,
+                    tf as f32,
+                    document_length as f32,
                     average_length,
                     self.config.bm25.k1,
                     self.config.bm25.b,
-                );
-            }
-            if !score.is_finite() {
-                return Err(corrupt("BM25 score is non-finite"));
-            }
-            ranked.push((
-                ResourceId::parse(key.id)
-                    .map_err(|_| corrupt("candidate resource ID is invalid"))?,
-                score,
-            ));
+                )
+            }) else {
+                continue;
+            };
+            ranked.push(key.id, score)?;
         }
-        sort_ranked(&mut ranked);
-        ranked.truncate(limit);
         candidate_set(
             self.descriptor.domain,
             snapshot,
             self.base_watermark.policy_generation,
-            ranked,
+            ranked.finish(),
         )
     }
 
@@ -297,7 +272,7 @@ impl PagedFullTextIndex {
         budget: &mut ReadBudget<'_>,
         with_positions: bool,
     ) -> Result<(
-        BTreeMap<DocumentKey, Posting>,
+        BTreeMap<DocumentKey, TermHit>,
         cognivium_common::MemoryReservation,
     )> {
         let (base_count, base_positions, paged_entry) = match &self.base {
@@ -351,38 +326,54 @@ impl PagedFullTextIndex {
         )?;
         let reservation = self.resources.query_memory.reserve(query_bytes)?;
         let mut values = BTreeMap::new();
-        let base_postings = match &self.base {
-            BaseStorage::Memory(base) => base
-                .postings
-                .get(&(tenant.to_owned(), term.to_owned()))
-                .cloned()
-                .unwrap_or_default(),
+        // Keep decoded results private until the entire extent is verified. The old
+        // collector checked source commits only after all reads and page checks;
+        // defer that error so a later corrupt page or exhausted I/O budget wins.
+        let mut future_source = false;
+        let mut consume = |posting: DecodedPosting| {
+            if posting.source_commit > self.base_watermark.base_seq {
+                future_source = true;
+                return;
+            }
+            let key = DocumentKey {
+                tenant: tenant.to_owned(),
+                id: posting.document_id,
+            };
+            if !overlay.changes.contains_key(&key) {
+                values.insert(key, posting.hit);
+            }
+        };
+        match &self.base {
+            BaseStorage::Memory(base) => {
+                if let Some(postings) = base.postings.get(&(tenant.to_owned(), term.to_owned())) {
+                    for posting in postings {
+                        consume(DecodedPosting {
+                            document_id: posting.document_id.clone(),
+                            source_commit: posting.source_commit,
+                            hit: TermHit::from_memory(
+                                posting.document_length,
+                                &posting.positions,
+                                with_positions,
+                            ),
+                        });
+                    }
+                }
+            }
             BaseStorage::Paged { data, .. } => {
                 if let Some(entry) = paged_entry {
-                    data.postings(
-                        &entry.key,
+                    data.visit_postings(
                         &entry,
                         budget,
                         &self.resources.page_codecs,
                         &self.resources.metrics,
                         with_positions,
-                    )?
-                } else {
-                    Vec::new()
+                        consume,
+                    )?;
                 }
             }
-        };
-        for posting in base_postings {
-            if posting.source_commit > self.base_watermark.base_seq {
-                return Err(corrupt("posting source commit exceeds base watermark"));
-            }
-            let key = DocumentKey {
-                tenant: tenant.to_owned(),
-                id: posting.document_id.clone(),
-            };
-            if !overlay.changes.contains_key(&key) {
-                values.insert(key, posting);
-            }
+        }
+        if future_source {
+            return Err(corrupt("posting source commit exceeds base watermark"));
         }
         for (key, change) in &overlay.changes {
             if key.tenant != tenant {
@@ -393,12 +384,7 @@ impl PagedFullTextIndex {
             {
                 values.insert(
                     key.clone(),
-                    Posting {
-                        document_id: key.id.clone(),
-                        source_commit: current.source_commit,
-                        document_length: current.length,
-                        positions: positions.clone(),
-                    },
+                    TermHit::from_memory(current.length, positions, with_positions),
                 );
             }
         }

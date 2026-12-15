@@ -2,7 +2,7 @@ use super::*;
 
 /// Keeps immutable-artifact validation distinct from mutable catch-up work.
 /// Only failures in the first phase may justify moving a catalog-bound artifact.
-pub(super) enum PersistentOpenFailure {
+pub(in crate::engine) enum PersistentOpenFailure {
     Artifact(Error),
     CatchUp { error: Error, reason_code: String },
 }
@@ -31,7 +31,7 @@ impl PersistentOpenFailure {
         }
     }
 
-    pub(super) fn into_error(self) -> Error {
+    pub(in crate::engine) fn into_error(self) -> Error {
         match self {
             Self::Artifact(error) | Self::CatchUp { error, .. } => error,
         }
@@ -46,24 +46,316 @@ pub(super) fn open_persistent_generation(
     generation: &GenerationRecord,
     learned_sparse_runtime: Option<&learned_sparse::LearnedSparseRuntime>,
 ) -> std::result::Result<Arc<dyn MutableIndex>, PersistentOpenFailure> {
-    if generation.descriptor.id.as_str() == "claim-sparse" {
-        let runtime = learned_sparse_runtime.ok_or_else(|| PersistentOpenFailure::CatchUp {
-            error: Error::IncompatibleFormat(
-                "active claim-sparse generation requires its exact model runtime".into(),
-            ),
-            reason_code: "SPARSE_RUNTIME_UNAVAILABLE".into(),
+    require_sparse_runtime(generation, learned_sparse_runtime)?;
+    let index = open_verified_artifact_generation(
+        state,
+        registry,
+        artifact_store,
+        index_memory,
+        generation,
+    )
+    .map_err(PersistentOpenFailure::Artifact)?;
+    finish_persistent_generation(state, generation, index, learned_sparse_runtime)
+}
+
+#[allow(dead_code)] // Production encrypted runtime wiring follows this verified bridge.
+pub(in crate::engine) fn open_encrypted_persistent_generation(
+    state: &State,
+    registry: &IndexRegistry,
+    artifact_store: &cognivium_index_artifact_local::EncryptedLocalArtifactStore,
+    index_memory: &IndexMemoryRuntime,
+    index_id: &IndexId,
+    generation: Generation,
+    learned_sparse_runtime: Option<&learned_sparse::LearnedSparseRuntime>,
+) -> std::result::Result<Arc<dyn MutableIndex>, PersistentOpenFailure> {
+    let generation = state
+        .catalog
+        .index_catalog
+        .get(index_id, generation)
+        .map_err(index_error)
+        .map_err(PersistentOpenFailure::Artifact)?
+        .ok_or_else(|| {
+            PersistentOpenFailure::Artifact(Error::Conflict(
+                "encrypted index generation is absent from the authenticated catalog".into(),
+            ))
         })?;
-        runtime
-            .require_provider_config(&generation.provider_config)
-            .map_err(sparse_catch_up_failure)?;
-        let index = open_verified_artifact_generation(
+    if !matches!(
+        generation.state,
+        LifecycleState::Ready | LifecycleState::Active | LifecycleState::Retired
+    ) {
+        return Err(PersistentOpenFailure::Artifact(corrupt_message(
+            "encrypted index generation is not live",
+        )));
+    }
+    open_bound_encrypted_persistent_generation(
+        state,
+        registry,
+        artifact_store,
+        index_memory,
+        &generation,
+        learned_sparse_runtime,
+    )
+}
+
+/// Receipt-authorized immutable open, deliberately independent of State.
+pub(in crate::engine) fn prepare_publication_artifact_open<'a>(
+    registry: &IndexRegistry,
+    artifact_store: &cognivium_index_artifact_local::EncryptedLocalArtifactStore,
+    index_memory: &IndexMemoryRuntime,
+    generation: &'a GenerationRecord,
+    publication: &cognivium_index_artifact_local::PreparedEncryptedArtifactPublication<'_>,
+    learned_sparse_runtime: Option<&'a learned_sparse::LearnedSparseRuntime>,
+) -> std::result::Result<OpenedEncryptedGeneration<'a>, PersistentOpenFailure> {
+    if generation.state != LifecycleState::Ready {
+        return Err(PersistentOpenFailure::Artifact(corrupt_message(
+            "prepared encrypted index generation is not ready",
+        )));
+    }
+    let binding = generation.artifact.as_ref().ok_or_else(|| {
+        PersistentOpenFailure::Artifact(corrupt_message(
+            "prepared encrypted index generation has no artifact binding",
+        ))
+    })?;
+    let receipt = publication.receipt();
+    if binding.encrypted_manifest_digest() != Some(receipt.encrypted_manifest_digest()) {
+        return Err(PersistentOpenFailure::Artifact(corrupt_message(
+            "prepared encrypted index outer digest differs from its receipt",
+        )));
+    }
+    crate::engine::initialization::validate_encrypted_index_artifact_binding(
+        receipt.logical_body(),
+        receipt.logical_manifest_digest(),
+        generation,
+        binding,
+    )
+    .map_err(PersistentOpenFailure::Artifact)?;
+    prepare_catalog_artifact_open(
+        registry,
+        artifact_store,
+        index_memory,
+        generation,
+        learned_sparse_runtime,
+    )
+}
+
+/// One actual authenticated artifact handle bound to the original borrowed
+/// generation. It cannot be cloned or installed before State catch-up.
+pub(in crate::engine) struct OpenedEncryptedGeneration<'a> {
+    generation: &'a GenerationRecord,
+    index: Arc<dyn MutableIndex>,
+    learned_sparse_runtime: Option<&'a learned_sparse::LearnedSparseRuntime>,
+}
+
+/// Retains the actual reader for lock-free destruction. It grants no query,
+/// installation or access to the handle before State catch-up has completed.
+pub(in crate::engine) struct OpenedGenerationDropOwner {
+    _index: Arc<dyn MutableIndex>,
+}
+
+impl OpenedEncryptedGeneration<'_> {
+    pub(in crate::engine) fn generation(&self) -> &GenerationRecord {
+        self.generation
+    }
+    pub(in crate::engine) fn retain_drop_owner(&self) -> OpenedGenerationDropOwner {
+        OpenedGenerationDropOwner {
+            _index: self.index.clone(),
+        }
+    }
+    pub(in crate::engine) fn finish(
+        self,
+        state: &State,
+    ) -> std::result::Result<Arc<dyn MutableIndex>, PersistentOpenFailure> {
+        finish_persistent_generation(
             state,
-            registry,
-            artifact_store,
-            index_memory,
-            generation,
+            self.generation,
+            self.index,
+            self.learned_sparse_runtime,
         )
+    }
+}
+
+pub(in crate::engine) fn open_bound_encrypted_persistent_generation(
+    state: &State,
+    registry: &IndexRegistry,
+    artifact_store: &cognivium_index_artifact_local::EncryptedLocalArtifactStore,
+    index_memory: &IndexMemoryRuntime,
+    generation: &GenerationRecord,
+    learned_sparse_runtime: Option<&learned_sparse::LearnedSparseRuntime>,
+) -> std::result::Result<Arc<dyn MutableIndex>, PersistentOpenFailure> {
+    prepare_catalog_artifact_open(
+        registry,
+        artifact_store,
+        index_memory,
+        generation,
+        learned_sparse_runtime,
+    )?
+    .finish(state)
+}
+
+/// Catalog-bound immutable open with no State borrow or Engine guard.
+pub(in crate::engine) fn prepare_catalog_artifact_open<'a>(
+    registry: &IndexRegistry,
+    artifact_store: &cognivium_index_artifact_local::EncryptedLocalArtifactStore,
+    index_memory: &IndexMemoryRuntime,
+    generation: &'a GenerationRecord,
+    learned_sparse_runtime: Option<&'a learned_sparse::LearnedSparseRuntime>,
+) -> std::result::Result<OpenedEncryptedGeneration<'a>, PersistentOpenFailure> {
+    prepare_encrypted_artifact_open(
+        registry,
+        artifact_store,
+        index_memory,
+        generation,
+        None,
+        learned_sparse_runtime,
+    )
+}
+
+/// A receipt-authorized replacement open. It deliberately has no State borrow.
+pub(in crate::engine) fn prepare_rebinding_artifact_open<'a>(
+    registry: &IndexRegistry,
+    artifact_store: &cognivium_index_artifact_local::EncryptedLocalArtifactStore,
+    index_memory: &IndexMemoryRuntime,
+    generation: &'a GenerationRecord,
+    receipt: &cognivium_index_artifact_local::EncryptedArtifactReencryptionCandidateReceipt,
+    learned_sparse_runtime: Option<&'a learned_sparse::LearnedSparseRuntime>,
+) -> std::result::Result<OpenedEncryptedGeneration<'a>, PersistentOpenFailure> {
+    let artifact = generation.artifact.as_ref().ok_or_else(|| {
+        PersistentOpenFailure::Artifact(corrupt_message(
+            "encrypted replacement has no original artifact",
+        ))
+    })?;
+    let original =
+        crate::engine::initialization::encrypted_index_artifact_physical_binding(artifact)
+            .map_err(PersistentOpenFailure::Artifact)?;
+    if generation.state != LifecycleState::Active
+        || receipt.source_binding() != &original
+        || receipt.logical_manifest_digest() != &artifact.manifest_digest
+    {
+        return Err(PersistentOpenFailure::Artifact(corrupt_message(
+            "encrypted replacement receipt differs from original generation",
+        )));
+    }
+    prepare_encrypted_artifact_open(
+        registry,
+        artifact_store,
+        index_memory,
+        generation,
+        Some(receipt.replacement_binding()),
+        learned_sparse_runtime,
+    )
+}
+
+fn prepare_encrypted_artifact_open<'a>(
+    registry: &IndexRegistry,
+    artifact_store: &cognivium_index_artifact_local::EncryptedLocalArtifactStore,
+    index_memory: &IndexMemoryRuntime,
+    generation: &'a GenerationRecord,
+    replacement: Option<&cognivium_index_artifact_local::EncryptedArtifactPhysicalBinding>,
+    learned_sparse_runtime: Option<&'a learned_sparse::LearnedSparseRuntime>,
+) -> std::result::Result<OpenedEncryptedGeneration<'a>, PersistentOpenFailure> {
+    validate_index_generation(generation).map_err(PersistentOpenFailure::Artifact)?;
+    let provider = registry
+        .provider(&generation.descriptor.provider)
+        .map_err(index_error)
         .map_err(PersistentOpenFailure::Artifact)?;
+    validate_encrypted_provider_generation(provider.as_ref(), generation)
+        .map_err(PersistentOpenFailure::Artifact)?;
+    require_sparse_runtime(generation, learned_sparse_runtime)?;
+    let binding = generation.artifact.as_ref().ok_or_else(|| {
+        PersistentOpenFailure::Artifact(corrupt_message(
+            "encrypted index generation has no artifact binding",
+        ))
+    })?;
+    if binding.encryption.is_none() {
+        return Err(PersistentOpenFailure::Artifact(corrupt_message(
+            "encrypted index generation has no outer manifest binding",
+        )));
+    }
+    let physical_binding = match replacement {
+        Some(binding) => binding.clone(),
+        None => crate::engine::initialization::encrypted_index_artifact_physical_binding(binding)
+            .map_err(PersistentOpenFailure::Artifact)?,
+    };
+    let key = ArtifactKey {
+        index_id: generation.descriptor.id.clone(),
+        generation: generation.descriptor.generation,
+    };
+    let artifact = artifact_store
+        .open_range_bound(&key, &physical_binding)
+        .map_err(crate::engine::initialization::encrypted_index_artifact_error)
+        .map_err(PersistentOpenFailure::Artifact)?;
+    crate::engine::initialization::validate_encrypted_index_artifact_binding(
+        &artifact.manifest.body,
+        &artifact.manifest.manifest_digest,
+        generation,
+        binding,
+    )
+    .map_err(PersistentOpenFailure::Artifact)?;
+    let index = index_memory
+        .open_range(
+            provider.as_ref(),
+            generation.descriptor.clone(),
+            &generation.provider_config,
+            artifact,
+        )
+        .map_err(index_error)
+        .map_err(PersistentOpenFailure::Artifact)?;
+    Ok(OpenedEncryptedGeneration {
+        generation,
+        index,
+        learned_sparse_runtime,
+    })
+}
+
+fn validate_encrypted_provider_generation(
+    provider: &dyn IndexProvider,
+    generation: &GenerationRecord,
+) -> Result<()> {
+    index_domain(&generation.descriptor.id, &generation.descriptor.provider)?;
+    if provider.provider_id() != generation.descriptor.provider
+        || provider.artifact_open_mode() != ArtifactOpenMode::VerifiedRange
+        || provider
+            .validate(&generation.provider_config)
+            .map_err(index_error)?
+            != generation.descriptor.config_digest
+        || provider
+            .capabilities_for_format(generation.descriptor.format)
+            .map_err(index_error)?
+            != generation.descriptor.capabilities
+    {
+        return Err(corrupt_message(
+            "encrypted index provider identity, config, format, or open mode is invalid",
+        ));
+    }
+    Ok(())
+}
+
+fn require_sparse_runtime(
+    generation: &GenerationRecord,
+    learned_sparse_runtime: Option<&learned_sparse::LearnedSparseRuntime>,
+) -> std::result::Result<(), PersistentOpenFailure> {
+    if generation.descriptor.id.as_str() != "claim-sparse" {
+        return Ok(());
+    }
+    let runtime = learned_sparse_runtime.ok_or_else(|| PersistentOpenFailure::CatchUp {
+        error: Error::IncompatibleFormat(
+            "active claim-sparse generation requires its exact model runtime".into(),
+        ),
+        reason_code: "SPARSE_RUNTIME_UNAVAILABLE".into(),
+    })?;
+    runtime
+        .require_provider_config(&generation.provider_config)
+        .map_err(sparse_catch_up_failure)
+}
+
+fn finish_persistent_generation(
+    state: &State,
+    generation: &GenerationRecord,
+    index: Arc<dyn MutableIndex>,
+    learned_sparse_runtime: Option<&learned_sparse::LearnedSparseRuntime>,
+) -> std::result::Result<Arc<dyn MutableIndex>, PersistentOpenFailure> {
+    if generation.descriptor.id.as_str() == "claim-sparse" {
+        let runtime = learned_sparse_runtime.expect("sparse runtime checked before artifact open");
         sparse_generation::catch_up_generation(
             state,
             index.as_ref(),
@@ -81,14 +373,6 @@ pub(super) fn open_persistent_generation(
         }
         return Ok(index);
     }
-    let index = open_verified_artifact_generation(
-        state,
-        registry,
-        artifact_store,
-        index_memory,
-        generation,
-    )
-    .map_err(PersistentOpenFailure::Artifact)?;
     catch_up_index(state, generation.descriptor.id.as_str(), index.as_ref()).map_err(
         |failure| PersistentOpenFailure::CatchUp {
             error: failure.error,

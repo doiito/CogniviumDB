@@ -4,10 +4,10 @@ use std::time::{Duration, Instant};
 use cognivium_common::{Deadline, ResourceBudget};
 use cognivium_index_api::{FullTextMode, Index, IndexQuery, QueryCapability};
 use cognivium_ranking::{RankedChannel, RrfLimits, reciprocal_rank_fusion};
-use cognivium_types::{CommitSeq, ResourceId, TenantId};
+use cognivium_types::{CandidateSet, CommitSeq, ResourceId, TenantId};
 use uuid::Uuid;
 
-use crate::engine::{State, now_millis};
+use crate::engine::now_millis;
 use crate::error::{Error, Result};
 use crate::model::*;
 
@@ -27,45 +27,88 @@ pub(crate) struct SparseRetrievalChannel {
     pub(crate) watermark: u64,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct RetrievalIndexes<'a> {
+    pub(crate) text: Option<&'a dyn Index>,
+    pub(crate) vector: Option<&'a dyn Index>,
+    pub(crate) graph: Option<&'a dyn Index>,
+}
+
+pub(crate) fn validate_request(
+    tenant: &str,
+    request: &RetrievalRequest,
+    maximum_text_bytes: usize,
+    maximum_embedding_dimensions: usize,
+) -> Result<()> {
+    if tenant.trim().is_empty()
+        || tenant.len() > 4_096
+        || request.query.trim().is_empty()
+        || request.query.len() > maximum_text_bytes
+        || request.query_vector.len() > maximum_embedding_dimensions
+        || request.query_vector.iter().any(|value| !value.is_finite())
+        || request.max_hops > 8
+        || request.max_candidates == 0
+        || request.max_candidates > 100_000
+        || request.max_index_work == 0
+        || request.max_index_work > RetrievalRequest::MAX_INDEX_WORK
+        || request.max_evidence > 10_000
+        || request.max_scan_work == 0
+        || request.max_scan_work > RetrievalRequest::MAX_SCAN_WORK
+        || request.max_materialized_bytes == 0
+        || request.max_materialized_bytes > RetrievalRequest::MAX_MATERIALIZED_BYTES
+        || request.deadline_ms == 0
+        || request.deadline_ms > RetrievalRequest::MAX_DEADLINE_MS
+    {
+        return Err(Error::InvalidInput(
+            "retrieval budget is outside allowed bounds".into(),
+        ));
+    }
+    Ok(())
+}
+
+type ConflictLoader<'a> =
+    dyn FnMut(&HashSet<&str>, usize) -> Result<(Vec<ContradictionRelation>, bool)> + 'a;
+type EvidenceLoader<'a> = dyn FnMut(&[String]) -> Result<Vec<Evidence>> + 'a;
+
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn retrieve(
-    state: &State,
-    text_index: &dyn Index,
-    vector_index: &dyn Index,
-    graph_index: &dyn Index,
+pub(crate) fn retrieve_visible(
+    durable_head: u64,
+    visible: &[&Claim],
+    indexes: RetrievalIndexes<'_>,
     sparse: Option<&SparseRetrievalChannel>,
     tenant: &str,
     request: &RetrievalRequest,
     index_work: &mut IndexWorkBudget,
+    deadline: Deadline,
+    started: Instant,
+    load_conflicts: &mut ConflictLoader<'_>,
+    load_evidence: &mut EvidenceLoader<'_>,
 ) -> Result<EvidenceBundle> {
-    let started = Instant::now();
-    let snapshot = request.snapshot_seq.unwrap_or(state.commit_seq);
-    if snapshot > state.commit_seq {
+    deadline.check().map_err(|_| Error::DeadlineExceeded)?;
+    let snapshot = request.snapshot_seq.unwrap_or(durable_head);
+    if snapshot > durable_head {
         return Err(Error::InvalidInput(
             "snapshot is newer than durable head".into(),
         ));
     }
     let valid_time = request.valid_time.unwrap_or_else(now_millis);
-    let visible: Vec<&Claim> = state
-        .knowledge
-        .claim_versions
-        .iter()
-        .filter(|claim| claim.tenant_id == tenant && claim.visible_at(snapshot, valid_time))
-        .collect();
     let query_terms = analyze(&request.query);
     let mut candidates: HashMap<String, Candidate> = HashMap::new();
     let mut text_ranked = Vec::new();
     let mut vector_ranked = Vec::new();
     let mut degradation = Vec::new();
-    let indexed_ids = if snapshot == state.commit_seq {
+    let index_filter_complete = !query_terms.is_empty()
+        && indexes.text.is_some()
+        && (request.query_vector.is_empty() || indexes.vector.is_some());
+    let indexed_ids = if snapshot == durable_head && index_filter_complete {
         match index_candidates(
-            text_index,
-            vector_index,
+            indexes,
             tenant,
             request,
             &query_terms,
             snapshot,
             index_work,
+            deadline,
         ) {
             Ok(mut ids) => {
                 if let Some(sparse) = sparse {
@@ -78,12 +121,16 @@ pub(crate) fn retrieve(
                 None
             }
         }
-    } else {
+    } else if snapshot != durable_head {
         degradation.push("historical snapshot uses exact retrieval".into());
+        None
+    } else {
+        degradation.push("full-text or vector index unavailable; exact retrieval used".into());
         None
     };
 
-    for claim in &visible {
+    for claim in visible {
+        deadline.check().map_err(|_| Error::DeadlineExceeded)?;
         if indexed_ids
             .as_ref()
             .is_some_and(|ids| !ids.contains(&claim.id))
@@ -145,15 +192,16 @@ pub(crate) fn retrieve(
     add_entity_exact(&mut candidates, &entity_exact_ids);
     truncate_candidates(&mut candidates, request.max_candidates);
     let graph_seeds = ranked_candidate_ids(&candidates, request.max_candidates);
-    let (graph_ranked, graph_access_operator, graph_adjacency_visits) = if snapshot
-        == state.commit_seq
-        && graph_index
-            .descriptor()
-            .capabilities
-            .queries
-            .contains(&QueryCapability::GraphExpand)
-        && graph_index.watermark().delta_seq == CommitSeq(snapshot)
-    {
+    let (graph_ranked, graph_access_operator, graph_adjacency_visits) = if snapshot == durable_head
+        && indexes.graph.is_some_and(|graph_index| {
+            graph_index
+                .descriptor()
+                .capabilities
+                .queries
+                .contains(&QueryCapability::GraphExpand)
+                && graph_index.watermark().delta_seq == CommitSeq(snapshot)
+        }) {
+        let graph_index = indexes.graph.expect("checked graph index");
         match indexed_graph_ranked(
             graph_index,
             tenant,
@@ -162,13 +210,14 @@ pub(crate) fn retrieve(
             request,
             &graph_seeds,
             index_work,
+            deadline,
         ) {
             Ok((ranked, visits)) => (ranked, "CsrCscGraphExpand".into(), visits),
             Err(error) => {
                 degradation.push(format!("graph index fallback: {error}"));
                 (
                     authority_graph_ranked(
-                        &visible,
+                        visible,
                         &graph_seeds,
                         request.max_hops,
                         request.max_candidates,
@@ -179,12 +228,12 @@ pub(crate) fn retrieve(
             }
         }
     } else {
-        if snapshot == state.commit_seq && request.max_hops > 0 {
+        if snapshot == durable_head && request.max_hops > 0 {
             degradation.push("graph index capability or watermark unavailable".into());
         }
         (
             authority_graph_ranked(
-                &visible,
+                visible,
                 &graph_seeds,
                 request.max_hops,
                 request.max_candidates,
@@ -211,7 +260,7 @@ pub(crate) fn retrieve(
     let expanded = graph_ranked.len();
     let truncated = candidates.len() >= request.max_candidates;
     let mut visible_by_id = HashMap::with_capacity(visible.len());
-    for claim in &visible {
+    for claim in visible {
         if visible_by_id.insert(claim.id.as_str(), *claim).is_some() {
             return Err(Error::Conflict(
                 "retrieval authority contains overlapping Claim versions".into(),
@@ -243,24 +292,21 @@ pub(crate) fn retrieve(
         .iter()
         .map(|item| item.claim.id.as_str())
         .collect::<HashSet<_>>();
-    let mut conflict_relations = state
-        .knowledge
-        .contradiction_versions
-        .iter()
-        .filter(|relation| {
-            relation.tenant_id == tenant
-                && relation.system_from <= snapshot
-                && relation.system_to.is_none_or(|end| snapshot < end)
-                && relation.status == ContradictionStatus::Open
-                && (ranked_ids.contains(relation.left_claim_id.as_str())
-                    || ranked_ids.contains(relation.right_claim_id.as_str()))
-        })
-        .cloned()
-        .collect::<Vec<_>>();
+    let (mut conflict_relations, loader_truncated) = load_conflicts(&ranked_ids, 101)?;
+    conflict_relations.retain(|relation| {
+        relation.tenant_id == tenant
+            && relation.system_from <= snapshot
+            && relation.system_to.is_none_or(|end| snapshot < end)
+            && relation.status == ContradictionStatus::Open
+            && (ranked_ids.contains(relation.left_claim_id.as_str())
+                || ranked_ids.contains(relation.right_claim_id.as_str()))
+    });
     conflict_relations.sort_by(|left, right| left.id.cmp(&right.id));
-    let conflicts_truncated = conflict_relations.len() > 100;
+    let conflicts_truncated = loader_truncated || conflict_relations.len() > 100;
     conflict_relations.truncate(100);
-    let selected_ids: HashSet<_> = ranked
+    let mut selected_set = HashSet::new();
+    let mut selected_ids = Vec::new();
+    for id in ranked
         .iter()
         .flat_map(|item| item.claim.evidence_ids.iter())
         .chain(
@@ -268,15 +314,16 @@ pub(crate) fn retrieve(
                 .iter()
                 .flat_map(|relation| relation.evidence_links.iter().map(|link| &link.evidence_id)),
         )
-        .take(request.max_evidence)
-        .cloned()
-        .collect();
-    let mut evidence: Vec<_> = selected_ids
-        .iter()
-        .filter_map(|id| state.knowledge.evidence.get(id))
-        .filter(|item| item.tenant_id == tenant && item.commit_seq <= snapshot)
-        .cloned()
-        .collect();
+    {
+        if selected_ids.len() == request.max_evidence {
+            break;
+        }
+        if selected_set.insert(id.as_str()) {
+            selected_ids.push(id.clone());
+        }
+    }
+    let mut evidence = load_evidence(&selected_ids)?;
+    evidence.retain(|item| item.tenant_id == tenant && item.commit_seq <= snapshot);
     evidence.sort_by(|a, b| a.id.cmp(&b.id));
     let evidence_set: HashSet<_> = evidence.iter().map(|item| item.id.as_str()).collect();
     let missing_evidence = ranked
@@ -312,18 +359,26 @@ pub(crate) fn retrieve(
             expanded_candidates: expanded,
             filtered_candidates: seed_count,
             elapsed_micros,
-            text_index_generation: text_index.descriptor().generation.0,
-            vector_index_generation: vector_index.descriptor().generation.0,
+            text_index_generation: indexes
+                .text
+                .map_or(0, |index| index.descriptor().generation.0),
+            vector_index_generation: indexes
+                .vector
+                .map_or(0, |index| index.descriptor().generation.0),
             sparse_index_generation: sparse.map(|channel| channel.generation),
             sparse_index_watermark: sparse.map(|channel| channel.watermark),
-            graph_index_generation: graph_index.descriptor().generation.0,
+            graph_index_generation: indexes
+                .graph
+                .map_or(0, |index| index.descriptor().generation.0),
             graph_access_operator: Some(graph_access_operator),
             graph_adjacency_visits,
             index_degradation_reason: None,
         },
+        _result_memory: None,
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn indexed_graph_ranked(
     graph_index: &dyn Index,
     tenant: &str,
@@ -332,6 +387,7 @@ fn indexed_graph_ranked(
     request: &RetrievalRequest,
     seeds: &[String],
     index_work: &mut IndexWorkBudget,
+    deadline: Deadline,
 ) -> std::result::Result<(Vec<String>, Option<u64>), cognivium_common::StableError> {
     if request.max_hops == 0 || seeds.is_empty() {
         return Ok((Vec::new(), Some(0)));
@@ -342,7 +398,7 @@ fn indexed_graph_ranked(
         .collect::<std::result::Result<Vec<_>, _>>()?;
     let result = index_work.execute(
         64 * 1024 * 1024,
-        Deadline::after(Duration::from_secs(1)),
+        deadline.min(Deadline::after(Duration::from_secs(1))),
         |budget| {
             graph_index.search(
                 &IndexQuery::GraphExpand {
@@ -385,34 +441,23 @@ fn indexed_graph_ranked(
 }
 
 fn index_candidates(
-    text_index: &dyn Index,
-    vector_index: &dyn Index,
+    indexes: RetrievalIndexes<'_>,
     tenant: &str,
     request: &RetrievalRequest,
     query_terms: &HashSet<String>,
     snapshot: u64,
     index_work: &mut IndexWorkBudget,
+    deadline: Deadline,
 ) -> std::result::Result<HashSet<String>, cognivium_common::StableError> {
     index_work.execute(
         64 * 1024 * 1024,
-        Deadline::after(Duration::from_secs(1)),
-        |budget| {
-            search_index_candidates(
-                text_index,
-                vector_index,
-                tenant,
-                request,
-                query_terms,
-                snapshot,
-                budget,
-            )
-        },
+        deadline.min(Deadline::after(Duration::from_secs(1))),
+        |budget| search_index_candidates(indexes, tenant, request, query_terms, snapshot, budget),
     )
 }
 
 fn search_index_candidates(
-    text_index: &dyn Index,
-    vector_index: &dyn Index,
+    indexes: RetrievalIndexes<'_>,
     tenant: &str,
     request: &RetrievalRequest,
     query_terms: &HashSet<String>,
@@ -422,6 +467,12 @@ fn search_index_candidates(
     let tenant = TenantId::parse(tenant)?;
     let mut ids = HashSet::new();
     if !query_terms.is_empty() {
+        let text_index = indexes.text.ok_or_else(|| {
+            cognivium_common::StableError::new(
+                "INDEX_UNAVAILABLE",
+                "full-text index is unavailable",
+            )
+        })?;
         let mut terms: Vec<_> = query_terms.iter().cloned().collect();
         terms.sort();
         let result = text_index.search(
@@ -434,9 +485,13 @@ fn search_index_candidates(
             },
             budget,
         )?;
+        validate_candidate_set(text_index, &result, snapshot)?;
         ids.extend(result.ids.iter().map(|id| id.as_str().to_owned()));
     }
     if !request.query_vector.is_empty() {
+        let vector_index = indexes.vector.ok_or_else(|| {
+            cognivium_common::StableError::new("INDEX_UNAVAILABLE", "vector index is unavailable")
+        })?;
         let result = vector_index.search(
             &IndexQuery::VectorKnn {
                 tenant,
@@ -446,9 +501,27 @@ fn search_index_candidates(
             },
             budget,
         )?;
+        validate_candidate_set(vector_index, &result, snapshot)?;
         ids.extend(result.ids.iter().map(|id| id.as_str().to_owned()));
     }
     Ok(ids)
+}
+
+fn validate_candidate_set(
+    index: &dyn Index,
+    result: &CandidateSet,
+    snapshot: u64,
+) -> std::result::Result<(), cognivium_common::StableError> {
+    if result.domain != index.descriptor().domain
+        || result.snapshot != CommitSeq(snapshot)
+        || result.authoritative_acl_checked
+    {
+        return Err(cognivium_common::StableError::new(
+            "INVALID_CANDIDATE_SET",
+            "index candidate metadata is invalid",
+        ));
+    }
+    result.validate()
 }
 
 fn score_order(a: &(String, f32), b: &(String, f32)) -> std::cmp::Ordering {
@@ -720,6 +793,15 @@ mod tests {
             request.max_index_work,
             RetrievalRequest::DEFAULT_MAX_INDEX_WORK
         );
+        assert_eq!(
+            request.max_scan_work,
+            RetrievalRequest::DEFAULT_MAX_SCAN_WORK
+        );
+        assert_eq!(
+            request.max_materialized_bytes,
+            RetrievalRequest::DEFAULT_MAX_MATERIALIZED_BYTES
+        );
+        assert_eq!(request.deadline_ms, RetrievalRequest::DEFAULT_DEADLINE_MS);
         let request: RetrievalRequest =
             serde_json::from_str(r#"{"query":"q","mode":"best_effort"}"#).unwrap();
         assert_eq!(request.mode, RetrievalMode::BestEffort);

@@ -8,7 +8,7 @@ use cognivium_index_api::{
     ExternalIndexBuildOutput, ExternalIndexBuilder, FormatVersion, IndexDeltaSource,
     IndexDescriptor, IndexVerificationReport, IndexWatermark, ScratchArtifact,
 };
-use cognivium_types::{Generation, ProviderId};
+use cognivium_types::ProviderId;
 
 use super::chunk::SpillRun;
 use super::chunk::spill_chunks;
@@ -106,24 +106,27 @@ pub(crate) fn plan_for(
 impl ExternalIndexBuilder for PagedExternalBuilder {
     fn build(
         self: Box<Self>,
+        watermark: IndexWatermark,
         source: &mut dyn IndexDeltaSource,
         workspace: &mut dyn cognivium_index_api::ArtifactBuildWorkspace,
     ) -> Result<ExternalIndexBuildOutput> {
         let metrics = self.resources.metrics.clone();
-        metrics.measure_external_build(|| self.build_measured(source, workspace))
+        metrics.measure_external_build(|| self.build_measured(watermark, source, workspace))
     }
 }
 
 impl PagedExternalBuilder {
     fn build_measured(
         self: Box<Self>,
+        watermark: IndexWatermark,
         source: &mut dyn IndexDeltaSource,
         workspace: &mut dyn cognivium_index_api::ArtifactBuildWorkspace,
     ) -> Result<ExternalIndexBuildOutput> {
         let metrics = self.resources.metrics.clone();
-        let (source_shape, plan, spec, projection) =
+        let (source_shape, plan, spec, projection, watermark) =
             metrics.measure_external_stage(ExternalBuildStage::PlanRevalidation, || {
                 let source_shape = source.shape().validate()?;
+                let watermark = source_shape.validate_watermark(watermark)?;
                 let plan = self.plan.validate(source_shape)?;
                 let spec = run_spec(&self.config, &self.canonical_config, source_shape.snapshot)?;
                 let projection = source.projection().cloned();
@@ -151,7 +154,7 @@ impl PagedExternalBuilder {
                         "external builder plan is not the provider's frozen source plan",
                     ));
                 }
-                Ok((source_shape, plan, spec, projection))
+                Ok((source_shape, plan, spec, projection, watermark))
             })?;
         let mut workspace = TrackedWorkspace::new(workspace, plan.workspace_plan())?;
         let spilled = metrics.measure_external_stage(ExternalBuildStage::SourceSpill, || {
@@ -207,12 +210,6 @@ impl PagedExternalBuilder {
             run_chain_digest: outcome.run_chain_digest,
         };
         receipt.validate(source_shape, plan)?;
-        let watermark = IndexWatermark {
-            base_seq: source_shape.snapshot,
-            delta_seq: source_shape.snapshot,
-            schema_generation: Generation(0),
-            policy_generation: Generation(0),
-        };
         Ok(ExternalIndexBuildOutput {
             watermark,
             verification: IndexVerificationReport {

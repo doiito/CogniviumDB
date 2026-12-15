@@ -2,6 +2,7 @@ use cognivium_common::positioned_io::PositionedReadReceipt;
 use cognivium_common::read_observer::{ReadOperationObserver, ReadOperationReceipt};
 use cognivium_common::{Deadline, MemoryReservation, Result, StableError};
 
+use crate::SegmentReader;
 use crate::column_codec::CODEC_TYPED_STATISTICS;
 use crate::format_v3::TYPED_STATISTICS_COLUMN_ID;
 use crate::model::{ColumnarLimits, GroupMetadata, GroupStorage};
@@ -28,17 +29,23 @@ impl TypedPredicateScanRequest {
         predicate: TypedPredicate,
         max_candidate_rows: usize,
     ) -> Result<Self> {
-        if selection.kind != predicate.kind() || max_candidate_rows == 0 {
-            return Err(invalid(
-                "typed predicate scan selection, kind or candidate limit is invalid",
-            ));
-        }
-        Ok(Self {
+        let request = Self {
             selection,
             predicate,
             max_candidate_rows,
             deadline: None,
-        })
+        };
+        request.validate_shape(max_candidate_rows)?;
+        Ok(request)
+    }
+
+    fn validate_shape(&self, maximum: usize) -> Result<()> {
+        if self.selection.kind != self.predicate.kind() || maximum == 0 {
+            return Err(invalid(
+                "typed predicate scan selection, kind or candidate limit is invalid",
+            ));
+        }
+        Ok(())
     }
 
     pub const fn with_deadline(mut self, deadline: Option<Deadline>) -> Self {
@@ -86,20 +93,59 @@ pub struct TypedPredicateScanResult {
     _candidate_memory: MemoryReservation,
 }
 
-#[allow(clippy::too_many_arguments)]
+enum ScanTarget<'a> {
+    PhysicalOrdinals,
+    ResourceCandidates,
+    CandidateGroup(&'a GroupMetadata, &'a ReadOperationObserver),
+}
+
 pub(crate) fn scan_physical_predicate(
-    source: &dyn ByteSource,
-    region_start: u64,
-    groups: &[GroupMetadata],
-    limits: &ColumnarLimits,
-    codecs: &crate::ColumnCodecRegistry,
-    memory: &ReadMemoryPool,
+    reader: &SegmentReader,
     request: &TypedPredicateScanRequest,
-    parent_observer: Option<&ReadOperationObserver>,
 ) -> Result<TypedPredicateScanResult> {
+    scan_predicate(reader, request, ScanTarget::PhysicalOrdinals)
+}
+
+pub(super) fn scan_candidate_predicate(
+    reader: &SegmentReader,
+    request: &TypedPredicateScanRequest,
+) -> Result<TypedPredicateScanResult> {
+    scan_predicate(reader, request, ScanTarget::ResourceCandidates)
+}
+
+pub(super) fn scan_candidate_group(
+    reader: &SegmentReader,
+    group: &GroupMetadata,
+    request: &TypedPredicateScanRequest,
+    observer: &ReadOperationObserver,
+) -> Result<TypedPredicateScanResult> {
+    scan_predicate(reader, request, ScanTarget::CandidateGroup(group, observer))
+}
+
+fn scan_predicate(
+    reader: &SegmentReader,
+    request: &TypedPredicateScanRequest,
+    target: ScanTarget<'_>,
+) -> Result<TypedPredicateScanResult> {
+    let (groups, maximum, parent_observer) = match target {
+        ScanTarget::PhysicalOrdinals | ScanTarget::ResourceCandidates => {
+            (&reader.groups[..], request.max_candidate_rows, None)
+        }
+        ScanTarget::CandidateGroup(group, observer) => {
+            // Page admission limits delivered IDs. Evaluate the whole group
+            // first, including ordinals before the cursor and lookahead.
+            request.validate_shape(group.row_count)?;
+            (std::slice::from_ref(group), group.row_count, Some(observer))
+        }
+    };
+    let source = reader.source.as_ref();
+    let region_start = reader.region_start;
+    let limits = &reader.limits;
+    let codecs = reader.codec_registry.as_ref();
+    let memory = reader.decoded_groups.read_memory();
     validate_selection(codecs, &request.selection)?;
     codecs.typed_predicates().validate(&request.predicate)?;
-    if request.max_candidate_rows > limits.max_rows {
+    if maximum > limits.max_rows {
         return Err(limit(
             "typed predicate candidate row limit exceeds the segment limit",
         ));
@@ -109,7 +155,7 @@ pub(crate) fn scan_physical_predicate(
             .checked_add(group.row_count)
             .ok_or_else(|| limit("typed predicate scan row count overflows"))
     })?;
-    let admitted_candidates = request.max_candidate_rows.min(total_rows);
+    let admitted_candidates = maximum.min(total_rows);
     let candidate_bytes = admitted_candidates
         .checked_mul(std::mem::size_of::<u32>())
         .ok_or_else(|| limit("typed predicate candidate memory overflows"))?;
@@ -134,6 +180,17 @@ pub(crate) fn scan_physical_predicate(
             deadline.check()?;
         }
         receipt.groups_considered = receipt.groups_considered.saturating_add(1);
+        // Only candidate mapping consumes the source proof. Keep the group in
+        // its original position so admission and mapping both see the fallback.
+        if !matches!(target, ScanTarget::PhysicalOrdinals)
+            && request
+                .selection
+                .source_filter()
+                .definitely_excluded_by(group)
+        {
+            push_fallback(&mut output, &mut receipt, group);
+            continue;
+        }
         if may_prune_group(
             source,
             region_start,
@@ -173,17 +230,11 @@ pub(crate) fn scan_physical_predicate(
         let values = match physical.state {
             TypedColumnGroupState::Projected(values) => values,
             TypedColumnGroupState::FallbackRequired => {
-                receipt.groups_requiring_fallback =
-                    receipt.groups_requiring_fallback.saturating_add(1);
-                output.push(TypedPredicateGroup {
-                    first_row: group.first_row,
-                    row_count: group.row_count,
-                    state: TypedPredicateGroupState::FallbackRequired,
-                });
+                push_fallback(&mut output, &mut receipt, group);
                 continue;
             }
         };
-        let remaining = request.max_candidate_rows.saturating_sub(matched_total);
+        let remaining = maximum.saturating_sub(matched_total);
         let mut matches = Vec::new();
         matches
             .try_reserve_exact(values.len().min(remaining))
@@ -199,7 +250,7 @@ pub(crate) fn scan_physical_predicate(
                 .typed_predicates()
                 .evaluate(&request.predicate, value.as_ref())?
             {
-                if matched_total == request.max_candidate_rows {
+                if matched_total == maximum {
                     return Err(limit("typed predicate candidate row limit exceeded"));
                 }
                 matches.push(
@@ -229,6 +280,19 @@ pub(crate) fn scan_physical_predicate(
         _decode_memory: decode_memory,
         _candidate_memory: candidate_memory,
     })
+}
+
+fn push_fallback(
+    output: &mut Vec<TypedPredicateGroup>,
+    receipt: &mut TypedPredicateScanReceipt,
+    group: &GroupMetadata,
+) {
+    receipt.groups_requiring_fallback = receipt.groups_requiring_fallback.saturating_add(1);
+    output.push(TypedPredicateGroup {
+        first_row: group.first_row,
+        row_count: group.row_count,
+        state: TypedPredicateGroupState::FallbackRequired,
+    });
 }
 
 #[allow(clippy::too_many_arguments)]

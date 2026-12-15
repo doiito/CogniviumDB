@@ -49,7 +49,7 @@ pub(crate) fn scan_physical_candidates(
     reader: &SegmentReader,
     request: &TypedPredicateScanRequest,
 ) -> Result<TypedPhysicalCandidateResult> {
-    let predicate = reader.scan_typed_physical_predicate(request)?;
+    let predicate = super::scan::scan_candidate_predicate(reader, request)?;
     let physical_candidates = physical_candidate_count(reader, &predicate, request)?;
     let bytes_per_candidate = std::mem::size_of::<ResourceId>()
         .checked_add(reader.limits.max_resource_id_bytes)
@@ -109,7 +109,7 @@ pub(crate) fn visit_typed_physical_candidates(
     request: &TypedPredicateScanRequest,
     visitor: &mut dyn FnMut(&ResourceId, PhysicalCandidateKind) -> Result<()>,
 ) -> Result<TypedPhysicalCandidateReceipt> {
-    let predicate = reader.scan_typed_physical_predicate(request)?;
+    let predicate = super::scan::scan_candidate_predicate(reader, request)?;
     let (_, receipt) = visit_typed_candidates(reader, request, predicate, visitor)?;
     Ok(receipt)
 }
@@ -169,7 +169,7 @@ pub(crate) fn visit_schema_physical_resource_ids(
         if let Some(deadline) = deadline {
             deadline.check()?;
         }
-        if filter.definitely_excluded_by(&group.source_schema_summary) {
+        if filter.definitely_excluded_by(group) {
             summary_pruned_groups = summary_pruned_groups
                 .checked_add(1)
                 .ok_or_else(|| limit("summary-pruned group count overflows"))?;
@@ -238,7 +238,7 @@ fn visit_typed_candidates(
             && request
                 .selection
                 .source_filter()
-                .definitely_excluded_by(&group.source_schema_summary)
+                .definitely_excluded_by(group)
         {
             summary_pruned_groups = summary_pruned_groups
                 .checked_add(1)
@@ -333,7 +333,7 @@ fn physical_candidate_count(
                     if request
                         .selection
                         .source_filter()
-                        .definitely_excluded_by(&metadata.source_schema_summary) =>
+                        .definitely_excluded_by(metadata) =>
                 {
                     0
                 }
@@ -358,7 +358,7 @@ fn schema_candidate_upper_bound(
     filter: &super::TypedSourceFilter,
 ) -> Result<usize> {
     reader.groups.iter().try_fold(0usize, |total, group| {
-        let rows = if filter.definitely_excluded_by(&group.source_schema_summary) {
+        let rows = if filter.definitely_excluded_by(group) {
             0
         } else {
             group.row_count
@@ -383,6 +383,9 @@ fn to_u64(value: usize) -> Result<u64> {
 
 #[cfg(test)]
 mod tests {
+    mod page_work;
+    mod source_pruning;
+
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
@@ -739,7 +742,8 @@ mod tests {
         assert_eq!(fallback_receipt.visit.physical_candidates, 1);
         assert_eq!(fallback_receipt.lookahead_candidates, 1);
         assert!(!fallback_receipt.exhausted);
-        assert_eq!(fallback_receipt.visit.authority.lazy.metadata_read_calls, 1);
+        assert_eq!(fallback_receipt.visit.authority.lazy.metadata_read_calls, 0);
+        assert_eq!(reader.cache_usage().unwrap().authority_metadata_hits, 1);
     }
 
     #[test]

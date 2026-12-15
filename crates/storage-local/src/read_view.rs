@@ -10,7 +10,11 @@ use cognivium_storage_delta::{DeltaSnapshot, ImmutableRun};
 use cognivium_types::{CommitSeq, ResourceId};
 
 use crate::{LocalStorageConfig, corrupt, manifest};
+mod metadata;
 mod ownership;
+mod point_batch;
+pub(crate) use metadata::MetadataOwner;
+use point_batch::SourceBatch;
 
 #[derive(Debug)]
 pub(crate) struct FileReadView {
@@ -21,6 +25,7 @@ pub(crate) struct FileReadView {
     pub coverage: manifest::CoverageMap,
     pub typed_projection_bases: Vec<manifest::TypedProjectionEligibility>,
     pub typed_projection_runs: Vec<manifest::TypedProjectionEligibility>,
+    pub(crate) metadata_owner: Option<Arc<MetadataOwner>>,
 }
 
 impl FileReadView {
@@ -39,6 +44,21 @@ impl FileReadView {
         runs: Vec<Arc<ImmutableRun>>,
         config: &LocalStorageConfig,
         previous: Option<&Self>,
+    ) -> Result<Arc<Self>> {
+        let metadata_owner = previous
+            .and_then(|view| view.metadata_owner.as_ref())
+            .map(|owner| MetadataOwner::reserve(&manifest, &owner.budget))
+            .transpose()?;
+        Self::with_metadata_owner(manifest, bases, runs, config, previous, metadata_owner)
+    }
+
+    pub(crate) fn with_metadata_owner(
+        manifest: manifest::Manifest,
+        bases: Vec<Arc<SegmentReader>>,
+        runs: Vec<Arc<ImmutableRun>>,
+        config: &LocalStorageConfig,
+        previous: Option<&Self>,
+        metadata_owner: Option<Arc<MetadataOwner>>,
     ) -> Result<Arc<Self>> {
         if manifest != manifest::Manifest::empty() {
             manifest::validate_structure(&manifest, config)?;
@@ -139,6 +159,7 @@ impl FileReadView {
             coverage,
             typed_projection_bases,
             typed_projection_runs,
+            metadata_owner,
         }))
     }
 
@@ -184,6 +205,9 @@ impl FileReadView {
             routes
                 .try_reserve_exact(ids.len())
                 .map_err(|_| crate::limit("point batch route allocation failed"))?;
+            // The snapshot boundary is shared by all IDs. A resident-only batch
+            // never needs to examine the run directory.
+            let mut eligible_end = None;
             for (index, id) in ids.iter().enumerate() {
                 if let Some(deadline) = deadline {
                     deadline.check()?;
@@ -202,9 +226,10 @@ impl FileReadView {
                     continue;
                 }
                 let watermark = self.coverage.watermark(id);
-                let eligible_end = self
-                    .runs
-                    .partition_point(|run| run.coverage_start() <= snapshot);
+                let eligible_end = *eligible_end.get_or_insert_with(|| {
+                    self.runs
+                        .partition_point(|run| run.coverage_start() <= snapshot)
+                });
                 counts.future_runs = counts
                     .future_runs
                     .saturating_add((self.runs.len() - eligible_end) as u64);
@@ -219,25 +244,23 @@ impl FileReadView {
                 routes.push(Some(PointBatchRoute {
                     watermark,
                     covered_end,
-                    eligible_end,
                 }));
             }
 
+            let eligible_end = eligible_end.unwrap_or(0);
+            let mut candidates = SourceBatch::new(ids);
             for run_index in (0..self.runs.len()).rev() {
                 if let Some(deadline) = deadline {
                     deadline.check()?;
                 }
+                if run_index >= eligible_end {
+                    continue;
+                }
                 let run = &self.runs[run_index];
-                let mut candidates = Vec::new();
-                candidates
-                    .try_reserve_exact(ids.len())
-                    .map_err(|_| crate::limit("point batch source allocation failed"))?;
+                candidates.clear();
                 for (index, id) in ids.iter().enumerate() {
                     let Some(route) = routes[index] else { continue };
-                    if output[index].is_some()
-                        || run_index < route.covered_end
-                        || run_index >= route.eligible_end
-                    {
+                    if output[index].is_some() || run_index < route.covered_end {
                         continue;
                     }
                     if run.min_commit() > snapshot {
@@ -246,25 +269,10 @@ impl FileReadView {
                         counts.range_runs = counts.range_runs.saturating_add(1);
                     } else {
                         counts.runs = counts.runs.saturating_add(1);
-                        candidates.push((index, *id));
+                        candidates.push(index)?;
                     }
                 }
-                if candidates.is_empty() {
-                    continue;
-                }
-                let request = candidates.iter().map(|(_, id)| *id).collect::<Vec<_>>();
-                let selected = match operation {
-                    Some(operation) => run.reader().visible_lazy_batch_observed(
-                        &request,
-                        snapshot,
-                        deadline,
-                        operation.clone(),
-                    )?,
-                    None => run
-                        .reader()
-                        .visible_lazy_batch(&request, snapshot, deadline)?,
-                };
-                for ((index, _), row) in candidates.into_iter().zip(selected) {
+                for (index, row) in candidates.read(run.reader(), snapshot, deadline, operation)? {
                     if row.as_ref().is_some_and(|row| {
                         row.header().commit_seq <= routes[index].unwrap().watermark
                     }) {
@@ -285,27 +293,14 @@ impl FileReadView {
                 };
                 let start = ids.partition_point(|id| id.as_str() < minimum);
                 let end = ids.partition_point(|id| id.as_str() <= maximum);
-                let candidates = (start..end)
-                    .filter(|index| routes[*index].is_some() && output[*index].is_none())
-                    .map(|index| {
+                candidates.clear();
+                for index in start..end {
+                    if routes[index].is_some() && output[index].is_none() {
                         counts.bases = counts.bases.saturating_add(1);
-                        (index, ids[index])
-                    })
-                    .collect::<Vec<_>>();
-                if candidates.is_empty() {
-                    continue;
+                        candidates.push(index)?;
+                    }
                 }
-                let request = candidates.iter().map(|(_, id)| *id).collect::<Vec<_>>();
-                let selected = match operation {
-                    Some(operation) => base.visible_lazy_batch_observed(
-                        &request,
-                        snapshot,
-                        deadline,
-                        operation.clone(),
-                    )?,
-                    None => base.visible_lazy_batch(&request, snapshot, deadline)?,
-                };
-                for ((index, _), row) in candidates.into_iter().zip(selected) {
+                for (index, row) in candidates.read(base, snapshot, deadline, operation)? {
                     if row.as_ref().is_some_and(|row| {
                         row.header().commit_seq > routes[index].unwrap().watermark
                     }) {
@@ -426,7 +421,6 @@ struct PointSourceCounts {
 struct PointBatchRoute {
     watermark: CommitSeq,
     covered_end: usize,
-    eligible_end: usize,
 }
 
 impl PointReadCounters {

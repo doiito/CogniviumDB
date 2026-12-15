@@ -3,24 +3,26 @@ use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 
+use cognivium_common::Result;
 #[cfg(test)]
 use cognivium_common::{Digest, SharedMemoryBudget};
-use cognivium_common::{Result, StableError};
 use cognivium_resource_governor::DeviceIoGovernor;
 use cognivium_storage_columnar::{
-    ColumnCodecRegistry, PhysicalRow, RowGroupCachePool, SegmentReader, SortedSegmentEncoder,
+    ColumnCodecRegistry, PhysicalRow, RowGroupCachePool, SegmentReader,
 };
 #[cfg(test)]
 use cognivium_storage_delta::PhysicalMergeCursor;
 #[cfg(test)]
 use cognivium_types::CommitSeq;
-use cognivium_types::ResourceId;
 
 use crate::config::LocalStorageConfig;
 use crate::manifest::{self, BaseBinding};
 #[cfg(test)]
 use crate::metadata_io;
 use crate::{corrupt, lifecycle, limit, publisher};
+
+mod segment;
+pub(crate) use segment::BaseSegment;
 
 const ROW_ENCODING_ESTIMATE: usize = 96;
 
@@ -36,9 +38,8 @@ pub(crate) struct PublishedBases {
 
 #[derive(Debug)]
 struct SegmentAccumulator {
-    encoder: Option<SortedSegmentEncoder<publisher::StagedImmutable>>,
+    encoder: Option<BaseSegment<publisher::StagedImmutable>>,
     admission: Option<lifecycle::OutputAdmission>,
-    last_resource: Option<ResourceId>,
 }
 
 #[derive(Debug, Default)]
@@ -65,29 +66,13 @@ impl SegmentAccumulator {
         Self {
             encoder: None,
             admission: None,
-            last_resource: None,
         }
     }
 
     fn should_flush_before(&self, row: &PhysicalRow, config: &LocalStorageConfig) -> Result<bool> {
-        let Some(previous) = &self.last_resource else {
-            return Ok(false);
-        };
-        if previous == &row.resource_id {
-            return Ok(false);
-        }
-        let encoder = self
-            .encoder
-            .as_ref()
-            .ok_or_else(|| corrupt("checkpoint accumulator has rows without an encoder"))?;
-        let next_bytes = encoder
-            .logical_estimated_bytes()
-            .checked_add(row_estimated_bytes(row)?)
-            .ok_or_else(|| limit("checkpoint segment estimate overflow"))?;
-        Ok(encoder.rows() >= config.base_segment_target_rows
-            || encoder.logical_estimated_bytes() >= config.base_segment_target_bytes
-            || encoder.rows() >= config.max_base_segment_rows
-            || next_bytes > config.max_base_segment_bytes)
+        self.encoder.as_ref().map_or(Ok(false), |encoder| {
+            encoder.should_flush_before(row, config)
+        })
     }
 
     fn push(
@@ -108,34 +93,15 @@ impl SegmentAccumulator {
             .encoder
             .as_mut()
             .ok_or_else(|| corrupt("checkpoint encoder initialization failed"))?;
-        let next_rows = encoder
-            .rows()
-            .checked_add(1)
-            .ok_or_else(|| limit("checkpoint segment row count overflow"))?;
-        let next_bytes = encoder
-            .logical_estimated_bytes()
-            .checked_add(row_estimated_bytes(&row)?)
-            .ok_or_else(|| limit("checkpoint segment estimate overflow"))?;
-        if next_rows > context.config.max_base_segment_rows
-            || next_bytes > context.config.max_base_segment_bytes
-        {
-            return Err(StableError::new(
-                "STORAGE_LIMIT",
-                "one resource history exceeds the configured base segment hard limit",
-            ));
-        }
-        self.last_resource = Some(row.resource_id.clone());
-        encoder.push(row)?;
-        Ok(())
+        encoder.push(row, context.config)
     }
 
     fn take(
         &mut self,
     ) -> Result<(
-        SortedSegmentEncoder<publisher::StagedImmutable>,
+        BaseSegment<publisher::StagedImmutable>,
         lifecycle::OutputAdmission,
     )> {
-        self.last_resource = None;
         let encoder = self
             .encoder
             .take()
@@ -157,16 +123,10 @@ impl SegmentAccumulator {
 fn new_encoder(
     context: &BasePublishContext<'_>,
     ordinal: usize,
-) -> Result<SortedSegmentEncoder<publisher::StagedImmutable>> {
+) -> Result<BaseSegment<publisher::StagedImmutable>> {
     let name = publisher::base_name(context.generation, ordinal);
     let staged = publisher::stage_immutable_governed(context.directory, &name, context.governor)?;
-    SortedSegmentEncoder::with_sink_at_and_codecs_and_memory(
-        staged,
-        0,
-        base_limits(context.config),
-        context.codecs.clone(),
-        context.cache.encode_memory_pool(),
-    )
+    BaseSegment::new(staged, context.config, context.cache, context.codecs)
 }
 
 fn base_limits(config: &LocalStorageConfig) -> cognivium_storage_columnar::ColumnarLimits {
@@ -230,7 +190,7 @@ fn publish_accumulated(
         return Err(limit("checkpoint exceeds the active base segment limit"));
     }
     let (encoder, mut admission) = accumulator.take()?;
-    let (staged, stats) = encoder.finish_into()?;
+    let (staged, stats) = encoder.finish()?;
     outputs.maximum_buffered_rows = outputs
         .maximum_buffered_rows
         .max(stats.maximum_buffered_rows);
@@ -316,10 +276,9 @@ fn row_estimated_bytes(row: &PhysicalRow) -> Result<usize> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     use cognivium_storage_columnar::{RowOperation, SegmentReader};
     use cognivium_types::ResourceId;
-
-    use super::*;
 
     fn row(id: &str, seq: u64, payload: usize) -> PhysicalRow {
         PhysicalRow {
@@ -464,9 +423,9 @@ mod tests {
         };
         let mut encoder = new_encoder(&context, 0).unwrap();
         for value in rows {
-            encoder.push(value).unwrap();
+            encoder.push(value, &config).unwrap();
         }
-        let (staged, stats) = encoder.finish_into().unwrap();
+        let (staged, stats) = encoder.finish().unwrap();
         assert_eq!(stats.encoded_bytes, expected.len());
         assert_eq!(stats.digest, Digest::blake3(&expected));
         assert_eq!(stats.crc32, cognivium_common::checksum::hash(&expected));

@@ -1,6 +1,6 @@
 use crate::{
-    DEFAULT_BACKUP_CAPACITY_EMERGENCY_RESERVE_BYTES, MANIFEST, TEMPORARY, corrupt, limit, paths,
-    validate_backup_capacity_emergency_reserve_bytes,
+    BACKUP_FORMAT_V1, BACKUP_FORMAT_V2, DEFAULT_BACKUP_CAPACITY_EMERGENCY_RESERVE_BYTES, MANIFEST,
+    TEMPORARY, corrupt, limit, paths, validate_backup_capacity_emergency_reserve_bytes,
 };
 use cognivium_common::{Digest, Result};
 use cognivium_resource_governor::{DeviceIoGovernor, IoContext};
@@ -23,8 +23,120 @@ pub struct BackupManifest {
     pub format_version: u16,
     pub commit_seq: u64,
     pub created_at: i64,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "strict_optional_digest"
+    )]
+    pub hook_trust_snapshot_digest: Option<Digest>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "strict_optional_encrypted_replication"
+    )]
+    pub encrypted_replication: Option<EncryptedReplicationBackup>,
     #[serde(deserialize_with = "unique_files")]
     pub files: BTreeMap<String, BackupFile>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EncryptedReplicationBackupMode {
+    TailOnly,
+    RetainedInventory,
+}
+
+/// Non-secret top-level plan for an encrypted replication backup.
+///
+/// The encrypted anchor carries the authenticated source identity and exact
+/// inventory. This metadata only prevents consumers from inferring restore
+/// semantics from directory contents.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EncryptedReplicationBackup {
+    format_version: u16,
+    root: String,
+    mode: EncryptedReplicationBackupMode,
+    anchor: String,
+    available_after: u64,
+}
+
+impl EncryptedReplicationBackup {
+    pub const FORMAT_VERSION: u16 = 1;
+    pub const ROOT: &'static str = "replication-encrypted";
+    pub const ANCHOR: &'static str = "replication-encrypted/BACKUP-ANCHOR.enc";
+
+    pub fn tail_only(available_after: u64) -> Self {
+        Self {
+            format_version: Self::FORMAT_VERSION,
+            root: Self::ROOT.to_owned(),
+            mode: EncryptedReplicationBackupMode::TailOnly,
+            anchor: Self::ANCHOR.to_owned(),
+            available_after,
+        }
+    }
+
+    pub fn retained_inventory(available_after: u64) -> Self {
+        Self {
+            format_version: Self::FORMAT_VERSION,
+            root: Self::ROOT.to_owned(),
+            mode: EncryptedReplicationBackupMode::RetainedInventory,
+            anchor: Self::ANCHOR.to_owned(),
+            available_after,
+        }
+    }
+
+    pub const fn mode(&self) -> EncryptedReplicationBackupMode {
+        self.mode
+    }
+
+    pub fn root(&self) -> &str {
+        &self.root
+    }
+
+    pub fn anchor(&self) -> &str {
+        &self.anchor
+    }
+
+    pub const fn available_after(&self) -> u64 {
+        self.available_after
+    }
+
+    fn validate(&self) -> Result<()> {
+        if self.format_version != Self::FORMAT_VERSION
+            || self.root != Self::ROOT
+            || self.anchor != Self::ANCHOR
+        {
+            return Err(corrupt(
+                "encrypted replication backup metadata is unsupported",
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn strict_optional_digest<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<Digest>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct StrictDigest {
+        algorithm: String,
+        value: String,
+    }
+
+    StrictDigest::deserialize(deserializer).map(|value| {
+        Some(Digest {
+            algorithm: value.algorithm,
+            value: value.value,
+        })
+    })
+}
+
+fn strict_optional_encrypted_replication<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<EncryptedReplicationBackup>, D::Error> {
+    EncryptedReplicationBackup::deserialize(deserializer).map(Some)
 }
 
 fn unique_files<'de, D: Deserializer<'de>>(
@@ -104,6 +216,11 @@ pub struct BackupPlan {
     pub(crate) sources: BTreeMap<String, BackupSource>,
     pub(crate) limits: BackupLimits,
     pub(crate) source_owners: Option<crate::source_owners::SourceOwners>,
+    pub(crate) pinned_sources: Option<crate::pinned_inputs::PinnedSources>,
+    pinned_source_memory: Option<cognivium_common::SharedMemoryBudget>,
+    pub(crate) source_io_bindings: Option<crate::source_io::SourceIoBindings>,
+    pub(crate) hook_trust_snapshot_digest: Option<Digest>,
+    pub(crate) encrypted_replication: Option<EncryptedReplicationBackup>,
 }
 
 #[derive(Debug, Clone)]
@@ -161,7 +278,35 @@ impl BackupPlan {
             sources: BTreeMap::new(),
             limits,
             source_owners: None,
+            pinned_sources: None,
+            pinned_source_memory: None,
+            source_io_bindings: None,
+            hook_trust_snapshot_digest: None,
+            encrypted_replication: None,
         })
+    }
+
+    pub fn with_hook_trust_snapshot_digest(mut self, digest: Digest) -> Result<Self> {
+        validate_hook_trust_snapshot_digest(&digest)?;
+        if self.hook_trust_snapshot_digest.replace(digest).is_some() {
+            return Err(corrupt(
+                "backup Hook trust snapshot digest is already configured",
+            ));
+        }
+        Ok(self)
+    }
+
+    pub fn with_encrypted_replication(
+        mut self,
+        metadata: EncryptedReplicationBackup,
+    ) -> Result<Self> {
+        metadata.validate()?;
+        if self.encrypted_replication.replace(metadata).is_some() {
+            return Err(corrupt(
+                "encrypted replication backup metadata is already configured",
+            ));
+        }
+        Ok(self)
     }
 
     /// Enables opaque source ownership using the caller's existing parent.
@@ -177,6 +322,7 @@ impl BackupPlan {
             parent,
             self.limits.max_files,
         )?);
+        self.pinned_source_memory = Some(parent.clone());
         Ok(self)
     }
 
@@ -189,8 +335,68 @@ impl BackupPlan {
             .ok_or_else(|| limit("backup source owner memory is not configured"))?
             .push(owner)
     }
+
+    /// Retains an original per-member account without altering its input or
+    /// extent. The member must already exist. The same original owner-memory
+    /// parent prepays this metadata, including full map growth.
+    pub fn bind_source_io(&mut self, relative: &str, governor: &DeviceIoGovernor) -> Result<()> {
+        if !self.sources.contains_key(relative) {
+            return Err(corrupt(
+                "source I/O binding requires an existing backup member",
+            ));
+        }
+        if let Some(bindings) = self.source_io_bindings.as_mut() {
+            bindings.push(relative, governor)
+        } else {
+            let parent = self
+                .pinned_source_memory
+                .as_ref()
+                .ok_or_else(|| limit("backup source owner memory is not configured"))?;
+            let mut bindings =
+                crate::source_io::SourceIoBindings::new(parent, self.limits.max_files)?;
+            bindings.push(relative, governor)?;
+            self.source_io_bindings = Some(bindings);
+            Ok(())
+        }
+    }
     pub fn add(&mut self, relative: String, source: BackupSource) -> Result<()> {
-        validate_name(&relative, &self.limits)?;
+        self.validate_source(&relative, &source)?;
+        self.sources.insert(relative, source);
+        Ok(())
+    }
+
+    /// Retains one original input through copying, verification and publication.
+    /// `source.source` remains descriptive inventory; reads use `input` only.
+    /// The caller must bind the input to its own authorized snapshot/lease.
+    pub fn add_pinned(
+        &mut self,
+        relative: String,
+        source: BackupSource,
+        input: std::sync::Arc<dyn crate::BackupReadSource>,
+        extent: crate::BackupSourceExtent,
+    ) -> Result<()> {
+        self.validate_source(&relative, &source)?;
+        if source.expected_digest.is_none() {
+            return Err(corrupt("pinned backup source requires original digest"));
+        }
+        if let Some(inputs) = self.pinned_sources.as_mut() {
+            inputs.push(&relative, input, extent)?;
+        } else {
+            let parent = self
+                .pinned_source_memory
+                .as_ref()
+                .ok_or_else(|| limit("pinned backup source memory is not configured"))?;
+            let mut inputs =
+                crate::pinned_inputs::PinnedSources::new(parent, self.limits.max_files)?;
+            inputs.push(&relative, input, extent)?;
+            self.pinned_sources = Some(inputs);
+        }
+        self.sources.insert(relative, source);
+        Ok(())
+    }
+
+    fn validate_source(&self, relative: &str, source: &BackupSource) -> Result<()> {
+        validate_name(relative, &self.limits)?;
         if let Some(digest) = &source.expected_digest {
             if digest.algorithm != "blake3" {
                 return Err(corrupt("unsupported source digest"));
@@ -200,12 +406,11 @@ impl BackupPlan {
         if self.sources.len() >= self.limits.max_files {
             return Err(limit("backup file limit"));
         }
-        if self.sources.contains_key(&relative) {
+        if self.sources.contains_key(relative) {
             return Err(corrupt("duplicate backup destination"));
         }
         // Both directions: a file must never be an ancestor of another file.
-        paths::check_prefix_conflict(&self.sources, &relative)?;
-        self.sources.insert(relative, source);
+        paths::check_prefix_conflict(&self.sources, relative)?;
         Ok(())
     }
 
@@ -213,6 +418,14 @@ impl BackupPlan {
     /// or bind the pinned snapshot but cannot mutate its membership.
     pub fn sources(&self) -> &BTreeMap<String, BackupSource> {
         &self.sources
+    }
+
+    pub fn hook_trust_snapshot_digest(&self) -> Option<&Digest> {
+        self.hook_trust_snapshot_digest.as_ref()
+    }
+
+    pub fn encrypted_replication(&self) -> Option<&EncryptedReplicationBackup> {
+        self.encrypted_replication.as_ref()
     }
 }
 
@@ -260,7 +473,36 @@ impl BackupManifest {
 
     pub(crate) fn validate(&self, limits: &BackupLimits) -> Result<u64> {
         limits.validate()?;
-        if self.format_version != 1 || self.files.is_empty() {
+        match (self.format_version, &self.hook_trust_snapshot_digest) {
+            (BACKUP_FORMAT_V1, None) => {}
+            (BACKUP_FORMAT_V2, Some(digest)) => validate_hook_trust_snapshot_digest(digest)?,
+            _ => return Err(corrupt("backup manifest format fields disagree")),
+        }
+        if let Some(metadata) = &self.encrypted_replication {
+            if self.format_version != BACKUP_FORMAT_V2 {
+                return Err(corrupt(
+                    "encrypted replication backup requires manifest format two",
+                ));
+            }
+            metadata.validate()?;
+            if !self.files.contains_key(metadata.anchor())
+                || !self
+                    .files
+                    .contains_key(&format!("{}/SOURCE.head.enc", metadata.root()))
+            {
+                return Err(corrupt(
+                    "encrypted replication backup metadata lacks required members",
+                ));
+            }
+        } else if self.files.keys().any(|name| {
+            name == EncryptedReplicationBackup::ROOT
+                || name.starts_with(&format!("{}/", EncryptedReplicationBackup::ROOT))
+        }) {
+            return Err(corrupt(
+                "encrypted replication backup files lack explicit metadata",
+            ));
+        }
+        if self.files.is_empty() {
             return Err(corrupt("unsupported or empty backup manifest"));
         }
         if self.files.len() > limits.max_files {
@@ -277,4 +519,11 @@ impl BackupManifest {
         }
         Ok(total)
     }
+}
+
+fn validate_hook_trust_snapshot_digest(digest: &Digest) -> Result<()> {
+    if digest.algorithm != "blake3" {
+        return Err(corrupt("unsupported Hook trust snapshot digest"));
+    }
+    validate_hash(&digest.value)
 }

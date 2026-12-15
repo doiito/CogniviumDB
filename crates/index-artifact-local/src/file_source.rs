@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use cognivium_common::positioned_io::{PositionedReadReceipt, read_exact_at};
-use cognivium_common::{Digest, Result, StableError};
-use cognivium_index_api::{ArtifactByteSource, ArtifactSourceUsage};
+use cognivium_common::{Deadline, Digest, Result, StableError};
+use cognivium_index_api::{ArtifactByteSource, ArtifactRangeReuse, ArtifactSourceUsage};
 use cognivium_resource_governor::{
     DeviceIoGovernor, IoContext, IoOutcome, IoRequest, current_io_context_or,
 };
@@ -17,11 +17,34 @@ use crate::{error, io, io_error};
 pub(crate) const VERIFY_BUFFER_BYTES: usize = 128 * 1024;
 pub(crate) const VERIFY_WORKING_MEMORY_BYTES: usize = 2 * VERIFY_BUFFER_BYTES;
 
+#[derive(Debug, PartialEq, Eq)]
+struct FileStamp {
+    modified: std::time::SystemTime,
+    #[cfg(unix)]
+    change: (i64, i64),
+}
+
+impl FileStamp {
+    fn from_metadata(metadata: &fs::Metadata) -> Option<Self> {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+
+        Some(Self {
+            modified: metadata.modified().ok()?,
+            #[cfg(unix)]
+            change: (metadata.ctime(), metadata.ctime_nsec()),
+        })
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct GovernedArtifactSource {
     _owner: Option<Arc<dyn std::fmt::Debug + Send + Sync>>,
     file: File,
+    stamp: Option<FileStamp>,
     length: u64,
+    deadline: Option<Deadline>,
+    open_deadline_released: std::sync::atomic::AtomicBool,
     device_io: DeviceIoGovernor,
     fallback_context: IoContext,
     range_metrics: ArtifactRangeReadMetrics,
@@ -41,8 +64,46 @@ impl GovernedArtifactSource {
         fallback_context: IoContext,
         range_metrics: ArtifactRangeReadMetrics,
     ) -> Result<Self> {
+        Self::open_inner(
+            path,
+            expected_length,
+            device_io,
+            fallback_context,
+            range_metrics,
+            None,
+        )
+    }
+
+    pub(crate) fn open_until(
+        path: &Path,
+        expected_length: u64,
+        device_io: DeviceIoGovernor,
+        fallback_context: IoContext,
+        range_metrics: ArtifactRangeReadMetrics,
+        deadline: Deadline,
+    ) -> Result<Self> {
+        Self::open_inner(
+            path,
+            expected_length,
+            device_io,
+            fallback_context,
+            range_metrics,
+            Some(deadline),
+        )
+    }
+
+    fn open_inner(
+        path: &Path,
+        expected_length: u64,
+        device_io: DeviceIoGovernor,
+        fallback_context: IoContext,
+        range_metrics: ArtifactRangeReadMetrics,
+        deadline: Option<Deadline>,
+    ) -> Result<Self> {
         let path_metadata =
-            io::metadata(&device_io, fallback_context, || fs::symlink_metadata(path))?;
+            io::metadata_with_deadline(&device_io, fallback_context, deadline, || {
+                fs::symlink_metadata(path)
+            })?;
         if path_metadata.file_type().is_symlink()
             || !path_metadata.file_type().is_file()
             || path_metadata.len() != expected_length
@@ -52,8 +113,11 @@ impl GovernedArtifactSource {
                 "range artifact source type or length does not match its manifest",
             ));
         }
-        let file = io::metadata(&device_io, fallback_context, || File::open(path))?;
-        let opened = io::metadata(&device_io, fallback_context, || file.metadata())?;
+        let file = io::metadata_with_deadline(&device_io, fallback_context, deadline, || {
+            File::open(path)
+        })?;
+        let opened =
+            io::metadata_with_deadline(&device_io, fallback_context, deadline, || file.metadata())?;
         if !opened.file_type().is_file() || opened.len() != expected_length {
             return Err(error(
                 "ARTIFACT_CORRUPT",
@@ -63,7 +127,10 @@ impl GovernedArtifactSource {
         Ok(Self {
             _owner: None,
             file,
+            stamp: FileStamp::from_metadata(&opened),
             length: expected_length,
+            deadline,
+            open_deadline_released: std::sync::atomic::AtomicBool::new(false),
             device_io,
             fallback_context,
             range_metrics,
@@ -74,6 +141,49 @@ impl GovernedArtifactSource {
             backend_interrupts: AtomicU64::new(0),
             backend_short_progress: AtomicU64::new(0),
         })
+    }
+
+    pub(crate) fn has_stamp(&self) -> bool {
+        self.stamp.is_some()
+    }
+
+    pub(crate) fn check_replay(&self, deadline: Deadline) -> std::io::Result<()> {
+        self.check_deadline_io()?;
+        let current = io::metadata_with_deadline(
+            &self.device_io,
+            current_io_context_or(self.fallback_context),
+            Some(deadline),
+            || self.file.metadata(),
+        )
+        .map_err(governor_error)?;
+        if !self.has_stamp()
+            || current.len() != self.length
+            || FileStamp::from_metadata(&current) != self.stamp
+        {
+            return Err(Error::new(
+                ErrorKind::InvalidData,
+                "pinned artifact changed after open",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn check_deadline_io(&self) -> std::io::Result<()> {
+        if self.open_deadline_released.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        match self.deadline {
+            Some(deadline) => deadline
+                .check()
+                .map_err(|error| Error::new(ErrorKind::TimedOut, error)),
+            None => Ok(()),
+        }
+    }
+
+    /// Authentication completed within the original bounded open. Later reads
+    /// use their current operation's deadline, never this old open endpoint.
+    pub(crate) fn finish_bounded_open(&self) {
+        self.open_deadline_released.store(true, Ordering::Release);
     }
 
     pub(crate) fn with_owner<T: std::fmt::Debug + Send + Sync + 'static>(
@@ -135,6 +245,7 @@ impl GovernedArtifactSource {
         }
         let mut position = offset;
         while !output.is_empty() {
+            self.check_deadline_io()?;
             let chunk_length = output
                 .len()
                 .min(self.device_io.config().max_request_bytes as usize);
@@ -165,6 +276,7 @@ impl GovernedArtifactSource {
                 .finish(receipt.bytes, outcome)
                 .map_err(governor_error)?;
             result?;
+            self.check_deadline_io()?;
             position = position.checked_add(chunk_length as u64).ok_or_else(|| {
                 Error::new(ErrorKind::InvalidInput, "artifact read offset overflow")
             })?;
@@ -183,6 +295,10 @@ impl GovernedArtifactSource {
 }
 
 impl ArtifactByteSource for GovernedArtifactSource {
+    fn range_reuse(&self) -> Option<&dyn ArtifactRangeReuse> {
+        (self._owner.is_some() && self.has_stamp()).then_some(self)
+    }
+
     fn len(&self) -> u64 {
         self.length
     }
@@ -221,6 +337,40 @@ fn increment(counter: &AtomicU64, amount: u64) {
     });
 }
 
+impl ArtifactRangeReuse for GovernedArtifactSource {
+    fn entry_capacity(&self, maximum_range: usize) -> Option<usize> {
+        Some(maximum_range)
+    }
+
+    fn capture(&self, offset: u64, output: &mut [u8], entry: &mut [u8]) -> std::io::Result<usize> {
+        let dst = entry
+            .get_mut(..output.len())
+            .ok_or(ErrorKind::InvalidInput)?;
+        self.read_exact_at(offset, output)?;
+        dst.copy_from_slice(output);
+        Ok(output.len())
+    }
+
+    fn replay(
+        &self,
+        offset: u64,
+        output: &mut [u8],
+        entry: &[u8],
+        deadline: Deadline,
+    ) -> std::io::Result<()> {
+        if entry.len() != output.len()
+            || offset
+                .checked_add(output.len() as u64)
+                .is_none_or(|end| end > self.length)
+        {
+            return Err(ErrorKind::InvalidInput.into());
+        }
+        self.check_replay(deadline)?;
+        output.copy_from_slice(entry);
+        Ok(())
+    }
+}
+
 fn governor_error(value: StableError) -> Error {
     let kind = match value.code.as_str() {
         "IO_ADMISSION_TIMEOUT" => ErrorKind::TimedOut,
@@ -236,6 +386,53 @@ mod tests {
     use cognivium_resource_governor::{IoClass, IoGovernorConfig, WorkloadId};
 
     use super::*;
+
+    #[test]
+    fn route_reuse_requires_owner_governs_metadata_and_detects_change() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("artifact.bin");
+        fs::write(&path, b"abcdefg").unwrap();
+        let governor = DeviceIoGovernor::new(IoGovernorConfig::default()).unwrap();
+        let source = GovernedArtifactSource::open(
+            &path,
+            7,
+            governor.clone(),
+            IoContext::interactive(WorkloadId(7)),
+            ArtifactRangeReadMetrics::default(),
+        )
+        .unwrap();
+        assert!(source.range_reuse().is_none());
+        let source = source.with_owner(Arc::new(()));
+        let reader = source.range_reuse().unwrap();
+        let mut output = [0; 3];
+        let mut entry = [0; 3];
+        assert_eq!(reader.capture(1, &mut output, &mut entry).unwrap(), 3);
+        let before = source.usage();
+        output.fill(0);
+        reader
+            .replay(1, &mut output, &entry, Deadline::unbounded())
+            .unwrap();
+        assert_eq!(&output, b"bcd");
+        assert!(
+            reader
+                .replay(
+                    1,
+                    &mut output,
+                    &entry,
+                    Deadline::after(std::time::Duration::ZERO)
+                )
+                .is_err()
+        );
+        assert_eq!(source.usage(), before);
+        fs::write(&path, b"changed length").unwrap();
+        assert_eq!(
+            reader
+                .replay(1, &mut output, &entry, Deadline::unbounded())
+                .unwrap_err()
+                .kind(),
+            ErrorKind::InvalidData
+        );
+    }
 
     #[test]
     fn governed_artifact_source_reports_logical_backend_and_device_layers() {

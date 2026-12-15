@@ -173,7 +173,7 @@ pub fn decode_posting_page(bytes: &[u8], limits: PostingPageLimits) -> Result<De
         return Err(corrupt("weighted posting page header CRC mismatch"));
     }
     let payload = &bytes[header_bytes..];
-    if checksum::hash(payload) != encoded_crc || checksum::hash(payload) != decoded_crc {
+    if !crate::raw_crc::matches(payload, encoded_crc, decoded_crc) {
         return Err(corrupt("weighted posting page payload CRC mismatch"));
     }
     let tenant = std::str::from_utf8(&bytes[FIXED_HEADER_BYTES..header_bytes])
@@ -430,6 +430,19 @@ mod tests {
                 weight: 3.25,
             },
         ]
+    }
+
+    #[test]
+    fn single_pass_crc_preserves_both_posting_fields() {
+        let page = encode_posting_page(&identity(), &postings(), limits()).unwrap();
+        let header = read_usize_u32(&page, 12).unwrap();
+        crate::raw_crc::tests::check_fields(
+            &page,
+            header,
+            HEADER_CRC_OFFSET,
+            "weighted posting page payload CRC mismatch",
+            |bytes| decode_posting_page(bytes, limits()).map(|_| ()),
+        );
     }
 
     #[test]

@@ -1,8 +1,10 @@
 #![forbid(unsafe_code)]
 
 pub mod cache;
+pub mod catalog_scan;
 pub mod checksum;
 pub mod closed_ranges;
+pub mod database_format;
 pub mod io_errors;
 pub mod ordinal_proof;
 pub mod positioned_io;
@@ -76,6 +78,13 @@ impl fmt::Debug for Deadline {
 }
 
 impl Deadline {
+    /// Preserve an already captured monotonic endpoint without renewing it.
+    pub const fn at(expires_at: Instant) -> Self {
+        Self {
+            expires_at: Some(expires_at),
+        }
+    }
+
     pub fn after(duration: Duration) -> Self {
         Self {
             expires_at: Some(Instant::now() + duration),
@@ -195,6 +204,19 @@ impl ResourceBudget {
         self.remaining_candidates
     }
 
+    /// Checks a necessary work allowance without reserving or consuming it.
+    /// Actual work must still be charged; success is not an admission lease.
+    pub fn ensure_candidates(&self, count: usize) -> Result<()> {
+        self.deadline.check()?;
+        if count > self.remaining_candidates {
+            return Err(StableError::new(
+                "BUDGET_EXCEEDED",
+                "candidate budget exceeded",
+            ));
+        }
+        Ok(())
+    }
+
     /// Checks the shared absolute deadline without consuming either budget.
     pub fn check_deadline(&self) -> Result<()> {
         self.deadline.check()
@@ -205,6 +227,13 @@ impl ResourceBudget {
     /// deadline as the work that follows.
     pub const fn deadline(&self) -> Deadline {
         self.deadline
+    }
+
+    /// Applies an additional ceiling without renewing an existing deadline or
+    /// replenishing work/I/O. Useful when a public request further tightens a
+    /// cumulative caller budget.
+    pub fn tighten_deadline(&mut self, ceiling: Deadline) {
+        self.deadline = self.deadline.min(ceiling);
     }
 
     pub fn consume_io(&mut self, bytes: u64) -> Result<()> {
@@ -278,6 +307,51 @@ mod tests {
         assert_eq!(budget.remaining_io_bytes(), 10);
         budget.consume_io(7).unwrap();
         assert_eq!(budget.remaining_io_bytes(), 3);
+    }
+
+    #[test]
+    fn candidate_preflight_is_non_consuming_checked_and_deadline_bound() {
+        let mut budget = ResourceBudget::new(7, 13, Deadline::unbounded());
+        for count in [0, 1, 7] {
+            budget.ensure_candidates(count).unwrap();
+            assert_eq!(budget.remaining_candidates(), 7);
+            assert_eq!(budget.remaining_io_bytes(), 13);
+        }
+        for count in [8, usize::MAX] {
+            assert_eq!(
+                budget.ensure_candidates(count).unwrap_err().code,
+                "BUDGET_EXCEEDED"
+            );
+            assert_eq!(budget.remaining_candidates(), 7);
+        }
+        budget.consume_candidates(7).unwrap();
+        budget.ensure_candidates(0).unwrap();
+        assert_eq!(
+            budget.ensure_candidates(1).unwrap_err().code,
+            "BUDGET_EXCEEDED"
+        );
+        let maximum = ResourceBudget::new(usize::MAX, 0, Deadline::unbounded());
+        maximum.ensure_candidates(usize::MAX).unwrap();
+        let expired = ResourceBudget::new(7, 13, Deadline::after(Duration::ZERO));
+        assert_eq!(
+            expired.ensure_candidates(0).unwrap_err().code,
+            "DEADLINE_EXCEEDED"
+        );
+        assert_eq!(expired.remaining_candidates(), 7);
+    }
+
+    #[test]
+    fn budget_deadline_tightening_never_renews_or_replenishes() {
+        let earlier = Deadline::after(Duration::ZERO);
+        let later = Deadline::after(Duration::from_secs(1));
+        let mut budget = ResourceBudget::new(3, 4, later);
+        budget.tighten_deadline(earlier);
+        budget.tighten_deadline(Deadline::unbounded());
+        budget.tighten_deadline(later);
+        assert_eq!(budget.deadline(), earlier);
+        assert_eq!(budget.remaining_candidates(), 3);
+        assert_eq!(budget.remaining_io_bytes(), 4);
+        assert!(budget.check_deadline().is_err());
     }
 
     #[test]

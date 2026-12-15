@@ -3,8 +3,9 @@ use cognivium_external_sort::{DuplicatePolicy, ScratchRoot, SortPlan, SourceShap
 use cognivium_index_api::ArtifactWorkspaceBuildOutput;
 use cognivium_retention_api::RetentionVerificationReport;
 use cognivium_retention_runtime::{
-    RetentionBuildAlgorithm, RetentionBuildOperation, RetentionBuildPlan, RetentionBuildRequest,
-    RetentionPublicationNormalizer, RetentionPublicationProof,
+    RetentionBuildAlgorithm, RetentionBuildOperation, RetentionBuildPhysicalObservation,
+    RetentionBuildPlan, RetentionBuildRequest, RetentionPublicationNormalizer,
+    RetentionPublicationProof,
 };
 
 use crate::build::{
@@ -24,6 +25,14 @@ pub struct PagedRetentionBuildServices {
     pub policies: RetentionExternalGenerationPolicies,
     pub locator_reads: LocatorScratchReadLimits,
     pub emergency_reserve_bytes: u64,
+    pub source_recovery: RetentionBuildSourceRecovery,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RetentionBuildSourceRecovery {
+    Unproven,
+    /// Restart re-captures the same fixed authority and rebuilds all scratch.
+    FixedAuthorityRestart,
 }
 
 impl PagedRetentionBuildServices {
@@ -50,6 +59,14 @@ impl PagedRetentionBuildServices {
                 },
                 policy,
             )?;
+            if policy.scratch_run_durability
+                == cognivium_external_sort::ScratchRunDurability::Recomputable
+                && self.source_recovery != RetentionBuildSourceRecovery::FixedAuthorityRestart
+            {
+                return Err(contract(
+                    "recomputable retention runs require fixed-authority restart recovery",
+                ));
+            }
         }
         Ok(())
     }
@@ -59,6 +76,7 @@ pub(super) fn prepare(
     resources: &PagedRetentionResources,
     services: &PagedRetentionBuildServices,
     request: &RetentionBuildRequest<'_>,
+    scratch_encryption: Option<&cognivium_external_sort::ScratchEncryption>,
 ) -> Result<Box<dyn RetentionBuildAlgorithm>> {
     services.validate()?;
     request.deadline.check()?;
@@ -69,19 +87,32 @@ pub(super) fn prepare(
     )?;
     let static_build =
         crate::build::plan_retention_generation(native.config.generation, resources.codecs())?;
-    if static_build.maximum_workspace_bytes > request.limits.maximum_workspace_bytes
+    // The declared file capacities are upper bounds, not the cost of every
+    // source. Reject impossible requests before scanning, then validate the
+    // actual profiled workspace below and its physical publication quote later.
+    let minimum_workspace = native
+        .config
+        .generation
+        .publication_workspace([0; 4], static_build)?;
+    if minimum_workspace.maximum_workspace_bytes > request.limits.maximum_workspace_bytes
         || static_build.maximum_operation_memory_bytes as u64
             > request.limits.maximum_operation_memory_bytes
     {
-        return Err(contract(
-            "retention declared layout exceeds static build limits",
-        ));
+        return Err(StableError {
+            code: "RETENTION_OPEN_LIMIT".into(),
+            message: "retention minimum workspace or buffer memory exceeds build limits".into(),
+            retryable: true,
+        });
     }
-    let build_resources = RetentionBuildResources::new(
+    let mut build_resources = RetentionBuildResources::new(
         resources.memory().clone(),
         resources.codecs().clone(),
         services.locator_reads,
     )?;
+    if let Some(encryption) = scratch_encryption {
+        build_resources = build_resources
+            .with_scratch_encryption(encryption.for_generation(request.seed.key.generation.0)?);
+    }
     let profiled = profile_retention_generation_source(
         request.source.clone(),
         resources.memory(),
@@ -101,9 +132,13 @@ pub(super) fn prepare(
     let plan = RetentionBuildPlan {
         seed: request.seed.clone(),
         authority: profiled.authority,
-        workspace: expected.generation.workspace_plan(),
+        workspace: expected.publication_workspace,
         maximum_external_scratch_bytes: expected.maximum_external_scratch_bytes,
-        maximum_combined_device_bytes: expected.maximum_combined_device_bytes,
+        maximum_combined_device_bytes: expected
+            .publication_workspace
+            .maximum_workspace_bytes
+            .checked_add(expected.maximum_external_scratch_bytes)
+            .ok_or_else(|| contract("retention publication device bound overflows"))?,
         maximum_operation_memory_bytes: expected
             .maximum_combined_memory_bytes
             .max(verification_memory),
@@ -222,7 +257,28 @@ impl RetentionPublicationNormalizer for Normalizer {
             {
                 return Err(contract("retention native receipt source shape changed"));
             }
+            crate::build::validate_sort_io(self.expected.tables[index], table.sort_io)?;
         }
+        let physical_observation = build.tables.iter().try_fold(
+            RetentionBuildPhysicalObservation::default(),
+            |aggregate, table| {
+                let sort = table.sort_io;
+                aggregate.checked_merge(RetentionBuildPhysicalObservation {
+                    scratch_runs_created: sort.runs_created,
+                    scratch_runs_verified: sort.runs_verified,
+                    scratch_runs_removed: sort.runs_removed,
+                    scratch_file_sync_calls: sort.file_sync_calls,
+                    scratch_directory_sync_calls: sort.directory_sync_calls,
+                    recomputable_run_sync_skips: sort.recomputable_run_sync_skips,
+                    scratch_workspaces_created: sort.workspaces_created,
+                    scratch_workspaces_removed: sort.workspaces_removed,
+                    scratch_workspace_parent_syncs_completed: sort.workspace_parent_syncs_completed,
+                    scratch_owner_markers_installed: sort.owner_markers_installed,
+                    scratch_peak_live_run_files: u64::from(sort.peak_live_run_files),
+                    scratch_peak_live_run_bytes: sort.peak_live_run_bytes,
+                })
+            },
+        )?;
         let checked_bytes = receipt
             .scrub
             .sequential_read_bytes
@@ -238,6 +294,7 @@ impl RetentionPublicationNormalizer for Normalizer {
                 full_artifact: true,
             },
             publication_digest: receipt.publication_digest,
+            physical_observation: Some(physical_observation),
         })
     }
 }

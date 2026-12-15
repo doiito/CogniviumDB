@@ -7,6 +7,7 @@ use serde::de::DeserializeOwned;
 
 use crate::endpoint::BodyPolicy;
 use crate::error::ErrorEnvelope;
+use crate::request_context::RequestContext;
 use crate::transport::ReqwestTransport;
 use crate::{
     ClientConfig, ClientError, Endpoint, PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER, ServerError,
@@ -79,8 +80,16 @@ impl Client {
         Ok(Self { config, transport })
     }
 
-    pub fn with_transport(config: ClientConfig, transport: Arc<dyn Transport>) -> Self {
-        Self { config, transport }
+    pub fn with_transport(
+        config: ClientConfig,
+        transport: Arc<dyn Transport>,
+    ) -> Result<Self, ClientError> {
+        if config.tls.is_configured() {
+            return Err(ClientError::configuration(
+                "built-in TLS material cannot be combined with a custom transport",
+            ));
+        }
+        Ok(Self { config, transport })
     }
 
     pub async fn execute<T: Serialize + ?Sized>(
@@ -89,12 +98,63 @@ impl Client {
         body: Option<&T>,
         options: RequestOptions,
     ) -> Result<ApiResponse, ClientError> {
+        self.execute_bounded(endpoint, body, options, self.config.max_response_bytes)
+            .await
+    }
+
+    pub async fn execute_with_context<T: Serialize + ?Sized>(
+        &self,
+        endpoint: &Endpoint,
+        body: Option<&T>,
+        options: RequestOptions,
+        context: RequestContext,
+    ) -> Result<ApiResponse, ClientError> {
+        self.execute_bounded_with_context(
+            endpoint,
+            body,
+            options,
+            self.config.max_response_bytes,
+            &context,
+        )
+        .await
+    }
+
+    pub(crate) async fn execute_bounded<T: Serialize + ?Sized>(
+        &self,
+        endpoint: &Endpoint,
+        body: Option<&T>,
+        options: RequestOptions,
+        maximum_response_bytes: usize,
+    ) -> Result<ApiResponse, ClientError> {
+        self.execute_bounded_with_context(
+            endpoint,
+            body,
+            options,
+            maximum_response_bytes,
+            &RequestContext::default(),
+        )
+        .await
+    }
+
+    async fn execute_bounded_with_context<T: Serialize + ?Sized>(
+        &self,
+        endpoint: &Endpoint,
+        body: Option<&T>,
+        options: RequestOptions,
+        maximum_response_bytes: usize,
+        context: &RequestContext,
+    ) -> Result<ApiResponse, ClientError> {
+        if maximum_response_bytes == 0 {
+            return Err(ClientError::request("response limit must be positive"));
+        }
+        let maximum_response_bytes = maximum_response_bytes.min(self.config.max_response_bytes);
         validate_options(
             endpoint,
             &options,
             body.is_some(),
             self.config.request_timeout,
         )?;
+        context.validate("HTTP")?;
         let encoded_body = body.map(serde_json::to_vec).transpose()?;
         if encoded_body
             .as_ref()
@@ -117,7 +177,7 @@ impl Client {
         let mut headers = vec![
             TransportHeader::sensitive(
                 "authorization",
-                format!("Bearer {}", self.config.bearer_token),
+                format!("Bearer {}", self.config.bearer_token.expose()),
             ),
             TransportHeader::public("accept", "application/json"),
             TransportHeader::public(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION),
@@ -135,6 +195,7 @@ impl Client {
                 format!("Bearer {token}"),
             ));
         }
+        append_context_headers(&mut headers, context);
         let response = self
             .transport
             .execute(TransportRequest {
@@ -143,9 +204,16 @@ impl Client {
                 headers,
                 body: encoded_body,
                 timeout: options.timeout.unwrap_or(self.config.request_timeout),
-                max_response_bytes: self.config.max_response_bytes,
+                max_response_bytes: maximum_response_bytes,
             })
             .await?;
+        // Custom Transport implementations are injectable. Still enforce the
+        // byte contract before parsing either success or error JSON.
+        if response.body.len() > maximum_response_bytes {
+            return Err(ClientError::ResponseTooLarge {
+                limit: maximum_response_bytes,
+            });
+        }
         let (version, trace_id) = validate_response_envelope(endpoint, &response)?;
         let status = response.status;
         let is_json = response.header("content-type").is_some_and(|value| {
@@ -192,7 +260,7 @@ impl Client {
                 headers: vec![
                     TransportHeader::sensitive(
                         "authorization",
-                        format!("Bearer {}", self.config.bearer_token),
+                        format!("Bearer {}", self.config.bearer_token.expose()),
                     ),
                     TransportHeader::public("accept", "application/ld+json, application/n-quads"),
                     TransportHeader::public(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION),
@@ -205,6 +273,21 @@ impl Client {
             .await?;
         validate_response_envelope(endpoint, &response)?;
         Ok(response)
+    }
+}
+
+fn append_context_headers(headers: &mut Vec<TransportHeader>, context: &RequestContext) {
+    if let Some(purpose) = context.purpose_value() {
+        headers.push(TransportHeader::public(
+            "x-cognivium-purpose",
+            purpose.to_owned(),
+        ));
+    }
+    if let Some(workspace) = context.workspace_value() {
+        headers.push(TransportHeader::public(
+            "x-cognivium-workspace",
+            workspace.to_owned(),
+        ));
     }
 }
 
@@ -292,13 +375,9 @@ fn validate_options(
         ));
     }
     match &options.approval_bearer_token {
-        Some(token)
-            if token.len() < 8
-                || token.len() > 512
-                || token.bytes().any(|byte| byte.is_ascii_control()) =>
-        {
+        Some(token) if cognivium_credentials::validate_bearer(token.as_bytes()).is_err() => {
             return Err(ClientError::request(
-                "approval bearer token length must be within 8..=512 bytes without controls",
+                "approval bearer token must contain 8..=16384 token-safe ASCII bytes",
             ));
         }
         None if endpoint.requires_approval() => {

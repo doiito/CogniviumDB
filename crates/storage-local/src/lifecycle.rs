@@ -17,13 +17,13 @@ const MANIFEST_NAME: &str = "MANIFEST.json";
 const QUARANTINE_NAME: &str = "quarantine";
 
 #[derive(Debug)]
-enum ReaderLease {
+pub(crate) enum ReaderLease {
     Base(Weak<SegmentReader>),
     Run(Weak<ImmutableRun>),
 }
 
 impl ReaderLease {
-    fn is_live(&self) -> bool {
+    pub(crate) fn is_live(&self) -> bool {
         match self {
             Self::Base(reader) => reader.strong_count() > 0,
             Self::Run(reader) => reader.strong_count() > 0,
@@ -574,6 +574,7 @@ fn maximum_output_bytes_for(output_files: usize, maximum_file_bytes: usize) -> R
 
 impl LocalStorage {
     pub(crate) fn output_inventory(&self, start_generation: u64) -> Result<OutputInventory> {
+        self.require_plaintext_maintenance()?;
         OutputInventory::open(
             &self.directory,
             start_generation,
@@ -586,6 +587,7 @@ impl LocalStorage {
     }
 
     pub(crate) fn reclaim_locked(&self) -> Result<StorageReclaimReport> {
+        self.require_plaintext_maintenance()?;
         self.ensure_write_healthy()?;
         let retired = {
             let mut state = self

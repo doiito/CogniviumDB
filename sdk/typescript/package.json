@@ -20,7 +20,7 @@
   ],
   "scripts": {
     "build": "tsc --project tsconfig.build.json",
-    "lint": "eslint src tests && tsc --project tsconfig.json --noEmit",
+    "lint": "node --check tests/grpc_query_live.mjs && eslint src tests && tsc --project tsconfig.json --noEmit",
     "test": "tsc --project tsconfig.test.json && node --test dist-tests/tests/*.test.js"
   },
   "devDependencies": {

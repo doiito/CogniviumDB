@@ -61,6 +61,12 @@ impl<S: PartitionDirectoryRecordSource> ArtifactSeekableFileEmitter
         self.plan.final_bytes_upper_bound
     }
 
+    fn maximum_rewrite_lag_bytes(&self) -> Option<u64> {
+        u64::from(self.plan.maximum_height)
+            .checked_add(2)
+            .and_then(|nodes| nodes.checked_mul(self.maximum_node_bytes as u64))
+    }
+
     fn emit(&mut self, output: &mut dyn ArtifactReadWriteSeek) -> Result<()> {
         if self.consumed {
             return Err(super::corrupt(

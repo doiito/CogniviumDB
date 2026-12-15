@@ -2,11 +2,12 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
 from .config import ClientConfig
+from .credentials import is_bearer_credential
 from .endpoint import Endpoint
 from .errors import (
     InvalidRequestError,
@@ -56,8 +57,24 @@ def prepare_request(
             ).encode("utf-8")
         except (TypeError, ValueError, UnicodeError) as error:
             raise InvalidRequestError("request body is not finite JSON") from error
-        if len(encoded) > config.max_request_bytes:
-            raise RequestTooLargeError(config.max_request_bytes)
+    return _prepared_request(config, endpoint, encoded, options)
+
+
+def prepare_encoded_request(
+    config: ClientConfig, endpoint: Endpoint, body: bytes, options: RequestOptions
+) -> TransportRequest:
+    """Private typed-codec port; all ordinary transport limits still apply."""
+    _validate_options(config, endpoint, True, options)
+    if not isinstance(body, bytes):
+        raise InvalidRequestError("encoded body must be immutable bytes")
+    return _prepared_request(config, endpoint, body, options)
+
+
+def _prepared_request(
+    config: ClientConfig, endpoint: Endpoint, encoded: bytes | None, options: RequestOptions
+) -> TransportRequest:
+    if encoded is not None and len(encoded) > config.max_request_bytes:
+        raise RequestTooLargeError(config.max_request_bytes)
     headers = {
         "authorization": f"Bearer {config.bearer_token}",
         "accept": "application/json",
@@ -76,7 +93,7 @@ def prepare_request(
         headers=headers,
         body=encoded,
         timeout=config.request_timeout if options.timeout is None else options.timeout,
-        max_response_bytes=config.max_response_bytes,
+        max_response_bytes=response_limit(config, endpoint),
     )
 
 
@@ -84,9 +101,12 @@ def decode_response(
     config: ClientConfig,
     endpoint: Endpoint,
     response: TransportResponse,
+    *,
+    decode_success: Callable[[bytes], Any] | None = None,
 ) -> ApiResponse | SemanticExport:
-    if len(response.body) > config.max_response_bytes:
-        raise ResponseTooLargeError(config.max_response_bytes)
+    maximum = response_limit(config, endpoint)
+    if len(response.body) > maximum:
+        raise ResponseTooLargeError(maximum)
     headers = {key.lower(): value for key, value in response.headers.items()}
     version = headers.get(PROTOCOL_VERSION_HEADER)
     if version != PROTOCOL_VERSION:
@@ -98,8 +118,21 @@ def decode_response(
         return _decode_export(response.status, version, trace_id, headers, response.body)
     if _media_type(headers.get("content-type")) != "application/json":
         raise ProtocolError("JSON endpoint response is not application/json")
-    value = _decode_json(response.body, "success response")
+    value = (
+        decode_success(response.body)
+        if decode_success is not None
+        else _decode_json(response.body, "success response")
+    )
     return ApiResponse(response.status, version, trace_id, value, response.body)
+
+
+def response_limit(config: ClientConfig, endpoint: Endpoint) -> int:
+    cap = endpoint.max_response_bytes
+    if cap is None:
+        return config.max_response_bytes
+    if isinstance(cap, bool) or not isinstance(cap, int) or cap <= 0:
+        raise InvalidRequestError("invalid endpoint response bound")
+    return min(config.max_response_bytes, cap)
 
 
 def _validate_options(
@@ -124,8 +157,10 @@ def _validate_options(
         raise InvalidRequestError("this endpoint requires an approval bearer token")
     if not endpoint.requires_approval and approval is not None:
         raise InvalidRequestError("approval bearer token is not accepted by this endpoint")
-    if approval is not None:
-        _validate_ascii_header("approval bearer token", approval, 8, 512)
+    if approval is not None and not is_bearer_credential(approval):
+        raise InvalidRequestError(
+            "approval bearer token must be within 8..=16384 bytes and use the portable alphabet"
+        )
     timeout = options.timeout
     if timeout is not None and (
         not math.isfinite(timeout) or timeout <= 0 or timeout > config.request_timeout

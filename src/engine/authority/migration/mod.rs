@@ -7,7 +7,7 @@ use cognivium_external_sort::{
 mod event;
 #[cfg(test)]
 mod io_receipt_tests;
-mod physical;
+pub(super) mod physical;
 pub(in crate::engine) use event::MigrationEventShape;
 
 pub(in crate::engine) fn needs_migration(storage: &LocalStorage, head: u64) -> Result<bool> {
@@ -16,11 +16,28 @@ pub(in crate::engine) fn needs_migration(storage: &LocalStorage, head: u64) -> R
     }
     let snapshot = storage.snapshot(CommitSeq(head)).map_err(storage_error)?;
     if let Some(row) = snapshot
+        .get_row(&coverage_v3_key(head))
+        .map_err(storage_error)?
+    {
+        let coverage_v3 = validate_coverage_v3_row(&row, head)?;
+        let coverage_v2 = snapshot
+            .get_row(&coverage_v2_key(head))
+            .map_err(storage_error)?
+            .ok_or_else(|| corrupt_message("epoch-3 coverage has no epoch-2 predecessor"))?;
+        let coverage_v2 = validate_coverage_row(&coverage_v2, head)?;
+        if coverage_v3.source_digest != coverage_v2.source_digest {
+            return Err(corrupt_message(
+                "epoch-3 and epoch-2 coverage sources differ",
+            ));
+        }
+        return identity::needs_migration(snapshot.as_ref(), head);
+    }
+    if let Some(row) = snapshot
         .get_row(&coverage_v2_key(head))
         .map_err(storage_error)?
     {
         let _ = validate_coverage_row(&row, head)?;
-        return Ok(false);
+        return Ok(true);
     }
     let Some(row) = snapshot
         .get_row(&coverage_key(head))
@@ -52,16 +69,40 @@ pub(in crate::engine) fn validate_coverage(
         return Ok(());
     }
     let snapshot = storage.snapshot(CommitSeq(head)).map_err(storage_error)?;
-    let row = snapshot
+    validate_captured_coverage(snapshot.as_ref(), head, expected_source_digest)
+}
+
+pub(in crate::engine) fn validate_captured_coverage(
+    snapshot: &dyn SnapshotReader,
+    head: u64,
+    expected_source_digest: [u8; 32],
+) -> Result<()> {
+    if head == 0 {
+        return Ok(());
+    }
+    let row_v2 = snapshot
         .get_row(&coverage_v2_key(head))
         .map_err(storage_error)?
         .ok_or_else(|| corrupt_message("epoch-2 coverage is missing after migration"))?;
-    let coverage = validate_coverage_row(&row, head)?;
-    if coverage.source_digest != expected_source_digest {
+    let coverage_v2 = validate_coverage_row(&row_v2, head)?;
+    let row_v3 = snapshot
+        .get_row(&coverage_v3_key(head))
+        .map_err(storage_error)?
+        .ok_or_else(|| corrupt_message("epoch-3 coverage is missing after migration"))?;
+    let coverage_v3 = validate_coverage_v3_row(&row_v3, head)?;
+    if coverage_v2.source_digest != expected_source_digest
+        || coverage_v3.source_digest != expected_source_digest
+    {
         return Err(corrupt_message(
-            "epoch-2 coverage source digest disagrees with recovery proof",
+            "object projection coverage source digest disagrees with recovery proof",
         ));
     }
+    identity::validate_coverage(snapshot, head, expected_source_digest)?;
+    VerifiedReviewDirectoryPrefix::load(
+        snapshot,
+        ProjectionSourceDigest::resume(head, expected_source_digest),
+        PointBatchOptions::default(),
+    )?;
     Ok(())
 }
 
@@ -70,26 +111,59 @@ pub(in crate::engine) type ValidatedHistoryVisitor<'a> =
 
 pub(in crate::engine) fn migrate(
     storage: &LocalStorage,
-    state: &State,
+    head: u64,
     runtime: &ProjectionMigrationRuntime,
     event_shape: cognivium_external_sort::SourceShape,
     expected_source_digest: [u8; 32],
     visit: &mut ValidatedHistoryVisitor<'_>,
 ) -> Result<()> {
-    if state.commit_seq == 0 {
-        return Ok(());
-    }
-    let started = std::time::Instant::now();
-    let deadline = runtime.deadline();
-    let (events, event_admission, external_sort_io) = sorted_event_source(
-        state.commit_seq,
+    migrate_at_deadline(
+        storage,
+        head,
         runtime,
         event_shape,
         expected_source_digest,
         visit,
+        runtime.deadline(),
+    )
+}
+
+pub(in crate::engine) fn validate_history(
+    head: u64,
+    runtime: &ProjectionMigrationRuntime,
+    event_shape: cognivium_external_sort::SourceShape,
+    source_digest: [u8; 32],
+    visit: &mut ValidatedHistoryVisitor<'_>,
+    deadline: Deadline,
+) -> Result<()> {
+    let (events, _, _) =
+        sorted_event_source(head, runtime, event_shape, source_digest, visit, deadline)?;
+    physical_shape(&events, head, source_digest, deadline)?;
+    Ok(())
+}
+
+pub(in crate::engine) fn migrate_at_deadline(
+    storage: &LocalStorage,
+    head: u64,
+    runtime: &ProjectionMigrationRuntime,
+    event_shape: cognivium_external_sort::SourceShape,
+    expected_source_digest: [u8; 32],
+    visit: &mut ValidatedHistoryVisitor<'_>,
+    deadline: Deadline,
+) -> Result<()> {
+    if head == 0 {
+        return Ok(());
+    }
+    let started = std::time::Instant::now();
+    let (events, event_admission, external_sort_io) = sorted_event_source(
+        head,
+        runtime,
+        event_shape,
+        expected_source_digest,
+        visit,
+        deadline,
     )?;
-    let physical_shape =
-        physical_shape(&events, state.commit_seq, expected_source_digest, deadline)?;
+    let physical_shape = physical_shape(&events, head, expected_source_digest, deadline)?;
     let mut policy = runtime.config().sort_policy;
     policy.duplicate_policy = DuplicatePolicy::Identical;
     let physical_plan = SortPlan::build(physical_shape, policy).map_err(integration_corruption)?;
@@ -115,7 +189,7 @@ pub(in crate::engine) fn migrate(
         .checked_add(physical_plan.maximum_scratch_bytes)
         .ok_or_else(|| corrupt_message("projection pipeline scratch plan overflows"))?;
     let mut mapper = PhysicalMapper {
-        projector: physical::PhysicalProjector::new(state.commit_seq, expected_source_digest)?,
+        projector: physical::PhysicalProjector::new(head, expected_source_digest)?,
     };
     let physical = events
         .transform_with_runtime(
@@ -133,7 +207,7 @@ pub(in crate::engine) fn migrate(
         .map_err(integration_corruption)?
         .map(|record| record.and_then(physical::decode_physical));
     storage
-        .augment_history(CommitSeq(state.commit_seq), history)
+        .augment_history(CommitSeq(head), history)
         .map_err(storage_error)?;
     let external_sort_io = external_sort_io
         .snapshot()
@@ -149,7 +223,7 @@ pub(in crate::engine) fn migrate(
     runtime.record_completed(ProjectionMigrationStats {
         attempted: true,
         completed: true,
-        source_head: state.commit_seq,
+        source_head: head,
         source_rescan_passes: 1,
         event_shape: Some(event_shape),
         physical_shape: Some(physical_shape),
@@ -171,6 +245,7 @@ fn sorted_event_source(
     event_shape: cognivium_external_sort::SourceShape,
     expected_source_digest: [u8; 32],
     visit: &mut ValidatedHistoryVisitor<'_>,
+    deadline: Deadline,
 ) -> Result<(
     SortedOutput,
     ExternalSortAdmissionPlan,
@@ -188,10 +263,13 @@ fn sorted_event_source(
         runtime.memory(),
         runtime.config().scratch_emergency_reserve_bytes,
     )
+    .map_err(integration_corruption)?
+    .with_deadline(deadline)
     .map_err(integration_corruption)?;
     let telemetry = sorter.io_telemetry();
     let mut source = ProjectionSourceDigest::empty();
     visit(&mut |record| {
+        deadline.check().map_err(read::authority_read_error)?;
         source.append_record(&record)?;
         event::encode_record_events(&record, &mut |event| {
             sorter.push(event).map_err(integration_corruption)
@@ -209,7 +287,7 @@ fn sorted_event_source(
     ))
 }
 
-fn validate_external_sort_io(
+pub(super) fn validate_external_sort_io(
     io: cognivium_external_sort::ExternalSortIoStats,
     event_plan: SortPlan,
     physical_plan: SortPlan,
@@ -281,6 +359,7 @@ fn validate_external_sort_io(
         || io.peak_live_run_bytes > pipeline_scratch_upper_bytes
         || io.data_write_bytes == 0
         || io.runs_created.checked_add(1) != Some(io.file_sync_calls)
+        || io.recomputable_run_sync_skips != 0
         // Root creation and owner publication use two logical wrappers. The
         // owner-last common cleanup completes its own physical parent fsync;
         // the removed redundant Drop wrapper cannot serve as its proof.

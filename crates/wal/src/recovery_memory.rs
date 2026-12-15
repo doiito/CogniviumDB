@@ -46,6 +46,18 @@ pub struct WalRecoveryMemory {
 }
 
 impl WalRecoveryMemory {
+    pub(crate) fn shares_account(&self, other: &Self) -> bool {
+        self.budget.shares_account(&other.budget)
+    }
+    pub fn adapter_recovery_bytes(payload_bytes: usize, decoder_bytes: usize) -> Result<usize> {
+        reader_charge_bytes()?
+            .checked_add(frame_charge_bytes(payload_bytes)?)
+            .and_then(|bytes| bytes.checked_add(decoder_bytes))
+            .ok_or_else(size_overflow)
+    }
+    pub fn reserve_adapter_decode(&self, bytes: usize) -> Result<MemoryReservation> {
+        self.reserve(bytes)
+    }
     pub fn standalone(limit_bytes: usize) -> Self {
         Self::from_budget(SharedMemoryBudget::new(limit_bytes))
     }
@@ -183,5 +195,56 @@ mod tests {
         drop(reservation);
         assert_eq!(memory.snapshot().memory.used, 0);
         assert_eq!(parent.usage().used, 0);
+    }
+}
+
+#[cfg(test)]
+mod adapter_tests {
+    use super::*;
+    #[test]
+    fn adapter_decoder_transfers_frame_ancestry_and_releases_after_frame_drop() {
+        let parent = SharedMemoryBudget::new(256 * 1024);
+        let memory = WalRecoveryMemory::from_budget(parent.child(256 * 1024));
+        let charge = frame_charge_bytes(16).unwrap();
+        let mut frame = RecoveredFrame {
+            segment_id: 1,
+            format_version: 2,
+            commit_seq: 1,
+            offset: 0,
+            payload: vec![0; 16],
+            _memory: Some(memory.reserve_frame(16).unwrap()),
+        };
+        let decoder = frame.take_decoder_memory(4096).unwrap();
+        assert_eq!(parent.usage().used, charge + 4096);
+        drop(frame);
+        assert_eq!(parent.usage().used, 4096);
+        assert_eq!(memory.snapshot().memory.used, 4096);
+        drop(decoder);
+        assert_eq!(parent.usage().used, 0);
+        assert_eq!(memory.snapshot().memory.used, 0);
+    }
+    #[test]
+    fn adapter_rejects_parent_pressure_missing_owner_and_size_overflow() {
+        let charge = frame_charge_bytes(16).unwrap();
+        let parent = SharedMemoryBudget::new(charge + 4095);
+        let memory = WalRecoveryMemory::from_budget(parent.child(256 * 1024));
+        let mut frame = RecoveredFrame {
+            segment_id: 1,
+            format_version: 2,
+            commit_seq: 1,
+            offset: 0,
+            payload: vec![0; 16],
+            _memory: Some(memory.reserve_frame(16).unwrap()),
+        };
+        assert!(frame.take_decoder_memory(4096).is_err());
+        assert_eq!(parent.usage().used, charge);
+        drop(frame._memory.take());
+        assert_eq!(
+            frame.take_decoder_memory(1).unwrap_err().code,
+            "WAL_MEMORY_OWNER_REQUIRED"
+        );
+        assert_eq!(parent.usage().used, 0);
+        assert!(WalRecoveryMemory::adapter_recovery_bytes(usize::MAX, 1).is_err());
+        assert!(WalRecoveryMemory::adapter_recovery_bytes(1, usize::MAX).is_err());
     }
 }

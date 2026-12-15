@@ -11,7 +11,7 @@ cognivium-common = { path = "../common" }
 serde = { version = "1.0.229", features = ["derive"] }
 
 [dev-dependencies]
-serde_json = "1.0.151"
+serde_json.workspace = true
 
 [lints]
 workspace = true

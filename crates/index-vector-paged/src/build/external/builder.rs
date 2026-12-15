@@ -9,7 +9,6 @@ use cognivium_index_api::{
     ExternalBuildReceipt, ExternalBuildSourceShape, ExternalIndexBuildOutput, ExternalIndexBuilder,
     IndexDeltaSource, IndexVerificationReport, IndexWatermark,
 };
-use cognivium_types::Generation;
 
 use super::chunk::spill_chunks;
 use super::merge::merge_runs;
@@ -66,10 +65,12 @@ pub(crate) fn plan_for_with_resources(
 impl ExternalIndexBuilder for PagedExternalBuilder {
     fn build(
         self: Box<Self>,
+        watermark: IndexWatermark,
         source: &mut dyn IndexDeltaSource,
         workspace: &mut dyn ArtifactBuildWorkspace,
     ) -> Result<ExternalIndexBuildOutput> {
         let source_shape = source.shape().validate()?;
+        let watermark = source_shape.validate_watermark(watermark)?;
         let plan = self.plan.validate(source_shape)?;
         let spec = run_spec_from_digest(&self.config, self.config_digest, source_shape.snapshot)?;
         let projection = source.projection().cloned();
@@ -159,12 +160,6 @@ impl ExternalIndexBuilder for PagedExternalBuilder {
                 "external final output disagrees with its frozen plan",
             ));
         }
-        let watermark = IndexWatermark {
-            base_seq: source_shape.snapshot,
-            delta_seq: source_shape.snapshot,
-            schema_generation: Generation(0),
-            policy_generation: Generation(0),
-        };
         Ok(ExternalIndexBuildOutput {
             watermark,
             verification: IndexVerificationReport {

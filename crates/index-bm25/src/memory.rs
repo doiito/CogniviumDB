@@ -10,7 +10,6 @@ use crate::model::{BaseData, OverlayData};
 const INDEX_FIXED_V1: u64 = 2_048;
 const BUILD_EXPANSION_V1: u64 = 4;
 const OPEN_EXPANSION_V1: u64 = 16;
-const BUILD_ARTIFACT_FILE_MAP_V2: u64 = 2_048;
 
 #[cfg(test)]
 pub(crate) fn resident(base: &BaseData, overlay: &OverlayData) -> Result<u64> {
@@ -26,6 +25,7 @@ pub(crate) fn base_resident(base: &BaseData) -> Result<u64> {
         value.add_string_capacity(key.id.capacity())?;
         value.add(32)?;
     }
+    value.add_btree_entries(base.postings.len())?;
     value.add_btree_entries(base.tenant_statistics.len())?;
     for tenant in base.tenant_statistics.keys() {
         value.add_string_capacity(tenant.capacity())?;
@@ -105,13 +105,7 @@ fn build_shape(analyzer: &dyn Analyzer, deltas: &[IndexDelta]) -> Result<BuildMe
 }
 
 pub(crate) fn build(analyzer: &dyn Analyzer, deltas: &[IndexDelta]) -> Result<IndexMemoryEstimate> {
-    let shape = build_shape(analyzer, deltas)?;
-    let artifact_bound = checked_add(shape.builder_retained, BUILD_ARTIFACT_FILE_MAP_V2)?;
-    let peak = checked_add(
-        checked_add(shape.input_owned, shape.builder_retained)?,
-        checked_add(artifact_bound, shape.analyzer_scratch)?,
-    )?;
-    IndexMemoryEstimate::new(peak, shape.builder_retained)
+    crate::build_memory::plan(analyzer, deltas)
 }
 
 pub(crate) fn open(artifact: &ArtifactSnapshot) -> Result<IndexMemoryEstimate> {

@@ -16,6 +16,10 @@ import type {
   MemoryFeedbackRecord,
   MemoryFeedbackCursor,
   MemoryFeedbackSearchResponse,
+  MemoryFeedbackAdjudicationCursor,
+  MemoryFeedbackAdjudicationRecord,
+  MemoryFeedbackAdjudicationSearchResponse,
+  MemoryFeedbackAdjudicationState,
   MemoryConsolidationRecord,
   MemoryFeedbackTarget,
 } from "./memory-models.js";
@@ -223,6 +227,57 @@ export function parseMemoryFeedbackSearchResponse(value: JsonValue, path = "memo
   });
 }
 
+export function parseMemoryFeedbackAdjudicationRecord(value: JsonValue, path = "memory_feedback_adjudication_record"): MemoryFeedbackAdjudicationRecord {
+  const item = objectValue(value, path);
+  return Object.freeze({
+    id: stringField(item, "id", path),
+    tenantId: stringField(item, "tenant_id", path),
+    feedbackId: stringField(item, "feedback_id", path),
+    previousAdjudicationId: item.previous_adjudication_id === undefined || item.previous_adjudication_id === null
+      ? null : stringField(item, "previous_adjudication_id", path),
+    previousRevision: uintField(item, "previous_revision", path),
+    previousRevisionCommitSeq: uintField(item, "previous_revision_commit_seq", path),
+    revision: uintField(item, "revision", path),
+    disposition: enumField(item, "disposition", path, ["active", "invalidated", "revoked"] as const),
+    reviewerSubject: stringField(item, "reviewer_subject", path),
+    authority: enumField(item, "authority", path, ["authenticated", "reviewed"] as const),
+    policyGeneration: uintField(item, "policy_generation", path),
+    securityContextDigest: parseWireDigest(required(item, "security_context_digest", path), `${path}.security_context_digest`),
+    reason: stringField(item, "reason", path, true),
+    evidenceIds: stringArray(item, "evidence_ids", path),
+    commitSeq: uintField(item, "commit_seq", path),
+    raw: Object.freeze({ ...item }),
+  });
+}
+
+export function parseMemoryFeedbackAdjudicationState(value: JsonValue, path = "memory_feedback_adjudication_state"): MemoryFeedbackAdjudicationState {
+  const item = objectValue(value, path);
+  return Object.freeze({
+    tenantId: stringField(item, "tenant_id", path),
+    feedbackId: stringField(item, "feedback_id", path),
+    disposition: enumField(item, "disposition", path, ["active", "invalidated", "revoked"] as const),
+    revision: uintField(item, "revision", path),
+    revisionCommitSeq: uintField(item, "revision_commit_seq", path),
+    adjudicationId: item.adjudication_id === undefined || item.adjudication_id === null
+      ? null : stringField(item, "adjudication_id", path),
+    raw: Object.freeze({ ...item }),
+  });
+}
+
+export function parseMemoryFeedbackAdjudicationCursor(value: JsonValue, path = "memory_feedback_adjudication_cursor"): MemoryFeedbackAdjudicationCursor {
+  const item = objectValue(value, path);
+  return Object.freeze({ revision: uintField(item, "revision", path), raw: Object.freeze({ ...item }) });
+}
+
+export function parseMemoryFeedbackAdjudicationSearchResponse(value: JsonValue, path = "memory_feedback_adjudication_search_response"): MemoryFeedbackAdjudicationSearchResponse {
+  const item = objectValue(value, path);
+  return Object.freeze({
+    records: frozenArray(item, "records", path, parseMemoryFeedbackAdjudicationRecord),
+    nextAfter: optional(item, "next_after", path, parseMemoryFeedbackAdjudicationCursor),
+    raw: Object.freeze({ ...item }),
+  });
+}
+
 export function parseMemoryConsolidationRecord(value: JsonValue, path = "memory_consolidation_record"): MemoryConsolidationRecord {
   const item = objectValue(value, path);
   return Object.freeze({
@@ -231,6 +286,8 @@ export function parseMemoryConsolidationRecord(value: JsonValue, path = "memory_
     mode: enumField(item, "mode", path, ["derive_lesson", "reinforce_procedure"] as const),
     sourceMemories: frozenArray(item, "source_memories", path, parseMemoryVersionRef),
     feedbackIds: stringArray(item, "feedback_ids", path),
+    feedbackAdjudicationIds: item.feedback_adjudication_ids === undefined
+      ? Object.freeze([]) : stringArray(item, "feedback_adjudication_ids", path),
     executionReceiptIds: stringArray(item, "execution_receipt_ids", path),
     evidenceIds: stringArray(item, "evidence_ids", path),
     targetMemoryId: stringField(item, "target_memory_id", path),

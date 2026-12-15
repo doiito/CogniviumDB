@@ -16,6 +16,18 @@ pub(super) fn execute(
     (QueryExecution, Option<StorageTypedScanTrace>),
     super::failure::ExecutionFailure,
 > {
+    if query
+        .relationship
+        .as_ref()
+        .is_some_and(|relation| relation.kind == RelationshipKind::EvidencedBy)
+    {
+        let prepared = evidence::prepare(database, &state, tenant, query, context)
+            .map_err(super::failure::ExecutionFailure::plain)?;
+        drop(state);
+        return evidence::execute(prepared, tenant, query, context)
+            .map(|execution| (execution, None))
+            .map_err(super::failure::ExecutionFailure::plain);
+    }
     let index_failure = if query.relationship.is_none() && !physical.access_paths.is_empty() {
         match try_execute_index_query(&state, tenant, query, physical, context)
             .map_err(super::failure::ExecutionFailure::plain)?

@@ -9,7 +9,7 @@ use cognivium_page_codec::{PageCodecDecoderPool, PageCodecRuntime};
 
 use crate::cache::SharedDecodedRows;
 use crate::codec_usage::PayloadCodecUsage;
-use crate::model::{ColumnarLimits, PhysicalRow, RowHeader, V3PayloadPage};
+use crate::model::{ColumnarLimits, PhysicalRow, RowHeader};
 use crate::read_memory::ReadMemoryPool;
 use crate::source::{
     ByteSource, columnar_source_error, read_source_bytes_governed,
@@ -432,7 +432,7 @@ impl DeferredPayload {
 pub(crate) struct PayloadPageReader {
     source: Arc<dyn ByteSource>,
     region_start: u64,
-    pages: Arc<[V3PayloadPage]>,
+    pages: Arc<crate::page_directory::PageDirectory>,
     limits: ColumnarLimits,
     read: LazyReadScope,
     page_codecs: PageCodecRuntime,
@@ -459,7 +459,7 @@ impl PayloadPageReader {
     pub(crate) fn new(
         source: Arc<dyn ByteSource>,
         region_start: u64,
-        pages: Arc<[V3PayloadPage]>,
+        pages: Arc<crate::page_directory::PageDirectory>,
         limits: &ColumnarLimits,
         read: LazyReadScope,
         page_codecs: PageCodecRuntime,
@@ -671,10 +671,16 @@ impl PayloadPageReader {
             .checked_sub(logical_start)
             .filter(|bytes| *bytes <= self.limits.max_read_extent_bytes)
             .ok_or_else(|| limit("lazy decoded extent exceeds configured maximum"))?;
-        let maximum_page_bytes = self.pages[first_page..end_page]
+        let pages = &self.pages[first_page..end_page];
+        let (maximum_page_bytes, all_raw) = pages
             .iter()
-            .map(|page| page.logical_range.len())
-            .max()
+            .map(|page| {
+                (
+                    page.logical_range.len(),
+                    page.codec_id == crate::payload_codec::PAGE_CODEC_RAW,
+                )
+            })
+            .reduce(|(max, raw), (len, next_raw)| (max.max(len), raw && next_raw))
             .ok_or_else(|| corrupt("lazy payload extent has no pages"))?;
         let source_start = self
             .region_start
@@ -688,7 +694,7 @@ impl PayloadPageReader {
         drop(cached.take());
         let extent_reservation = self.read_memory.reserve_lazy_extent(decoded_capacity)?;
         let _page_decode = self.read_memory.reserve_lazy_decode(maximum_page_bytes)?;
-        let bytes = match self.read.operation.as_ref() {
+        let mut bytes = match self.read.operation.as_ref() {
             Some(operation) => read_source_bytes_governed_observed(
                 self.source.as_ref(),
                 source_start,
@@ -704,13 +710,23 @@ impl PayloadPageReader {
             ),
         }
         .map_err(columnar_source_error)?;
+        // A validated raw page directory covers contiguous bytes in both
+        // coordinate systems. Keep all three admissions through validation.
+        let transferred = if all_raw {
+            bytes.take_for_extent(&extent_reservation)
+        } else {
+            None
+        };
+        let input = transferred.as_deref().unwrap_or(&bytes);
         let mut decoded = Vec::new();
-        decoded
-            .try_reserve_exact(decoded_capacity)
-            .map_err(|_| limit("lazy decoded extent exceeds address space"))?;
+        if transferred.is_none() {
+            decoded
+                .try_reserve_exact(decoded_capacity)
+                .map_err(|_| limit("lazy decoded extent exceeds address space"))?;
+        }
         let mut decoders = PageCodecDecoderPool::with_runtime(self.page_codecs.clone());
         let mut codec_usage = PayloadCodecUsage::default();
-        for page in &self.pages[first_page..end_page] {
+        for page in pages {
             let start = page
                 .physical_range
                 .start
@@ -721,7 +737,7 @@ impl PayloadPageReader {
                 .end
                 .checked_sub(physical_start)
                 .ok_or_else(|| corrupt("lazy payload page extent offset is invalid"))?;
-            let page_bytes = bytes
+            let page_bytes = input
                 .get(start..end)
                 .ok_or_else(|| corrupt("lazy payload page is outside its extent"))?;
             let page_decoded = crate::payload_codec::decode_checked_accounted(
@@ -744,10 +760,13 @@ impl PayloadPageReader {
                     return Err(error);
                 }
             };
-            decoded.extend_from_slice(&page_decoded);
+            if transferred.is_none() {
+                decoded.extend_from_slice(&page_decoded);
+            }
         }
         self.record_codec(codec_usage);
-        self.record_extent(end_page - first_page, bytes.len(), decoded.len());
+        let decoded = transferred.unwrap_or(decoded);
+        self.record_extent(end_page - first_page, read_bytes, decoded.len());
         *cached = Some(CachedExtent {
             first_page,
             end_page,
@@ -844,3 +863,6 @@ fn corrupt(message: impl Into<String>) -> StableError {
 fn limit(message: impl Into<String>) -> StableError {
     StableError::new("COLUMNAR_LIMIT", message)
 }
+
+#[cfg(test)]
+mod extent_tests;

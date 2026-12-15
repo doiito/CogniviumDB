@@ -4,29 +4,37 @@ use std::sync::Arc;
 
 use cognivium_common::stream_io::BorrowedBufWriter;
 use cognivium_common::{Deadline, MemoryReservation, Result, SharedMemoryBudget};
+use cognivium_envelope_immutable::ImmutableBinding;
 use cognivium_page_codec::PageCodecRuntime;
 use cognivium_resource_governor::directory_cleanup::FLAT_CLEANUP_MEMORY_BYTES;
-use cognivium_resource_governor::stream_io::{
-    GovernedReader, GovernedWriter, metadata_operation, metadata_result_operation,
-};
+use cognivium_resource_governor::stream_io::{metadata_operation, metadata_result_operation};
 use cognivium_resource_governor::{DeviceCapacityPermit, DeviceIoGovernor, IoContext};
 
 use crate::block_format::{BlockedRunReader, BlockedStreamingRunWriter};
+use crate::buffer::{BufferedRecord, SourceProgress, sort_and_compact};
 use crate::codec_runtime::RunCodecCapability;
 use crate::faults::FaultPoint;
 use crate::merge::merge_all;
 use crate::namespace::{ScratchPermit, sync_directory};
-use crate::telemetry::{ExternalSortIoTelemetry, MeteredReader, MeteredWriter};
+use crate::protection::{
+    EncryptedWorkspace, RunIo, RunReader, RunWriter, ScratchEncryption, encrypted_scratch_bytes,
+};
+use crate::telemetry::ExternalSortIoTelemetry;
 use crate::{
-    DuplicatePolicy, ExternalSortAdmissionPlan, ExternalSortRuntimeAdmission, ScratchRoot,
+    ExternalSortAdmissionPlan, ExternalSortRuntimeAdmission, ScratchRoot, ScratchRunDurability,
     SortPlan, SortRecord, corrupt, invalid, io_error, limit,
 };
 
 pub type SortedRecordVisitor<'a> = dyn FnMut(&[SortRecord]) -> Result<bool> + 'a;
+type WorkspaceRunWriter<'a> = BlockedStreamingRunWriter<BorrowedBufWriter<'a, RunWriter>>;
+type WorkspaceRunReader = BlockedRunReader<RunReader>;
 
 #[cfg(test)]
 #[path = "workspace/drop_sync_tests.rs"]
 mod drop_sync_tests;
+#[cfg(test)]
+#[path = "workspace/protection_tests.rs"]
+mod protection_tests;
 
 pub trait SortedRecordMapper {
     fn map(&mut self, source: &SortRecord, sink: &mut TransformSink<'_>) -> Result<()>;
@@ -49,15 +57,19 @@ where
 pub(crate) struct RunMeta {
     path: PathBuf,
     bytes: u64,
+    ordinal: u64,
+    binding: Option<ImmutableBinding>,
     pub(crate) first_source_ordinal: u64,
     pub(crate) last_source_ordinal: u64,
 }
 
 #[derive(Debug)]
 pub(crate) struct OwnedWorkspace {
+    pub(crate) deadline: Option<Deadline>,
     scratch: ScratchRoot,
     root: PathBuf,
     directory: PathBuf,
+    id: uuid::Uuid,
     plan: SortPlan,
     maximum_live_files: u32,
     maximum_live_bytes: u64,
@@ -70,6 +82,7 @@ pub(crate) struct OwnedWorkspace {
     telemetry: ExternalSortIoTelemetry,
     codecs: RunCodecCapability,
     cleanup_memory: SharedMemoryBudget,
+    encrypted: Option<EncryptedWorkspace>,
     _exclusive: ScratchPermit,
 }
 
@@ -77,13 +90,14 @@ impl OwnedWorkspace {
     fn create(
         scratch: &ScratchRoot,
         plan: SortPlan,
-        exclusive: ScratchPermit,
         emergency_reserve_bytes: u64,
         telemetry: ExternalSortIoTelemetry,
         codecs: RunCodecCapability,
         cleanup_memory: SharedMemoryBudget,
+        encrypted: Option<EncryptedWorkspace>,
     ) -> Result<Self> {
         let context = IoContext::maintenance();
+        let exclusive = scratch.acquire()?;
         if !exclusive.belongs_to(scratch) {
             return Err(invalid("external sort scratch permit has the wrong owner"));
         }
@@ -103,7 +117,12 @@ impl OwnedWorkspace {
                 cognivium_resource_governor::filesystem_capacity(root)
             })
         })?;
-        let requested = capacity_upper(plan, filesystem.allocation_unit_bytes)?;
+        let maximum_live_bytes = if encrypted.is_some() {
+            encrypted_scratch_bytes(plan)?
+        } else {
+            plan.maximum_scratch_bytes
+        };
+        let requested = capacity_upper(plan, maximum_live_bytes, filesystem.allocation_unit_bytes)?;
         let capacity = governor.reserve_capacity(
             filesystem.available_bytes,
             requested,
@@ -124,11 +143,13 @@ impl OwnedWorkspace {
         }
         Ok(Self {
             scratch: scratch.clone(),
+            deadline: None,
             root: root.to_owned(),
             directory,
+            id,
             plan,
             maximum_live_files: plan.maximum_live_files,
-            maximum_live_bytes: plan.maximum_scratch_bytes,
+            maximum_live_bytes,
             governor,
             context,
             next_run: 0,
@@ -138,6 +159,7 @@ impl OwnedWorkspace {
             telemetry,
             codecs,
             cleanup_memory,
+            encrypted,
             _exclusive: exclusive,
         })
     }
@@ -146,12 +168,9 @@ impl OwnedWorkspace {
         &mut self,
         first_source_ordinal: u64,
         last_source_ordinal: u64,
-        produce: impl FnOnce(
-            &mut BlockedStreamingRunWriter<
-                BorrowedBufWriter<'_, MeteredWriter<GovernedWriter<File>>>,
-            >,
-        ) -> Result<()>,
+        produce: impl FnOnce(&mut WorkspaceRunWriter<'_>) -> Result<()>,
     ) -> Result<RunMeta> {
+        self.check_deadline()?;
         if first_source_ordinal == 0 || first_source_ordinal > last_source_ordinal {
             return Err(invalid("external run source ordinal range is invalid"));
         }
@@ -170,8 +189,9 @@ impl OwnedWorkspace {
             .directory
             .join(format!("run-{:020}.cgs", self.next_run));
         let result = (|| {
+            let io = self.run_io(self.deadline);
             let file = self.telemetry.metadata(|| {
-                metadata_operation(&self.governor, self.context, || {
+                io.metadata(|| {
                     OpenOptions::new()
                         .read(true)
                         .write(true)
@@ -186,29 +206,36 @@ impl OwnedWorkspace {
                 .try_reserve_exact(self.plan.policy.io_buffer_bytes)
                 .map_err(|_| limit("external sort I/O buffer allocation failed"))?;
             buffer.resize(self.plan.policy.io_buffer_bytes, 0);
-            let governed = GovernedWriter::new(file, self.governor.clone(), self.context);
-            let metered = MeteredWriter::new(governed, self.telemetry.clone());
-            let borrowed = BorrowedBufWriter::new(metered, &mut buffer).map_err(io_error)?;
+            let file = io.writer(file);
+            let run_writer = match &self.encrypted {
+                Some(encrypted) => encrypted.writer(file, self.id, self.next_run, self.plan)?,
+                None => RunWriter::Plain(file),
+            };
+            let borrowed = BorrowedBufWriter::new(run_writer, &mut buffer).map_err(io_error)?;
             let mut writer = BlockedStreamingRunWriter::new_with_codecs(
                 borrowed,
                 self.plan,
                 self.codecs.clone(),
             )?;
             produce(&mut writer)?;
+            self.check_deadline()?;
             let (borrowed, _, _) = writer.finish()?;
-            let metered = borrowed.finish().map_err(io_error)?;
+            let run_writer = borrowed.finish().map_err(io_error)?;
+            let (file, binding) = run_writer.finish()?;
             self.workspace_hit(FaultPoint::RunWritten)?;
-            let governed = metered.into_inner();
-            let file = governed.into_inner();
-            self.telemetry.file_sync(|| {
-                metadata_operation(&self.governor, self.context, || file.sync_all())
-            })?;
-            self.workspace_hit(FaultPoint::RunFileSynced)?;
-            let bytes = self.telemetry.metadata(|| {
-                metadata_operation(&self.governor, self.context, || {
-                    fs::metadata(&path).map(|metadata| metadata.len())
-                })
-            })?;
+            match self.plan.policy.scratch_run_durability {
+                ScratchRunDurability::Durable => {
+                    self.telemetry
+                        .file_sync(|| io.metadata(|| file.sync_all()))?;
+                    self.workspace_hit(FaultPoint::RunFileSynced)?;
+                }
+                ScratchRunDurability::Recomputable => {
+                    self.telemetry.recomputable_run_sync_skipped()?;
+                }
+            }
+            let bytes = self
+                .telemetry
+                .metadata(|| io.metadata(|| file.metadata().map(|metadata| metadata.len())))?;
             let next_bytes = self
                 .live_bytes
                 .checked_add(bytes)
@@ -219,6 +246,8 @@ impl OwnedWorkspace {
             let run = RunMeta {
                 path: path.clone(),
                 bytes,
+                ordinal: self.next_run,
+                binding,
                 first_source_ordinal,
                 last_source_ordinal,
             };
@@ -238,11 +267,8 @@ impl OwnedWorkspace {
         result
     }
 
-    pub(crate) fn open_run(
-        &self,
-        run: &RunMeta,
-    ) -> Result<BlockedRunReader<MeteredReader<GovernedReader<File>>>> {
-        self.open_run_for(run, self.plan, self.codecs.clone())
+    pub(crate) fn open_run(&self, run: &RunMeta) -> Result<WorkspaceRunReader> {
+        self.open_run_for(run, self.plan, self.codecs.clone(), self.deadline)
     }
 
     fn open_run_for(
@@ -250,34 +276,51 @@ impl OwnedWorkspace {
         run: &RunMeta,
         plan: SortPlan,
         codecs: RunCodecCapability,
-    ) -> Result<BlockedRunReader<MeteredReader<GovernedReader<File>>>> {
-        let file = self.telemetry.metadata(|| {
-            metadata_operation(&self.governor, self.context, || File::open(&run.path))
-        })?;
-        BlockedRunReader::open_with_codecs(
-            MeteredReader::new(
-                GovernedReader::new(file, self.governor.clone(), self.context),
-                self.telemetry.clone(),
-            ),
-            plan,
-            None,
-            codecs,
-        )
+        deadline: Option<Deadline>,
+    ) -> Result<WorkspaceRunReader> {
+        let io = self.run_io(deadline);
+        if let Some(deadline) = deadline {
+            deadline.check()?;
+        }
+        let file = self
+            .telemetry
+            .metadata(|| io.metadata(|| File::open(&run.path)))?;
+        let reader = match (&self.encrypted, run.binding) {
+            (Some(encrypted), Some(binding)) => {
+                encrypted.reader(file, io, self.id, run.ordinal, plan, binding)?
+            }
+            (None, None) => RunReader::Plain(io.reader(file)),
+            _ => {
+                return Err(corrupt(
+                    "external sort run protection differs from its workspace",
+                ));
+            }
+        };
+        BlockedRunReader::open_with_codecs(reader, plan, deadline, codecs)
     }
 
     fn verify_run(&self, run: &RunMeta) -> Result<()> {
         let mut reader = self.open_run(run)?;
-        while reader.next_record()?.is_some() {}
-        let file = reader.into_inner().into_inner().into_inner();
-        let bytes = self.telemetry.metadata(|| {
-            metadata_operation(&self.governor, self.context, || {
-                file.metadata().map(|metadata| metadata.len())
-            })
-        })?;
+        while reader.next_record()?.is_some() {
+            self.check_deadline()?;
+        }
+        let bytes = reader
+            .into_inner()
+            .physical_len(&self.run_io(self.deadline))?;
         if bytes != run.bytes {
             return Err(corrupt("external run changed during verified open"));
         }
         Ok(())
+    }
+    pub(crate) fn check_deadline(&self) -> Result<()> {
+        if let Some(deadline) = self.deadline {
+            deadline.check()?;
+        }
+        Ok(())
+    }
+    fn task_deadline(&self, deadline: Deadline) -> Deadline {
+        self.deadline
+            .map_or(deadline, |original| original.min(deadline))
     }
 
     pub(crate) fn remove_run(&mut self, run: &RunMeta) -> Result<()> {
@@ -302,13 +345,27 @@ impl OwnedWorkspace {
         self.scratch.hit(point)
     }
 
+    fn run_io(&self, deadline: Option<Deadline>) -> RunIo {
+        RunIo {
+            governor: self.governor.clone(),
+            context: self.context,
+            deadline: if self.encrypted.is_some() {
+                deadline
+            } else {
+                None
+            },
+            telemetry: self.telemetry.clone(),
+        }
+    }
+
     fn extend_for_pipeline(
         &mut self,
         next: SortPlan,
         next_codecs: RunCodecCapability,
         scratch: &ScratchRoot,
+        memory: &SharedMemoryBudget,
         emergency_reserve_bytes: u64,
-    ) -> Result<()> {
+    ) -> Result<Option<EncryptedWorkspace>> {
         if self.root != scratch.root() {
             return Err(invalid("pipeline scratch root has the wrong owner"));
         }
@@ -328,16 +385,26 @@ impl OwnedWorkspace {
                 "pipeline plan exceeds the scratch workspace entry limit",
             ));
         }
+        let next_scratch_bytes = if self.encrypted.is_some() {
+            encrypted_scratch_bytes(next)?
+        } else {
+            next.maximum_scratch_bytes
+        };
         let maximum_live_bytes = self
             .maximum_live_bytes
-            .checked_add(next.maximum_scratch_bytes)
+            .checked_add(next_scratch_bytes)
             .ok_or_else(|| limit("pipeline scratch byte plan overflows"))?;
+        let next_encryption = self
+            .encrypted
+            .as_ref()
+            .map(|encrypted| encrypted.admit_next(next, memory))
+            .transpose()?;
         let filesystem = self.telemetry.metadata(|| {
             metadata_result_operation(&self.governor, self.context, || {
                 cognivium_resource_governor::filesystem_capacity(&self.root)
             })
         })?;
-        let requested = capacity_upper(next, filesystem.allocation_unit_bytes)?;
+        let requested = capacity_upper(next, next_scratch_bytes, filesystem.allocation_unit_bytes)?;
         let capacity = self.governor.reserve_capacity(
             filesystem.available_bytes,
             requested,
@@ -351,7 +418,7 @@ impl OwnedWorkspace {
         self.maximum_live_bytes = maximum_live_bytes;
         self.plan = next;
         self.codecs = next_codecs;
-        Ok(())
+        Ok(next_encryption)
     }
 }
 
@@ -376,23 +443,13 @@ impl Drop for OwnedWorkspace {
 }
 
 #[derive(Debug)]
-struct BufferedRecord {
-    ordinal: u64,
-    record: SortRecord,
-}
-
-#[derive(Debug)]
 pub struct ExternalSorter {
     plan: SortPlan,
     workspace: OwnedWorkspace,
     buffer: Vec<BufferedRecord>,
     buffer_bytes: usize,
     runs: Vec<RunMeta>,
-    seen_records: u64,
-    seen_key_bytes: u64,
-    seen_value_bytes: u64,
-    maximum_key_bytes: u32,
-    maximum_value_bytes: u32,
+    progress: SourceProgress,
     _memory: MemoryReservation,
 }
 
@@ -410,7 +467,15 @@ impl ExternalSorter {
             ));
         }
         let admission = ExternalSortAdmissionPlan::build(plan, None)?;
-        Self::create_admitted(scratch, admission, None, memory, emergency_reserve_bytes)
+        Self::create_admitted(
+            scratch,
+            admission,
+            None,
+            memory,
+            emergency_reserve_bytes,
+            None,
+            None,
+        )
     }
 
     pub fn create_with_runtime(
@@ -426,6 +491,29 @@ impl ExternalSorter {
             Some(runtime),
             memory,
             emergency_reserve_bytes,
+            None,
+            None,
+        )
+    }
+
+    /// Creates a sorter whose entire owned workspace uses authenticated runs,
+    /// including all later transformations and output cursors.
+    pub fn create_encrypted_with_runtime(
+        scratch: &ScratchRoot,
+        admission: ExternalSortRuntimeAdmission<'_>,
+        memory: &SharedMemoryBudget,
+        emergency_reserve_bytes: u64,
+        encryption: ScratchEncryption,
+        deadline: Deadline,
+    ) -> Result<Self> {
+        Self::create_admitted(
+            scratch,
+            admission.admission(),
+            Some(admission.runtime()),
+            memory,
+            emergency_reserve_bytes,
+            Some(encryption),
+            Some(deadline),
         )
     }
 
@@ -435,7 +523,12 @@ impl ExternalSorter {
         runtime: Option<&PageCodecRuntime>,
         memory: &SharedMemoryBudget,
         emergency_reserve_bytes: u64,
+        encryption: Option<ScratchEncryption>,
+        deadline: Option<Deadline>,
     ) -> Result<Self> {
+        if let Some(deadline) = deadline {
+            deadline.check()?;
+        }
         let admission = admission.validate(runtime)?;
         let plan = admission.sort;
         let memory_bytes = usize::try_from(admission.main_memory_bytes)
@@ -446,27 +539,27 @@ impl ExternalSorter {
             .into_prepaid_budget();
         let telemetry = ExternalSortIoTelemetry::new();
         let codecs = RunCodecCapability::new_metered(admission, runtime, telemetry.clone())?;
-        let exclusive = scratch.acquire()?;
-        let workspace = OwnedWorkspace::create(
+        let encrypted = encryption
+            .map(|encryption| EncryptedWorkspace::admit(encryption, plan, memory))
+            .transpose()?;
+        let mut workspace = OwnedWorkspace::create(
             scratch,
             plan,
-            exclusive,
             emergency_reserve_bytes,
             telemetry,
             codecs,
             cleanup_memory,
+            encrypted,
         )?;
+        workspace.deadline = deadline;
+        workspace.check_deadline()?;
         Ok(Self {
             plan,
             workspace,
             buffer: Vec::new(),
             buffer_bytes: 0,
             runs: Vec::new(),
-            seen_records: 0,
-            seen_key_bytes: 0,
-            seen_value_bytes: 0,
-            maximum_key_bytes: 0,
-            maximum_value_bytes: 0,
+            progress: SourceProgress::default(),
             _memory: reservation,
         })
     }
@@ -475,39 +568,22 @@ impl ExternalSorter {
         self.workspace.telemetry.clone()
     }
 
+    /// Attaches (or tightens) one original task deadline, including spill and
+    /// merge. It does not replenish any resource admission or work window.
+    pub fn with_deadline(mut self, deadline: Deadline) -> Result<Self> {
+        deadline.check()?;
+        self.workspace.deadline = Some(
+            self.workspace
+                .deadline
+                .map_or(deadline, |old| old.min(deadline)),
+        );
+        Ok(self)
+    }
+
     pub fn push(&mut self, record: SortRecord) -> Result<()> {
+        self.workspace.check_deadline()?;
         let owned = record.owned_memory_bytes()?;
-        if owned > self.plan.policy.run_memory_bytes {
-            return Err(limit("one owned record exceeds run memory"));
-        }
-        if record.key.capacity() > self.plan.shape.maximum_key_bytes as usize
-            || record.value.capacity() > self.plan.shape.maximum_value_bytes as usize
-        {
-            return Err(limit(
-                "sort record capacity exceeds its architecture-stable source shape",
-            ));
-        }
-        let next_records = self
-            .seen_records
-            .checked_add(1)
-            .ok_or_else(|| limit("external sort source record count overflows"))?;
-        let next_key_bytes = self
-            .seen_key_bytes
-            .checked_add(record.key.len() as u64)
-            .ok_or_else(|| limit("external sort source key bytes overflow"))?;
-        let next_value_bytes = self
-            .seen_value_bytes
-            .checked_add(record.value.len() as u64)
-            .ok_or_else(|| limit("external sort source value bytes overflow"))?;
-        if next_records > self.plan.shape.records
-            || next_key_bytes > self.plan.shape.key_bytes
-            || next_value_bytes > self.plan.shape.value_bytes
-            || record.key.is_empty()
-            || record.key.len() > self.plan.shape.maximum_key_bytes as usize
-            || record.value.len() > self.plan.shape.maximum_value_bytes as usize
-        {
-            return Err(limit("external sort source exceeds its frozen shape"));
-        }
+        let progress = self.progress.admit(&record, self.plan)?;
         let next_buffer_bytes = self
             .buffer_bytes
             .checked_add(owned)
@@ -525,29 +601,17 @@ impl ExternalSorter {
             .buffer_bytes
             .checked_add(owned)
             .ok_or_else(|| limit("external sort buffer bytes overflow"))?;
-        self.seen_records = next_records;
-        self.seen_key_bytes = next_key_bytes;
-        self.seen_value_bytes = next_value_bytes;
-        self.maximum_key_bytes = self.maximum_key_bytes.max(record.key.len() as u32);
-        self.maximum_value_bytes = self.maximum_value_bytes.max(record.value.len() as u32);
+        self.progress = progress;
         self.buffer.push(BufferedRecord {
-            ordinal: next_records,
+            ordinal: progress.records,
             record,
         });
         Ok(())
     }
 
     pub fn finish(mut self) -> Result<SortedOutput> {
-        if self.seen_records != self.plan.shape.records
-            || self.seen_key_bytes != self.plan.shape.key_bytes
-            || self.seen_value_bytes != self.plan.shape.value_bytes
-            || self.maximum_key_bytes != self.plan.shape.maximum_key_bytes
-            || self.maximum_value_bytes != self.plan.shape.maximum_value_bytes
-        {
-            return Err(invalid(
-                "external sort source did not reproduce its frozen shape",
-            ));
-        }
+        self.workspace.check_deadline()?;
+        self.progress.finish(self.plan)?;
         self.spill()?;
         if self.runs.len() > self.plan.initial_runs as usize {
             return Err(limit(
@@ -565,23 +629,22 @@ impl ExternalSorter {
     }
 
     fn spill(&mut self) -> Result<()> {
+        self.workspace.check_deadline()?;
         if self.buffer.is_empty() {
             return Ok(());
         }
         let first_source_ordinal = self.buffer[0].ordinal;
         let last_source_ordinal = self.buffer.last().expect("nonempty spill").ordinal;
-        self.buffer.sort_unstable_by(|left, right| {
-            left.record
-                .key
-                .cmp(&right.record.key)
-                .then_with(|| left.ordinal.cmp(&right.ordinal))
-        });
-        compact_duplicates(&mut self.buffer, self.plan.policy.duplicate_policy)?;
+        sort_and_compact(&mut self.buffer, self.plan.policy.duplicate_policy)?;
         let records = &self.buffer;
+        let deadline = self.workspace.deadline;
         let run =
             self.workspace
                 .write_stream(first_source_ordinal, last_source_ordinal, |writer| {
                     for record in records {
+                        if let Some(deadline) = deadline {
+                            deadline.check()?;
+                        }
                         writer.push(&record.record)?;
                     }
                     Ok(())
@@ -607,7 +670,7 @@ pub struct SortedOutput {
 #[derive(Debug)]
 pub struct SortedOutputIterator {
     _workspace: OwnedWorkspace,
-    reader: Option<BlockedRunReader<MeteredReader<GovernedReader<File>>>>,
+    reader: Option<WorkspaceRunReader>,
     deadline: Deadline,
     _memory: MemoryReservation,
     finished: bool,
@@ -631,7 +694,7 @@ struct SharedSortedState {
 #[derive(Debug)]
 pub struct SharedSortedOutputIterator {
     _lease: SharedSortedOutput,
-    reader: Option<BlockedRunReader<MeteredReader<GovernedReader<File>>>>,
+    reader: Option<WorkspaceRunReader>,
     deadline: Deadline,
     finished: bool,
 }
@@ -653,26 +716,16 @@ impl SortedOutput {
     }
 
     pub fn visit(&self, deadline: Deadline, visitor: &mut SortedRecordVisitor<'_>) -> Result<()> {
+        let deadline = self.workspace.task_deadline(deadline);
+        deadline.check()?;
         let Some(run) = &self.final_run else {
             return Ok(());
         };
-        let file = self.workspace.telemetry.metadata(|| {
-            metadata_operation(&self.workspace.governor, self.workspace.context, || {
-                File::open(&run.path)
-            })
-        })?;
-        let mut reader = BlockedRunReader::open_with_codecs(
-            MeteredReader::new(
-                GovernedReader::new(
-                    file,
-                    self.workspace.governor.clone(),
-                    self.workspace.context,
-                ),
-                self.workspace.telemetry.clone(),
-            ),
+        let mut reader = self.workspace.open_run_for(
+            run,
             self.plan,
-            Some(deadline),
             self.workspace.codecs.clone(),
+            Some(deadline),
         )?;
         let batch_rows = self.plan.policy.output_batch_rows as usize;
         let mut batch = Vec::new();
@@ -699,6 +752,7 @@ impl SortedOutput {
     }
 
     pub fn into_iter(self, deadline: Deadline) -> Result<SortedOutputIterator> {
+        let deadline = self.workspace.task_deadline(deadline);
         deadline.check()?;
         let SortedOutput {
             plan,
@@ -708,22 +762,7 @@ impl SortedOutput {
         } = self;
         let reader = final_run
             .as_ref()
-            .map(|run| {
-                let file = workspace.telemetry.metadata(|| {
-                    metadata_operation(&workspace.governor, workspace.context, || {
-                        File::open(&run.path)
-                    })
-                })?;
-                BlockedRunReader::open_with_codecs(
-                    MeteredReader::new(
-                        GovernedReader::new(file, workspace.governor.clone(), workspace.context),
-                        workspace.telemetry.clone(),
-                    ),
-                    plan,
-                    Some(deadline),
-                    workspace.codecs.clone(),
-                )
-            })
+            .map(|run| workspace.open_run_for(run, plan, workspace.codecs.clone(), Some(deadline)))
             .transpose()?;
         Ok(SortedOutputIterator {
             _workspace: workspace,
@@ -802,6 +841,8 @@ impl SortedOutput {
         deadline: Deadline,
         mapper: &mut dyn SortedRecordMapper,
     ) -> Result<SortedOutput> {
+        let deadline = self.workspace.task_deadline(deadline);
+        deadline.check()?;
         let SortedOutput {
             plan: source_plan,
             mut workspace,
@@ -819,23 +860,27 @@ impl SortedOutput {
         let source_codecs = workspace.codecs.clone();
         let next_codecs =
             RunCodecCapability::new_metered(next_admission, runtime, workspace.telemetry.clone())?;
-        workspace.extend_for_pipeline(next_plan, next_codecs, scratch, emergency_reserve_bytes)?;
-        workspace.cleanup_memory = cleanup_memory;
+        workspace.deadline = Some(deadline);
+        let next_encryption = workspace.extend_for_pipeline(
+            next_plan,
+            next_codecs,
+            scratch,
+            memory,
+            emergency_reserve_bytes,
+        )?;
         let mut source_reader = source_run
             .as_ref()
-            .map(|run| workspace.open_run_for(run, source_plan, source_codecs.clone()))
+            .map(|run| workspace.open_run_for(run, source_plan, source_codecs, Some(deadline)))
             .transpose()?;
+        workspace.encrypted = next_encryption;
+        workspace.cleanup_memory = cleanup_memory;
         let mut sorter = ExternalSorter {
             plan: next_plan,
             workspace,
             buffer: Vec::new(),
             buffer_bytes: 0,
             runs: Vec::new(),
-            seen_records: 0,
-            seen_key_bytes: 0,
-            seen_value_bytes: 0,
-            maximum_key_bytes: 0,
-            maximum_value_bytes: 0,
+            progress: SourceProgress::default(),
             _memory: next_memory,
         };
         if let Some(reader) = source_reader.as_mut() {
@@ -875,12 +920,21 @@ impl SharedSortedOutput {
     }
 
     pub fn open(&self, deadline: Deadline) -> Result<SharedSortedOutputIterator> {
+        let deadline = self.0.workspace.task_deadline(deadline);
         deadline.check()?;
         let reader = self
             .0
             .final_run
             .as_ref()
-            .map(|run| self.0.workspace.open_run(run))
+            .map(|run| {
+                let workspace = &self.0.workspace;
+                workspace.open_run_for(
+                    run,
+                    workspace.plan,
+                    workspace.codecs.clone(),
+                    Some(deadline),
+                )
+            })
             .transpose()?;
         Ok(SharedSortedOutputIterator {
             _lease: self.clone(),
@@ -961,41 +1015,11 @@ impl SortedOutputIterator {
     }
 }
 
-fn compact_duplicates(records: &mut Vec<BufferedRecord>, policy: DuplicatePolicy) -> Result<()> {
-    let mut write = 0_usize;
-    for read in 0..records.len() {
-        if write == 0 || records[write - 1].record.key != records[read].record.key {
-            if write != read {
-                records.swap(write, read);
-            }
-            write += 1;
-            continue;
-        }
-        match policy {
-            DuplicatePolicy::Reject => {
-                return Err(corrupt("external sort encountered a duplicate key"));
-            }
-            DuplicatePolicy::Identical => {
-                if records[write - 1].record.value != records[read].record.value {
-                    return Err(corrupt(
-                        "external sort duplicate key has conflicting values",
-                    ));
-                }
-            }
-            DuplicatePolicy::KeepFirst => {}
-            DuplicatePolicy::KeepLast => records.swap(write - 1, read),
-        }
-    }
-    records.truncate(write);
-    Ok(())
-}
-
-fn capacity_upper(plan: SortPlan, unit: u64) -> Result<u64> {
+fn capacity_upper(plan: SortPlan, scratch_bytes: u64, unit: u64) -> Result<u64> {
     if unit == 0 {
         return Err(limit("external sort allocation unit is zero"));
     }
-    let rounded = plan
-        .maximum_scratch_bytes
+    let rounded = scratch_bytes
         .checked_add(unit - 1)
         .map(|bytes| bytes / unit * unit)
         .ok_or_else(|| limit("external sort capacity rounding overflows"))?;
@@ -1021,13 +1045,100 @@ mod tests {
     use cognivium_resource_governor::IoGovernorConfig;
 
     use super::*;
-    use crate::{ScratchLimits, SortPolicy, SourceShape};
+    use crate::{DuplicatePolicy, ScratchLimits, SortPolicy, SourceShape};
 
     fn persistent_root() -> tempfile::TempDir {
         tempfile::Builder::new()
             .prefix(".cognivium-external-sort-test-")
             .tempdir_in(std::env::current_dir().unwrap())
             .unwrap()
+    }
+
+    #[test]
+    fn task_deadline_cannot_be_extended_and_write_completion_keeps_its_original_window() {
+        for during_write in [false, true] {
+            let root = persistent_root();
+            let input = vec![record("a", "payload")];
+            let plan = SortPlan::build(shape(&input), SortPolicy::default()).unwrap();
+            let memory = SharedMemoryBudget::new(plan.maximum_operation_memory_bytes as usize);
+            let governor = DeviceIoGovernor::new(IoGovernorConfig::default()).unwrap();
+            let scratch =
+                ScratchRoot::open(root.path(), governor, ScratchLimits::default()).unwrap();
+            let sorter = ExternalSorter::create(&scratch, plan, &memory, 0).unwrap();
+            let original = Deadline::after(Duration::from_millis(200));
+            let mut sorter = sorter
+                .with_deadline(original)
+                .unwrap()
+                .with_deadline(Deadline::after(Duration::from_secs(30)))
+                .unwrap();
+            let actual = sorter.workspace.deadline.unwrap();
+            assert!(actual.expires_within(original, Duration::ZERO));
+            if during_write {
+                let error = sorter
+                    .workspace
+                    .write_stream(1, 1, |writer| {
+                        writer.push(&input[0])?;
+                        std::thread::sleep(Duration::from_millis(250));
+                        Ok(())
+                    })
+                    .unwrap_err();
+                assert_eq!(error.code, "DEADLINE_EXCEEDED");
+                drop(sorter);
+            } else {
+                sorter.push(input[0].clone()).unwrap();
+                std::thread::sleep(Duration::from_millis(250));
+                assert_eq!(sorter.finish().unwrap_err().code, "DEADLINE_EXCEEDED");
+            }
+            assert_eq!(memory.usage().used, 0);
+            assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
+        }
+    }
+
+    #[test]
+    fn downstream_output_readers_cannot_renew_the_sort_task_deadline() {
+        for mode in 0..3 {
+            let root = persistent_root();
+            let input = vec![record("a", "payload")];
+            let plan = SortPlan::build(shape(&input), SortPolicy::default()).unwrap();
+            let memory = SharedMemoryBudget::new(plan.maximum_operation_memory_bytes as usize);
+            let governor = DeviceIoGovernor::new(IoGovernorConfig::default()).unwrap();
+            let scratch =
+                ScratchRoot::open(root.path(), governor, ScratchLimits::default()).unwrap();
+            let mut sorter = ExternalSorter::create(&scratch, plan, &memory, 0).unwrap();
+            sorter.push(input[0].clone()).unwrap();
+            let mut output = sorter.finish().unwrap();
+            // Setup cost is outside this assertion. Start the original task
+            // deadline only after the output exists so machine load cannot
+            // consume the window before a downstream reader is exercised.
+            let original = Deadline::after(Duration::from_secs(2));
+            output.workspace.deadline = Some(original);
+            let later = Deadline::after(Duration::from_secs(30));
+            if mode == 2 {
+                let shared = output.into_shared();
+                let mut cursor = shared.open(later).unwrap();
+                std::thread::sleep(original.remaining() + Duration::from_millis(20));
+                assert!(matches!(cursor.next(),Some(Err(e)) if e.code=="DEADLINE_EXCEEDED"));
+                drop(cursor);
+                drop(shared);
+            } else {
+                std::thread::sleep(original.remaining() + Duration::from_millis(20));
+                if mode == 0 {
+                    let mut visited = false;
+                    let result = output.visit(later, &mut |_| {
+                        visited = true;
+                        Ok(true)
+                    });
+                    assert!(matches!(result,Err(e) if e.code=="DEADLINE_EXCEEDED"));
+                    assert!(!visited);
+                    drop(output);
+                } else {
+                    assert!(
+                        matches!(output.into_iter(later),Err(e) if e.code=="DEADLINE_EXCEEDED")
+                    );
+                }
+            }
+            assert_eq!(memory.usage().used, 0);
+        }
     }
 
     fn exact(bytes: impl AsRef<[u8]>) -> Vec<u8> {
@@ -1294,12 +1405,61 @@ mod tests {
         assert!(stats.data_write_bytes > 68);
         assert!(stats.seek_calls >= stats.runs_verified * 4);
         assert_eq!(stats.file_sync_calls, stats.runs_created + 1);
+        assert_eq!(stats.recomputable_run_sync_skips, 0);
         assert_eq!(stats.peak_live_run_files, 8);
         assert!(stats.peak_live_run_bytes > 0);
         assert!(
             stats.peak_live_run_bytes
                 <= first_plan.maximum_scratch_bytes + second_plan.maximum_scratch_bytes
         );
+        assert_eq!(memory.usage().used, 0);
+        assert!(fs::read_dir(root.path()).unwrap().next().is_none());
+    }
+
+    #[test]
+    fn recomputable_runs_skip_only_run_sync_and_remain_verified_and_bounded() {
+        let root = persistent_root();
+        let records = ["d", "c", "b", "a"].map(|key| record(key, key)).to_vec();
+        let plan = SortPlan::build(
+            shape(&records),
+            SortPolicy {
+                maximum_records_per_run: 1,
+                fan_in: 2,
+                scratch_run_durability: ScratchRunDurability::Recomputable,
+                duplicate_policy: DuplicatePolicy::Reject,
+                ..SortPolicy::default()
+            },
+        )
+        .unwrap();
+        let memory = SharedMemoryBudget::new(plan.maximum_operation_memory_bytes as usize);
+        let governor = DeviceIoGovernor::new(IoGovernorConfig::default()).unwrap();
+        let scratch = ScratchRoot::open(root.path(), governor, ScratchLimits::default()).unwrap();
+        let mut sorter = ExternalSorter::create(&scratch, plan, &memory, 0).unwrap();
+        let telemetry = sorter.io_telemetry();
+        for record in records {
+            sorter.push(record).unwrap();
+        }
+        let output = sorter.finish().unwrap();
+        let mut keys = Vec::new();
+        output
+            .visit(Deadline::after(Duration::from_secs(30)), &mut |batch| {
+                keys.extend(batch.iter().map(|record| record.key().to_vec()));
+                Ok(true)
+            })
+            .unwrap();
+        assert_eq!(
+            keys,
+            [b"a".to_vec(), b"b".to_vec(), b"c".to_vec(), b"d".to_vec(),]
+        );
+        drop(output);
+        let stats = telemetry.snapshot().unwrap();
+        assert_eq!(stats.runs_created, 7);
+        assert_eq!(stats.runs_verified, 7);
+        assert_eq!(stats.runs_removed, 6);
+        assert_eq!(stats.recomputable_run_sync_skips, 7);
+        assert_eq!(stats.file_sync_calls, 1); // Durable owner marker only.
+        assert_eq!(stats.owner_markers_installed, 1);
+        assert_eq!(stats.workspace_parent_syncs_completed, 1);
         assert_eq!(memory.usage().used, 0);
         assert!(fs::read_dir(root.path()).unwrap().next().is_none());
     }

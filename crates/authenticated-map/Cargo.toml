@@ -1,0 +1,14 @@
+[package]
+name = "cognivium-authenticated-map"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98.1"
+license = "Apache-2.0"
+description = "Bounded authenticated immutable current-state map for CogniviumDB"
+
+[dependencies]
+cognivium-common = { path = "../common" }
+blake3 = "1.8.5"
+
+[lints]
+workspace = true

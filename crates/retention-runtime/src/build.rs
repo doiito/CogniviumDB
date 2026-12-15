@@ -9,8 +9,20 @@ use cognivium_retention_api::source::RetentionGenerationSource;
 use crate::{
     MAX_RETENTION_CONFIG_BYTES, OpenedRetentionProvider, PreparedRetentionOpen,
     RETENTION_ARTIFACT_INDEX_ID, RetentionArtifactOpenBinding, RetentionBuildAlgorithm,
-    RetentionBuildPlan, RetentionBuildRequest, RetentionFactoryRegistry, RetentionOpenRequest,
-    RetentionPublicationProof, contract, limit,
+    RetentionBuildLimits, RetentionBuildPlan, RetentionBuildRequest, RetentionFactoryRegistry,
+    RetentionOpenRequest, RetentionPublicationProof, contract, limit,
+};
+
+mod publication_adapter;
+mod publication_policy;
+mod recovery;
+mod resource_admission;
+pub use publication_adapter::{
+    RetentionPublicationOwner, RetentionPublicationPlanning, RetentionWorkspacePublication,
+};
+pub use publication_policy::{PreparedRetentionPublication, RetentionPublicationPolicy};
+pub use resource_admission::{
+    RetentionPublicationResourceAdmission, RetentionPublicationResources,
 };
 
 #[derive(Debug)]
@@ -23,7 +35,8 @@ pub struct PreparedRetentionBuild {
     memory: SharedMemoryBudget,
     deadline: Deadline,
     operation_memory: usize,
-    _reservation: MemoryReservation,
+    limits: RetentionBuildLimits,
+    _reservation: RetentionPublicationPlanning,
 }
 
 /// Only the checked publish + final range-open path may construct this value.
@@ -32,7 +45,7 @@ pub struct VerifiedRetentionBuild {
     manifest: ArtifactManifest,
     proof: RetentionPublicationProof,
     opened: OpenedRetentionProvider,
-    _reservation: MemoryReservation,
+    _reservation: RetentionPublicationPlanning,
 }
 
 impl VerifiedRetentionBuild {
@@ -104,7 +117,7 @@ impl RetentionFactoryRegistry {
         }
         let reservation = self
             .memory()
-            .reserve(2 * MAX_RETENTION_CONFIG_BYTES + 16 * 1024)?;
+            .reserve(publication_adapter::metadata_memory_bytes()?)?;
         let factory = self.factory_for(&descriptor.provider)?;
         let algorithm = factory.prepare_build(&request)?;
         request.deadline.check()?;
@@ -138,7 +151,8 @@ impl RetentionFactoryRegistry {
             memory: self.memory().clone(),
             deadline: request.deadline,
             operation_memory,
-            _reservation: reservation,
+            limits: request.limits,
+            _reservation: RetentionPublicationPlanning::new(reservation),
         })
     }
 }
@@ -149,84 +163,34 @@ impl PreparedRetentionBuild {
     }
 
     pub fn publish_and_open(self, store: &dyn ArtifactStore) -> Result<VerifiedRetentionBuild> {
-        self.deadline.check()?;
-        self.verification.with_budget(|_| Ok(()))?;
-        if self.algorithm.plan() != &self.plan
-            || self.source.authority() != &self.plan.authority
-            || !self.source.shares_parent_memory(&self.memory)
-            || !self.algorithm.shares_parent_memory(&self.memory)
-        {
-            return Err(contract(
-                "retention frozen build plan, source, or parent changed",
-            ));
-        }
-        drop(self.memory.reserve(self.operation_memory)?);
-        let operation = self.algorithm.into_operation(self.verification.clone())?;
-        if operation.producer.plan() != self.plan.workspace {
-            return Err(contract("retention producer workspace plan changed"));
-        }
-        operation.producer.validate_seed(&self.plan.seed)?;
-        self.deadline.check()?;
-        let published = store.publish_workspace(self.plan.seed.clone(), operation.producer)?;
-        self.deadline.check()?;
-        let manifest = published.manifest;
-        let usage = published.workspace;
-        if manifest.body.seed != self.plan.seed
-            || manifest.body.total_bytes == 0
-            || manifest.body.total_bytes > self.plan.workspace.maximum_final_bytes
-            || manifest.body.files.len() != self.plan.workspace.final_file_count as usize
-            || usage.workspace_peak_bytes > self.plan.workspace.maximum_workspace_bytes
-            || usage.scratch_peak_bytes > self.plan.workspace.maximum_scratch_bytes
-            || usage.scratch_peak_entries > self.plan.workspace.maximum_scratch_entries
-            || usage.final_written_bytes != manifest.body.total_bytes
-        {
-            return Err(contract(
-                "retention published manifest or workspace violates frozen plan",
-            ));
-        }
-        let staging = published.output.verification.clone();
-        staging.validate(self.plan.workspace)?;
-        if !staging.full_artifact || staging.checked_bytes == 0 {
-            return Err(contract("retention staging proof is incomplete"));
-        }
-        let proof = operation.normalizer.normalize(published.output)?;
-        if proof.authority != self.plan.authority
-            || !proof.verification.full_artifact
-            || proof.verification.checked_bytes != staging.checked_bytes
-            || proof.verification.checked_pages != staging.checked_pages
-            || proof.publication_digest != staging.verification_digest
-        {
-            return Err(contract(
-                "retention publication proof disagrees with staging",
-            ));
-        }
-        self.deadline.check()?;
-        let opened = self.verification.with_budget(|budget| {
-            self.opener.open_with_seed(
-                store,
-                RetentionArtifactOpenBinding {
-                    manifest_digest: &manifest.manifest_digest,
-                    total_bytes: manifest.body.total_bytes,
-                    authority: &proof.authority,
-                    verification: &proof.verification,
-                },
-                budget,
-                Some(&self.plan.seed),
-            )
-        })?;
-        if self.source.authority() != &self.plan.authority
-            || !self.source.shares_parent_memory(&self.memory)
-        {
-            return Err(contract(
-                "retention source changed before final verification completed",
-            ));
-        }
-        self.deadline.check()?;
-        Ok(VerifiedRetentionBuild {
-            manifest,
-            proof,
-            opened,
-            _reservation: self._reservation,
-        })
+        self.publish_and_open_with_policy(store, RetentionPublicationPolicy::Immediate)
+    }
+
+    fn publish_and_open_with_policy(
+        self,
+        store: &dyn ArtifactStore,
+        policy: RetentionPublicationPolicy,
+    ) -> Result<VerifiedRetentionBuild> {
+        let memory = self.memory.clone();
+        let mut publication = None;
+        self.publish_and_open_with_publication(
+            &mut publication,
+            |seed, producer| {
+                let published = match policy {
+                    RetentionPublicationPolicy::Immediate => {
+                        store.publish_workspace(seed.clone(), producer)?
+                    }
+                    RetentionPublicationPolicy::Batched { participants } => store
+                        .publish_workspace_with_sync(
+                            seed.clone(),
+                            producer,
+                            &memory,
+                            participants,
+                        )?,
+                };
+                Ok(RetentionWorkspacePublication::new((), published))
+            },
+            |_, key, digest, _| store.open_range(key, digest),
+        )
     }
 }

@@ -14,8 +14,9 @@ public final class ClientConfig {
     private final int maxRequestBytes;
     private final int maxResponseBytes;
     private final String userAgent;
+    private final ClientTls.Material tls;
 
-    private ClientConfig(Builder builder, URI baseUri) {
+    private ClientConfig(Builder builder, URI baseUri, ClientTls.Material tls) {
         this.baseUri = baseUri;
         this.bearerToken = builder.bearerToken;
         this.connectTimeoutMillis = builder.connectTimeoutMillis;
@@ -23,6 +24,7 @@ public final class ClientConfig {
         this.maxRequestBytes = builder.maxRequestBytes;
         this.maxResponseBytes = builder.maxResponseBytes;
         this.userAgent = builder.userAgent;
+        this.tls = tls;
     }
 
     public static Builder builder(String baseUrl, String bearerToken) {
@@ -57,11 +59,14 @@ public final class ClientConfig {
         return userAgent;
     }
 
+    ClientTls.Material tls() { return tls; }
+
     @Override
     public String toString() {
         return "ClientConfig{baseUri=" + baseUri + ", bearerToken=[REDACTED], connectTimeoutMillis="
                 + connectTimeoutMillis + ", requestTimeoutMillis=" + requestTimeoutMillis
-                + ", maxRequestBytes=" + maxRequestBytes + ", maxResponseBytes=" + maxResponseBytes + '}';
+                + ", maxRequestBytes=" + maxRequestBytes + ", maxResponseBytes=" + maxResponseBytes
+                + ", tlsConfigured=" + tls.configured() + '}';
     }
 
     public static final class Builder {
@@ -73,6 +78,10 @@ public final class ClientConfig {
         private int maxResponseBytes = 16 * 1024 * 1024;
         private String userAgent = "cognivium-java/0.1.0";
         private boolean allowInsecureLoopback;
+        private String serverCAFile;
+        private String clientCertificateFile;
+        private String clientPrivateKeyFile;
+        private String serverName;
 
         private Builder(String baseUrl, String bearerToken) {
             this.baseUrl = baseUrl;
@@ -109,6 +118,26 @@ public final class ClientConfig {
             return this;
         }
 
+        public Builder serverCAFile(String value) {
+            this.serverCAFile = value;
+            return this;
+        }
+
+        public Builder clientCertificateFile(String value) {
+            this.clientCertificateFile = value;
+            return this;
+        }
+
+        public Builder clientPrivateKeyFile(String value) {
+            this.clientPrivateKeyFile = value;
+            return this;
+        }
+
+        public Builder serverName(String value) {
+            this.serverName = value;
+            return this;
+        }
+
         public ClientConfig build() throws ClientException {
             URI uri;
             try {
@@ -137,23 +166,20 @@ public final class ClientConfig {
                     || maxResponseBytes <= 0 || maxResponseBytes > MAX_MESSAGE_BYTES) {
                 throw configuration("message limits must be within 1..=268435456 bytes");
             }
-            int tokenBytes = bearerToken == null ? 0 : utf8Length(bearerToken);
-            if (tokenBytes < 8 || tokenBytes > 16 * 1024 || containsControl(bearerToken)) {
-                throw configuration("bearer token must be 8..=16384 bytes without controls");
+            if (!BearerCredentials.valid(bearerToken)) {
+                throw configuration("bearer token must be 8..=16384 bytes from the portable credential alphabet");
             }
             if (userAgent == null || userAgent.isEmpty() || userAgent.length() > 256
                     || containsControl(userAgent) || !isAscii(userAgent)) {
                 throw configuration("user agent must be 1..=256 printable ASCII bytes");
             }
-            return new ClientConfig(this, uri);
+            ClientTls.Material tls = ClientTls.build(uri, serverCAFile, clientCertificateFile,
+                    clientPrivateKeyFile, serverName);
+            return new ClientConfig(this, uri, tls);
         }
 
         private static boolean isLoopbackLiteral(String host) {
             return "localhost".equalsIgnoreCase(host) || "127.0.0.1".equals(host) || "[::1]".equals(host) || "::1".equals(host);
-        }
-
-        private static int utf8Length(String value) {
-            return value.getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
         }
 
         private static boolean containsControl(String value) {

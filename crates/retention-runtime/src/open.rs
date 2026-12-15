@@ -1,7 +1,9 @@
 use cognivium_common::{
     Deadline, Digest, MemoryReservation, ResourceBudget, Result, SharedMemoryBudget,
 };
-use cognivium_index_api::{ArtifactKey, ArtifactManifestSeed, ArtifactStore};
+use cognivium_index_api::{
+    ArtifactKey, ArtifactManifestSeed, ArtifactRangeSnapshot, ArtifactStore,
+};
 use cognivium_retention_api::delta::{RetentionDeltaLimits, RetentionDeltaLineage};
 use cognivium_retention_api::{RetentionAuthorityBinding, RetentionVerificationReport};
 use cognivium_types::IndexId;
@@ -74,6 +76,31 @@ impl PreparedRetentionOpen {
         budget: &mut ResourceBudget,
         seed: Option<&ArtifactManifestSeed>,
     ) -> Result<OpenedRetentionProvider> {
+        self.open_with_seed_loader(binding, budget, seed, |key, digest, _| {
+            store.open_range(key, digest)
+        })
+    }
+
+    /// Invokes a read-only physical loader only after the original frozen plan,
+    /// deadline, binding and parent memory checks. The caller authenticates its
+    /// physical selection; the common path still verifies the complete logical
+    /// manifest and returned provider. No buffered or write fallback exists.
+    pub fn open_with_range_loader(
+        self,
+        binding: RetentionArtifactOpenBinding<'_>,
+        budget: &mut ResourceBudget,
+        loader: impl FnOnce(&ArtifactKey, &Digest, &mut ResourceBudget) -> Result<ArtifactRangeSnapshot>,
+    ) -> Result<OpenedRetentionProvider> {
+        self.open_with_seed_loader(binding, budget, None, loader)
+    }
+
+    pub(crate) fn open_with_seed_loader(
+        self,
+        binding: RetentionArtifactOpenBinding<'_>,
+        budget: &mut ResourceBudget,
+        seed: Option<&ArtifactManifestSeed>,
+        loader: impl FnOnce(&ArtifactKey, &Digest, &mut ResourceBudget) -> Result<ArtifactRangeSnapshot>,
+    ) -> Result<OpenedRetentionProvider> {
         budget.check_deadline()?;
         self.deadline.check()?;
         if budget.deadline() > self.deadline || self.algorithm.plan() != &self.plan {
@@ -94,7 +121,10 @@ impl PreparedRetentionOpen {
         // A prepared plan may have waited while other users consumed memory.
         // Recheck before metadata I/O; adapters still reserve actual ownership.
         drop(self.memory.reserve(self.plan.memory.aggregate_peak()?)?);
-        let artifact = store.open_range(&key, binding.manifest_digest)?;
+        let before_loader = budget_state(budget);
+        let artifact = loader(&key, binding.manifest_digest, budget);
+        check_budget_consumption(budget, before_loader)?;
+        let artifact = artifact?;
         budget.check_deadline()?;
         let manifest = &artifact.manifest;
         if seed.is_some_and(|expected| expected != &manifest.body.seed) {
@@ -119,7 +149,10 @@ impl PreparedRetentionOpen {
                 "retention artifact manifest disagrees with frozen identity",
             ));
         }
-        let opened = self.algorithm.open(artifact, budget)?;
+        let before_algorithm = budget_state(budget);
+        let opened = self.algorithm.open(artifact, budget);
+        check_budget_consumption(budget, before_algorithm)?;
+        let opened = opened?;
         budget.check_deadline()?;
         let provider = &opened.provider;
         let delta = provider.delta_target();
@@ -164,4 +197,29 @@ fn verification_dominates(
         && actual.checked_dependencies >= published.checked_dependencies
         && actual.checked_pages >= published.checked_pages
         && actual.checked_bytes >= published.checked_bytes
+}
+
+fn budget_state(budget: &ResourceBudget) -> (usize, u64, Deadline) {
+    (
+        budget.remaining_candidates(),
+        budget.remaining_io_bytes(),
+        budget.deadline(),
+    )
+}
+
+fn check_budget_consumption(
+    budget: &mut ResourceBudget,
+    before: (usize, u64, Deadline),
+) -> Result<()> {
+    if budget.deadline() != before.2
+        || budget.remaining_candidates() > before.0
+        || budget.remaining_io_bytes() > before.1
+    {
+        // A broken extension cannot hand an enlarged ledger back to its caller.
+        *budget = ResourceBudget::new(0, 0, before.2);
+        return Err(contract(
+            "retention loader or algorithm replaced the original work ledger",
+        ));
+    }
+    Ok(())
 }

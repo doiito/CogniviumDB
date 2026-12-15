@@ -65,6 +65,7 @@ impl RetentionCatalog {
                 .expect("validated key under the same write lock");
             record.state = RetentionLifecycleState::Reclaimed;
             record.reclaimed_at = Some(commit_seq);
+            record.artifact_pin = None;
         }
         state.summary = summary;
         Ok(reclamation)
@@ -81,6 +82,7 @@ fn prepared_summary(
     let mut summary = state.summary.next_revision()?;
     for generation in generations {
         let record = state.entries.get(generation).ok_or_else(super::missing)?;
+        super::artifact_snapshot::require_unpinned(record)?;
         if state.active == Some(*generation) {
             return Err(super::transition(
                 "active retention generation cannot be reclaimed",

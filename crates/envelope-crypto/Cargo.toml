@@ -1,0 +1,14 @@
+[package]
+name = "cognivium-envelope-crypto"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98.1"
+license = "Apache-2.0"
+description = "Bounded authenticated frames for CogniviumDB encrypted objects"
+
+[dependencies]
+aws-lc-rs = "=1.18.1"
+zeroize = "=1.9.0"
+
+[lints]
+workspace = true

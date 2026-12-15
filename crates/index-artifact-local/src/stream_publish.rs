@@ -68,7 +68,7 @@ impl ArtifactBuildSink for LocalBuildSink<'_> {
         let digesting = bounded.finish();
         let (governed, digest, bytes) = digesting.finish();
         let file: File = governed.into_inner();
-        #[cfg(test)]
+        #[cfg(any(test, feature = "fault-injection"))]
         self.store.maybe_fail(PublishFailurePoint::FileSync)?;
         crate::io::metadata(&self.store.device_io, self.context, || file.sync_all())?;
         self.total_bytes = self

@@ -27,6 +27,8 @@ pub(super) struct MaterializedCursorState {
 pub(super) enum CursorState {
     Materialized(MaterializedCursorState),
     Streaming(super::streaming::StreamingCursorState),
+    GovernedStreaming(super::streaming::StreamingCursorState),
+    GovernedMaterialized(super::governed::GovernedCursorState),
 }
 
 impl fmt::Debug for CursorState {
@@ -41,6 +43,8 @@ impl fmt::Debug for CursorState {
                 .field("ordinal", &cursor.ordinal)
                 .finish_non_exhaustive(),
             Self::Streaming(cursor) => cursor.fmt(formatter),
+            Self::GovernedStreaming(cursor) => cursor.fmt(formatter),
+            Self::GovernedMaterialized(cursor) => cursor.fmt(formatter),
         }
     }
 }
@@ -50,6 +54,8 @@ impl CursorState {
         match self {
             Self::Materialized(cursor) => cursor.page_rows,
             Self::Streaming(cursor) => cursor.page_rows(),
+            Self::GovernedStreaming(cursor) => cursor.page_rows(),
+            Self::GovernedMaterialized(cursor) => cursor.page_rows(),
         }
     }
 }
@@ -103,7 +109,7 @@ impl Database {
             .map_err(super::super::QueryFailure::without_receipt)?;
         let reservation = self
             .query_pages
-            .reserve(tenant)
+            .reserve(tenant, None, None)
             .map_err(super::super::QueryFailure::without_receipt)?;
         let (mut response, next) = match execution {
             QueryPageExecution::Materialized => {
@@ -137,7 +143,7 @@ impl Database {
     ) -> std::result::Result<QueryPageResponse, super::super::QueryFailure> {
         let token = self
             .query_pages
-            .resolve(tenant, continuation)
+            .resolve(tenant, continuation, None)
             .map_err(super::super::QueryFailure::without_receipt)?;
         if requested_page_rows.is_some_and(|rows| rows != token.cursor.page_rows()) {
             return Err(super::super::QueryFailure::without_receipt(
@@ -171,6 +177,12 @@ impl Database {
                 .execute_materialized_page_cursor(cursor)
                 .map_err(super::super::QueryFailure::without_receipt),
             CursorState::Streaming(cursor) => super::streaming::execute(self, cursor),
+            CursorState::GovernedStreaming(_) => {
+                Err(super::super::QueryFailure::without_receipt(super::expired()))
+            }
+            CursorState::GovernedMaterialized(_) => {
+                Err(super::super::QueryFailure::without_receipt(super::expired()))
+            }
         }
     }
 
@@ -255,7 +267,7 @@ impl Database {
             _continuation_newly_published: false,
             _predecessor: None,
         };
-        let retained = memory.admit_response(&response)?;
+        let retained = memory.admit_page_response(&response)?;
         response.receipt.result_admitted_bytes = memory.bytes();
         response.receipt.result_retained_bytes = retained;
         response._result_memory = Some(memory.finish());
@@ -272,9 +284,13 @@ impl Database {
                 .rollback_successor(response._predecessor.as_deref(), token);
         }
     }
+
+    pub(crate) fn cancel_query_page_session(&self, token: &str) {
+        self.query_pages.rollback_successor(None, token);
+    }
 }
 
-fn validate_page_rows(page_rows: usize, maximum: usize) -> Result<()> {
+pub(super) fn validate_page_rows(page_rows: usize, maximum: usize) -> Result<()> {
     if page_rows == 0 || page_rows > maximum {
         return Err(invalid_request(format!(
             "page_rows must be within 1..{maximum}"

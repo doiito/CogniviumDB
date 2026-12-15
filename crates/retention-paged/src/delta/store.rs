@@ -1,5 +1,5 @@
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{RwLock, TryLockError};
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, TryLockError};
 
 use cognivium_common::{
     Deadline, MemoryReservation, MemoryUsage, ResourceBudget, Result, SharedMemoryBudget,
@@ -9,11 +9,13 @@ use cognivium_types::CommitSeq;
 
 use crate::format::{RetentionKey, RetentionTable};
 use cognivium_retention_api::delta::{
-    PreparedRetentionDeltaBatch, RetentionDeltaLineage, RetentionDeltaTarget, validate_record,
+    PreparedRetentionDeltaBatch, RetentionDeltaLineage, RetentionDeltaPublication,
+    RetentionDeltaTarget, validate_record,
 };
 
 use super::config::{RetentionDeltaConfig, contract, corrupt, limit};
 use super::model::RetentionDeltaBatch;
+use super::publication::{PublicationState, WriterPermit, build_shadow, prepare};
 use super::state::{RetentionDeltaSnapshot, RetentionDeltaState};
 
 #[derive(Debug)]
@@ -22,8 +24,7 @@ pub struct RetentionDeltaStore {
     config: RetentionDeltaConfig,
     parent_memory: SharedMemoryBudget,
     memory: SharedMemoryBudget,
-    watermark: AtomicU64,
-    state: RwLock<RetentionDeltaState>,
+    publication: Arc<PublicationState>,
 }
 
 impl RetentionDeltaStore {
@@ -34,15 +35,12 @@ impl RetentionDeltaStore {
     ) -> Result<Self> {
         config.validate()?;
         let memory = parent_memory.child(config.maximum_overlay_bytes);
+        let publication = PublicationState::new(base_seq, &memory)?;
         Ok(Self {
             base_seq,
             config,
             parent_memory: parent_memory.clone(),
-            watermark: AtomicU64::new(base_seq.0),
-            state: RwLock::new(RetentionDeltaState::empty(
-                RetentionDeltaLineage::initial(base_seq),
-                memory.clone(),
-            )),
+            publication,
             memory,
         })
     }
@@ -60,7 +58,7 @@ impl RetentionDeltaStore {
     }
 
     pub fn watermark(&self) -> CommitSeq {
-        CommitSeq(self.watermark.load(Ordering::Acquire))
+        CommitSeq(self.publication.watermark.load(Ordering::Acquire))
     }
 
     pub fn config(&self) -> RetentionDeltaConfig {
@@ -100,29 +98,14 @@ impl RetentionDeltaStore {
         if batch.len() > self.config.maximum_batch_mutations {
             return Err(limit("retention delta batch exceeds its mutation limit"));
         }
+        let _writer = WriterPermit::acquire(&self.publication, deadline)?;
         let mut current = self.write_for(deadline)?;
-        let next_lineage = current.lineage().advance(&batch, deadline)?;
         let commit_seq = batch.commit_seq();
-        let mut final_entries = current.len();
-        let mut shadow = current.clone();
-        batch.visit_owned(|table, key, record, heap_bytes| {
-            deadline.check()?;
-            if shadow.table(table).get(&key).is_none() {
-                final_entries = final_entries
-                    .checked_add(1)
-                    .ok_or_else(|| limit("retention delta entry count overflow"))?;
-                if final_entries > self.config.maximum_entries {
-                    return Err(limit("retention delta overlay exceeds its entry limit"));
-                }
-            }
-            shadow
-                .table_mut(table)
-                .try_insert_with(key, heap_bytes, || record)
-        })?;
-        deadline.check()?;
-        shadow.set_lineage(next_lineage);
+        let shadow = build_shadow(current.clone(), batch, self.config, deadline)?;
         *current = shadow;
-        self.watermark.store(commit_seq.0, Ordering::Release);
+        self.publication
+            .watermark
+            .store(commit_seq.0, Ordering::Release);
         Ok(commit_seq)
     }
 
@@ -188,7 +171,8 @@ impl RetentionDeltaStore {
     }
 
     fn read(&self) -> Result<std::sync::RwLockReadGuard<'_, RetentionDeltaState>> {
-        self.state
+        self.publication
+            .state
             .read()
             .map_err(|_| StableError::new("LOCK_POISONED", "retention delta lock poisoned"))
     }
@@ -202,21 +186,25 @@ impl RetentionDeltaStore {
         // unbounded wait; finite candidate work retains nonblocking admission.
         if deadline == Deadline::unbounded() {
             return self
+                .publication
                 .state
                 .write()
                 .map_err(|_| StableError::new("LOCK_POISONED", "retention delta lock poisoned"));
         }
         deadline.check()?;
-        self.state.try_write().map_err(|error| match error {
-            TryLockError::WouldBlock => StableError {
-                code: "RETENTION_DELTA_BUSY".into(),
-                message: "retention delta is busy".into(),
-                retryable: true,
-            },
-            TryLockError::Poisoned(_) => {
-                StableError::new("LOCK_POISONED", "retention delta lock poisoned")
-            }
-        })
+        self.publication
+            .state
+            .try_write()
+            .map_err(|error| match error {
+                TryLockError::WouldBlock => StableError {
+                    code: "RETENTION_DELTA_BUSY".into(),
+                    message: "retention delta is busy".into(),
+                    retryable: true,
+                },
+                TryLockError::Poisoned(_) => {
+                    StableError::new("LOCK_POISONED", "retention delta lock poisoned")
+                }
+            })
     }
 }
 
@@ -235,6 +223,19 @@ impl RetentionDeltaTarget for RetentionDeltaStore {
     }
     fn maximum_batch_mutations(&self) -> usize {
         self.config.maximum_batch_mutations
+    }
+    fn prepare_publication(
+        &self,
+        batch: PreparedRetentionDeltaBatch,
+        deadline: Deadline,
+    ) -> Result<Box<dyn RetentionDeltaPublication>> {
+        prepare(
+            &self.publication,
+            &self.parent_memory,
+            self.config,
+            batch,
+            deadline,
+        )
     }
     fn apply_prepared(
         &self,

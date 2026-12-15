@@ -6,10 +6,21 @@ use cognivium_common::{Digest, Result, StableError};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+mod authorization;
+mod membership;
+pub use authorization::{
+    MAX_QUERY_AUTHORIZATION_FIELDS, QUERY_AUTHORIZATION_PROFILE, QueryAuthorizationPlan,
+    QueryAuthorizationTarget, QueryRelationshipAuthorization, QueryRelationshipDirection,
+};
+
+#[cfg(test)]
+mod authorization_tests;
+
 const MAX_QUERY_BYTES: usize = 65_536;
 const MAX_TOKENS: usize = 2_048;
 pub const MAX_QUERY_ROWS: usize = 10_000;
 pub const MAX_QUERY_SKIP: usize = 1_000_000;
+const MAX_TRUSTED_ID_PREFIX_BYTES: usize = 128;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -27,10 +38,65 @@ pub enum EntityKind {
     Evidence,
 }
 
+/// Stable scalar/wire representation for a field in the governed Claim
+/// query surface. JSON fields retain their canonical JSON representation and
+/// do not acquire an artificial ordering.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClaimQueryFieldType {
+    Utf8,
+    Float64,
+    Int64,
+    UInt64,
+    Json,
+}
+
+/// Fixed fields emitted by the durable `Claim` model. Dynamic
+/// `attr.<name>` fields are validated separately.
+pub const CLAIM_QUERY_FIELDS: [&str; 17] = [
+    "id",
+    "tenant_id",
+    "subject",
+    "predicate",
+    "object",
+    "status",
+    "valid_from",
+    "valid_to",
+    "system_from",
+    "system_to",
+    "evidence_ids",
+    "confidence",
+    "text",
+    "embedding",
+    "observation_id",
+    "attributes",
+    "superseded_by",
+];
+
+/// Returns the governed query type for a fixed or bounded dynamic Claim field.
+pub fn claim_query_field_type(field: &str) -> Option<ClaimQueryFieldType> {
+    Some(match field {
+        "id" | "tenant_id" | "subject" | "predicate" | "status" | "text" | "observation_id"
+        | "superseded_by" => ClaimQueryFieldType::Utf8,
+        "confidence" => ClaimQueryFieldType::Float64,
+        "valid_from" | "valid_to" => ClaimQueryFieldType::Int64,
+        "system_from" | "system_to" => ClaimQueryFieldType::UInt64,
+        "object" | "evidence_ids" | "embedding" | "attributes" => ClaimQueryFieldType::Json,
+        value
+            if value
+                .strip_prefix("attr.")
+                .is_some_and(|name| !name.is_empty() && name.len() <= 256) =>
+        {
+            ClaimQueryFieldType::Json
+        }
+        _ => return None,
+    })
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Expression {
     Parameter(String),
     Literal(Value),
+    List(Vec<Expression>),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -50,6 +116,7 @@ pub enum PredicateOperator {
     GreaterThan,
     GreaterThanOrEqual,
     StartsWith,
+    In,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -218,6 +285,7 @@ pub enum AccessMethod {
     RangeLookup,
     PrefixLookup,
     TemporalLookup,
+    MembershipLookup,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -318,6 +386,7 @@ pub enum PhysicalOperator {
     StreamingCount,
     StableTopWindow,
     StablePagination,
+    MembershipIndexLookup,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -872,6 +941,7 @@ fn estimate_intersection_rows(paths: &[&AccessPathCandidate], authority_rows: u6
 fn access_method_matches(method: AccessMethod, operator: PredicateOperator, value: &Value) -> bool {
     match method {
         AccessMethod::ExactLookup => operator == PredicateOperator::Equal,
+        AccessMethod::MembershipLookup => operator == PredicateOperator::In && value.is_array(),
         AccessMethod::RangeLookup => {
             (value.is_string() || value.is_number())
                 && matches!(
@@ -892,6 +962,7 @@ fn access_method_matches(method: AccessMethod, operator: PredicateOperator, valu
 const fn access_operator(method: AccessMethod) -> PhysicalOperator {
     match method {
         AccessMethod::ExactLookup => PhysicalOperator::ExactIndexLookup,
+        AccessMethod::MembershipLookup => PhysicalOperator::MembershipIndexLookup,
         AccessMethod::RangeLookup => PhysicalOperator::RangeIndexLookup,
         AccessMethod::PrefixLookup => PhysicalOperator::PrefixIndexLookup,
         AccessMethod::TemporalLookup => PhysicalOperator::TemporalIndexLookup,
@@ -921,6 +992,69 @@ pub fn compile(
 ) -> Result<(BoundQuery, LogicalPlan)> {
     let ast = Parser::new(lex(query)?)?.parse()?;
     let bound = bind(ast, parameters, durable_head, default_valid_time, max_rows)?;
+    let plan = plan(&bound)?;
+    Ok((bound, plan))
+}
+
+/// Compile a previously valid request under an additional trusted row cap.
+/// The caller's LIMIT is validated against its original budget first; the
+/// extra cap can only reduce the bound result limit before planning.
+pub fn compile_with_row_cap(
+    query: &str,
+    parameters: &BTreeMap<String, Value>,
+    durable_head: u64,
+    default_valid_time: i64,
+    max_rows: usize,
+    trusted_cap: usize,
+) -> Result<(BoundQuery, LogicalPlan)> {
+    compile_with_row_cap_and_primary_id_prefix(
+        query,
+        parameters,
+        durable_head,
+        default_valid_time,
+        max_rows,
+        trusted_cap,
+        None,
+    )
+}
+
+/// Conjoin an operator-verified predicate before authorization and planning.
+/// This is an internal trust-boundary API; the prefix must not come from a
+/// client request. The original LIMIT is validated before the trusted cap.
+pub fn compile_with_row_cap_and_primary_id_prefix(
+    query: &str,
+    parameters: &BTreeMap<String, Value>,
+    durable_head: u64,
+    default_valid_time: i64,
+    max_rows: usize,
+    trusted_cap: usize,
+    primary_id_prefix: Option<&str>,
+) -> Result<(BoundQuery, LogicalPlan)> {
+    if trusted_cap == 0 || trusted_cap > max_rows {
+        return Err(error("INVALID_BUDGET", "trusted row cap is invalid"));
+    }
+    let ast = Parser::new(lex(query)?)?.parse()?;
+    let mut bound = bind(ast, parameters, durable_head, default_valid_time, max_rows)?;
+    bound.limit = bound.limit.min(trusted_cap);
+    if let Some(prefix) = primary_id_prefix {
+        if prefix.is_empty()
+            || prefix.len() > MAX_TRUSTED_ID_PREFIX_BYTES
+            || prefix.trim() != prefix
+            || prefix.chars().any(char::is_control)
+        {
+            return Err(error(
+                "INVALID_HOOK_PREDICATE",
+                "trusted ID prefix is invalid",
+            ));
+        }
+        validate_field(bound.entity, "id")?;
+        bound.predicates.push(BoundPredicate {
+            alias: bound.primary_alias.clone(),
+            field: "id".into(),
+            operator: PredicateOperator::StartsWith,
+            value: Value::String(prefix.to_owned()),
+        });
+    }
     let plan = plan(&bound)?;
     Ok((bound, plan))
 }
@@ -981,6 +1115,7 @@ fn bind(
     skip.checked_add(requested_limit)
         .ok_or_else(|| error("INVALID_PAGINATION", "skip plus limit overflowed"))?;
     let mut predicates = Vec::with_capacity(ast.predicates.len());
+    let mut membership = membership::MembershipBudget::default();
     for predicate in &ast.predicates {
         let entity = entity_for_alias(&ast, &predicate.alias)?;
         validate_field(entity, &predicate.field)?;
@@ -988,10 +1123,13 @@ fn bind(
             alias: predicate.alias.clone(),
             field: predicate.field.clone(),
             operator: predicate.operator,
-            value: validate_predicate_value(
-                predicate.operator,
-                resolve(&predicate.value, parameters)?,
-            )?,
+            value: if predicate.operator == PredicateOperator::In {
+                membership.bind(entity, &predicate.field, &predicate.value, parameters)?
+            } else {
+                let value = resolve(&predicate.value, parameters)?;
+                validate_predicate_value(entity, &predicate.field, predicate.operator, value)?;
+                value.clone()
+            },
         });
     }
     let mut projections = Vec::new();
@@ -1039,7 +1177,16 @@ fn bind(
     }
     let mut order_by = Vec::with_capacity(ast.order_by.len());
     for sort in &ast.order_by {
-        validate_field(entity_for_alias(&ast, &sort.alias)?, &sort.field)?;
+        let entity = entity_for_alias(&ast, &sort.alias)?;
+        validate_field(entity, &sort.field)?;
+        if entity == EntityKind::Claim
+            && claim_query_field_type(&sort.field) == Some(ClaimQueryFieldType::Json)
+        {
+            return Err(error(
+                "INVALID_ORDER_BY",
+                "Claim JSON fields do not define an ordering",
+            ));
+        }
         if !output.iter().any(|projection| {
             matches!(projection, BoundProjection::Field { alias, field } if alias == &sort.alias && field == &sort.field)
         }) {
@@ -1085,6 +1232,7 @@ fn bind(
 }
 
 fn plan(query: &BoundQuery) -> Result<LogicalPlan> {
+    let authorization = query.authorization_plan()?;
     let scan = match query.entity {
         EntityKind::Claim => LogicalOperator::ClaimCurrentScan,
         EntityKind::Resource => LogicalOperator::ResourceScan,
@@ -1145,6 +1293,7 @@ fn plan(query: &BoundQuery) -> Result<LogicalPlan> {
         &query.order_by,
         query.skip,
         query.limit,
+        authorization.digest(),
         &operators,
     ))
     .map_err(|_| error("PLAN_SERIALIZATION", "logical plan serialization failed"))?;
@@ -1167,17 +1316,7 @@ fn entity_for_alias(ast: &QueryAst, alias: &str) -> Result<EntityKind> {
 
 fn validate_field(entity: EntityKind, field: &str) -> Result<()> {
     let valid = match entity {
-        EntityKind::Claim => matches!(
-            field,
-            "id" | "subject"
-                | "predicate"
-                | "object"
-                | "status"
-                | "valid_from"
-                | "valid_to"
-                | "system_from"
-                | "system_to"
-        ),
+        EntityKind::Claim => claim_query_field_type(field).is_some(),
         EntityKind::Resource => {
             matches!(
                 field,
@@ -1208,10 +1347,14 @@ fn validate_field(entity: EntityKind, field: &str) -> Result<()> {
     }
 }
 
-fn resolve(expression: &Expression, parameters: &BTreeMap<String, Value>) -> Result<Value> {
+fn resolve<'a>(
+    expression: &'a Expression,
+    parameters: &'a BTreeMap<String, Value>,
+) -> Result<&'a Value> {
     match expression {
-        Expression::Literal(value) => Ok(value.clone()),
-        Expression::Parameter(name) => parameters.get(name).cloned().ok_or_else(|| {
+        Expression::Literal(value) => Ok(value),
+        Expression::List(_) => Err(error("PARAMETER_TYPE", "expected a scalar expression")),
+        Expression::Parameter(name) => parameters.get(name).ok_or_else(|| {
             error(
                 "MISSING_PARAMETER",
                 format!("parameter ${name} is required"),
@@ -1220,9 +1363,61 @@ fn resolve(expression: &Expression, parameters: &BTreeMap<String, Value>) -> Res
     }
 }
 
-fn validate_predicate_value(operator: PredicateOperator, value: Value) -> Result<Value> {
+fn validate_predicate_value(
+    entity: EntityKind,
+    field: &str,
+    operator: PredicateOperator,
+    value: &Value,
+) -> Result<()> {
+    if entity == EntityKind::Claim {
+        let field_type = claim_query_field_type(field)
+            .ok_or_else(|| error("UNKNOWN_FIELD", "Claim query field is unavailable"))?;
+        let equal_null = operator == PredicateOperator::Equal && value.is_null();
+        let compatible = equal_null
+            || match (field_type, operator) {
+                (ClaimQueryFieldType::Utf8, PredicateOperator::Equal)
+                | (ClaimQueryFieldType::Utf8, PredicateOperator::StartsWith)
+                | (ClaimQueryFieldType::Utf8, PredicateOperator::LessThan)
+                | (ClaimQueryFieldType::Utf8, PredicateOperator::LessThanOrEqual)
+                | (ClaimQueryFieldType::Utf8, PredicateOperator::GreaterThan)
+                | (ClaimQueryFieldType::Utf8, PredicateOperator::GreaterThanOrEqual) => {
+                    value.is_string()
+                }
+                (ClaimQueryFieldType::Float64, PredicateOperator::Equal)
+                | (ClaimQueryFieldType::Float64, PredicateOperator::LessThan)
+                | (ClaimQueryFieldType::Float64, PredicateOperator::LessThanOrEqual)
+                | (ClaimQueryFieldType::Float64, PredicateOperator::GreaterThan)
+                | (ClaimQueryFieldType::Float64, PredicateOperator::GreaterThanOrEqual) => {
+                    value.as_f64().is_some()
+                }
+                (ClaimQueryFieldType::Int64, PredicateOperator::Equal)
+                | (ClaimQueryFieldType::Int64, PredicateOperator::LessThan)
+                | (ClaimQueryFieldType::Int64, PredicateOperator::LessThanOrEqual)
+                | (ClaimQueryFieldType::Int64, PredicateOperator::GreaterThan)
+                | (ClaimQueryFieldType::Int64, PredicateOperator::GreaterThanOrEqual) => {
+                    value.as_i64().is_some()
+                }
+                (ClaimQueryFieldType::UInt64, PredicateOperator::Equal)
+                | (ClaimQueryFieldType::UInt64, PredicateOperator::LessThan)
+                | (ClaimQueryFieldType::UInt64, PredicateOperator::LessThanOrEqual)
+                | (ClaimQueryFieldType::UInt64, PredicateOperator::GreaterThan)
+                | (ClaimQueryFieldType::UInt64, PredicateOperator::GreaterThanOrEqual) => {
+                    value.as_u64().is_some()
+                }
+                (ClaimQueryFieldType::Json, PredicateOperator::Equal) => true,
+                _ => false,
+            };
+        if !compatible {
+            return Err(error(
+                "PARAMETER_TYPE",
+                "Claim predicate value or operator is incompatible with its field",
+            ));
+        }
+        return Ok(());
+    }
     let valid = match operator {
         PredicateOperator::Equal => true,
+        PredicateOperator::In => false,
         PredicateOperator::StartsWith => value.is_string(),
         PredicateOperator::LessThan
         | PredicateOperator::LessThanOrEqual
@@ -1230,7 +1425,7 @@ fn validate_predicate_value(operator: PredicateOperator, value: Value) -> Result
         | PredicateOperator::GreaterThanOrEqual => value.is_string() || value.is_number(),
     };
     if valid {
-        Ok(value)
+        Ok(())
     } else {
         Err(error(
             "PARAMETER_TYPE",
@@ -1554,6 +1749,8 @@ impl Parser {
                     PredicateOperator::GreaterThan
                 } else if self.consume(Token::GreaterThanOrEqual) {
                     PredicateOperator::GreaterThanOrEqual
+                } else if self.consume_word("IN") {
+                    PredicateOperator::In
                 } else if self.consume_word("STARTS") {
                     self.expect_word("WITH")?;
                     PredicateOperator::StartsWith
@@ -1564,7 +1761,11 @@ impl Parser {
                     alias: owner,
                     field,
                     operator,
-                    value: self.expression()?,
+                    value: if operator == PredicateOperator::In {
+                        self.membership_expression()?
+                    } else {
+                        self.expression()?
+                    },
                 });
                 if !self.consume_word("AND") {
                     break;
@@ -1737,6 +1938,99 @@ fn error(code: impl Into<String>, message: impl Into<String>) -> StableError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trusted_row_cap_shrinks_a_valid_limit_before_planning() {
+        let text = "MATCH (r:Resource) RETURN r.id LIMIT 5";
+        let (baseline, original_plan) = compile(text, &BTreeMap::new(), 7, 1, 5).unwrap();
+        let (capped, capped_plan) =
+            compile_with_row_cap(text, &BTreeMap::new(), 7, 1, 5, 2).unwrap();
+        assert_eq!((baseline.limit, capped.limit), (5, 2));
+        assert_ne!(original_plan.digest, capped_plan.digest);
+        assert!(compile_with_row_cap(text, &BTreeMap::new(), 7, 1, 5, 0).is_err());
+        assert!(compile_with_row_cap(text, &BTreeMap::new(), 7, 1, 5, 6).is_err());
+        assert!(compile_with_row_cap(text, &BTreeMap::new(), 7, 1, 4, 2).is_err());
+    }
+
+    #[test]
+    fn trusted_primary_id_prefix_enters_authorization_and_plan_before_execution() {
+        for text in [
+            "MATCH (r:Resource) RETURN r.id LIMIT 5",
+            "MATCH (c:Claim) RETURN COUNT(*) LIMIT 5",
+            "MATCH (c:Claim)-[:OBJECT]->(r:Resource) RETURN c.id, r.id LIMIT 5",
+        ] {
+            let (baseline, original) =
+                compile_with_row_cap(text, &BTreeMap::new(), 7, 1, 5, 3).unwrap();
+            let (rewritten, plan) = compile_with_row_cap_and_primary_id_prefix(
+                text,
+                &BTreeMap::new(),
+                7,
+                1,
+                5,
+                3,
+                Some("approved:"),
+            )
+            .unwrap();
+            assert_eq!(rewritten.limit, 3);
+            assert_eq!(rewritten.predicates.len(), baseline.predicates.len() + 1);
+            assert_eq!(
+                rewritten.predicates.last().unwrap().alias,
+                rewritten.primary_alias
+            );
+            assert_eq!(rewritten.predicates.last().unwrap().field, "id");
+            assert_eq!(
+                rewritten.predicates.last().unwrap().operator,
+                PredicateOperator::StartsWith
+            );
+            assert_eq!(
+                rewritten.predicates.last().unwrap().value,
+                Value::String("approved:".into())
+            );
+            assert_ne!(plan.digest, original.digest);
+            let authorization = rewritten.authorization_plan().unwrap();
+            let primary = authorization
+                .targets()
+                .iter()
+                .find(|target| target.alias() == rewritten.primary_alias)
+                .unwrap();
+            assert!(primary.fields().iter().any(|field| field == "id"));
+            if rewritten.aggregate_count {
+                assert!(
+                    !baseline.authorization_plan().unwrap().targets()[0]
+                        .fields()
+                        .iter()
+                        .any(|field| field == "id")
+                );
+            }
+        }
+        let text = "MATCH (r:Resource) RETURN r.id LIMIT 5";
+        for prefix in ["", " invalid", "invalid ", "bad\nvalue", &"x".repeat(129)] {
+            assert!(
+                compile_with_row_cap_and_primary_id_prefix(
+                    text,
+                    &BTreeMap::new(),
+                    7,
+                    1,
+                    5,
+                    3,
+                    Some(prefix)
+                )
+                .is_err()
+            );
+        }
+        assert!(
+            compile_with_row_cap_and_primary_id_prefix(
+                text,
+                &BTreeMap::new(),
+                7,
+                1,
+                4,
+                3,
+                Some("approved:")
+            )
+            .is_err()
+        );
+    }
 
     #[test]
     fn compiles_parameterized_bitemporal_claim_query() {
@@ -2014,6 +2308,110 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn complete_claim_schema_binds_exact_fields_and_types() {
+        let projection = CLAIM_QUERY_FIELDS
+            .iter()
+            .map(|field| format!("c.{field}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let (query, _) = compile(
+            &format!("MATCH (c:Claim) RETURN {projection} LIMIT 1"),
+            &BTreeMap::new(),
+            7,
+            1,
+            1,
+        )
+        .unwrap();
+        assert_eq!(
+            query.projections,
+            CLAIM_QUERY_FIELDS.map(str::to_owned).to_vec()
+        );
+        let authorization = query.authorization_plan().unwrap();
+        let target = authorization
+            .targets()
+            .iter()
+            .find(|target| target.alias() == "c")
+            .unwrap();
+        let mut expected = CLAIM_QUERY_FIELDS.map(str::to_owned).to_vec();
+        expected.sort();
+        assert_eq!(target.fields(), expected);
+
+        let parameters = BTreeMap::from([
+            ("text".into(), serde_json::json!("prefix")),
+            ("valid".into(), serde_json::json!(-10)),
+            ("system".into(), serde_json::json!(9)),
+            ("vector".into(), serde_json::json!([0.25, 0.75])),
+            ("attribute".into(), serde_json::json!({"level":2})),
+            ("none".into(), Value::Null),
+        ]);
+        let (typed, _) = compile(
+            "MATCH (c:Claim) WHERE c.text STARTS WITH $text AND c.valid_from >= $valid AND c.system_from <= $system AND c.embedding = $vector AND c.attr.risk = $attribute AND c.superseded_by = $none RETURN c.id, c.attr.risk LIMIT 1",
+            &parameters,
+            7,
+            1,
+            1,
+        )
+        .unwrap();
+        let target = typed.authorization_plan().unwrap();
+        let fields = target.targets()[0].fields();
+        for field in [
+            "attr.risk",
+            "embedding",
+            "id",
+            "superseded_by",
+            "system_from",
+            "text",
+            "valid_from",
+        ] {
+            assert!(fields.iter().any(|value| value == field), "{field}");
+        }
+
+        for (cypher, parameter) in [
+            (
+                "MATCH (c:Claim) WHERE c.text = $value RETURN c.id",
+                serde_json::json!(1),
+            ),
+            (
+                "MATCH (c:Claim) WHERE c.valid_from >= $value RETURN c.id",
+                serde_json::json!(1.5),
+            ),
+            (
+                "MATCH (c:Claim) WHERE c.system_from >= $value RETURN c.id",
+                serde_json::json!(-1),
+            ),
+            (
+                "MATCH (c:Claim) WHERE c.embedding > $value RETURN c.id",
+                serde_json::json!([0.25]),
+            ),
+            (
+                "MATCH (c:Claim) WHERE c.attr.risk STARTS WITH $value RETURN c.id",
+                serde_json::json!("high"),
+            ),
+        ] {
+            assert!(matches!(
+                compile(
+                    cypher,
+                    &BTreeMap::from([("value".into(), parameter)]),
+                    7,
+                    1,
+                    1,
+                ),
+                Err(error) if error.code == "PARAMETER_TYPE"
+            ));
+        }
+        assert!(matches!(
+            compile(
+                "MATCH (c:Claim) RETURN c.embedding ORDER BY c.embedding LIMIT 1",
+                &BTreeMap::new(),
+                7,
+                1,
+                1,
+            ),
+            Err(error) if error.code == "INVALID_ORDER_BY"
+        ));
     }
 
     #[test]

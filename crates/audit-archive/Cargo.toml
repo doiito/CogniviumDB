@@ -1,0 +1,25 @@
+[package]
+name = "cognivium-audit-archive"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98.1"
+license = "Apache-2.0"
+description = "Independent append-only staging archive for CogniviumDB audit pages"
+
+[dependencies]
+blake3 = "1.8.5"
+clap = { version = "4.6.6", features = ["derive"] }
+cognivium-client = { path = "../client" }
+cognivium-file-lock = { path = "../file-lock" }
+cognivium-private-file = { path = "../private-file" }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json.workspace = true
+rustix = { version = "1.1.4", features = ["process"] }
+thiserror = "2.0.20"
+tokio = { version = "1.53.1", features = ["macros", "rt-multi-thread"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"
+
+[lints]
+workspace = true

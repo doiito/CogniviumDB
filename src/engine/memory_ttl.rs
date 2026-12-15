@@ -1,12 +1,15 @@
 use std::ops::Bound;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+use super::state::MemoryStateAdmission;
 use super::*;
 
 const INTERNAL_TTL_IDEMPOTENCY_PREFIX: &str = "__cognivium_internal/memory_ttl/v1/";
 const REQUEST_DIGEST_DOMAIN: &[u8] = b"cognivium.memory.ttl.request.v2\0";
 const CANDIDATE_DIGEST_DOMAIN: &[u8] = b"cognivium.memory.ttl.candidates.v2\0";
 const BATCH_ID_DOMAIN: &[u8] = b"cognivium.memory.ttl.batch.v2\0";
+const TTL_PLAN_FIXED_BYTES: usize = 64 * 1024;
+const TTL_PLAN_BYTES_PER_CANDIDATE: usize = 4 * MAX_IDENTIFIER_BYTES + 2 * 1024;
 
 #[derive(Debug, Clone)]
 pub(super) struct ExpiryCandidate {
@@ -32,6 +35,27 @@ impl ExpiryCandidate {
     }
 }
 
+pub(super) enum MemoryTtlReapPlan {
+    Replay(MemoryTtlReapResponse),
+    Commit(Box<PlannedMemoryTtlBatch>),
+}
+
+pub(super) struct PlannedMemoryTtlBatch {
+    record: IntegrationRecord,
+    _planning_memory: Option<cognivium_common::MemoryReservation>,
+}
+
+impl PlannedMemoryTtlBatch {
+    pub(super) fn into_parts(
+        self,
+    ) -> (
+        IntegrationRecord,
+        Option<cognivium_common::MemoryReservation>,
+    ) {
+        (self.record, self._planning_memory)
+    }
+}
+
 impl Database {
     pub fn reap_expired_memories(
         &self,
@@ -53,131 +77,52 @@ impl Database {
         idempotency_key: &str,
         request: &MemoryTtlReapRequest,
     ) -> Result<MemoryTtlReapResponse> {
-        validate_integration_identity(tenant, idempotency_key)?;
         let now = now_millis();
-        request.validate(now).map_err(resource_error)?;
-        let request_digest = request_digest(tenant, request);
-        let started = Instant::now();
-        let deadline = Duration::from_millis(request.deadline_ms);
+        let deadline = Deadline::after(Duration::from_millis(request.deadline_ms));
         let _commit_guard = self.lock_commit()?;
         let state = self.state.read().map_err(lock_error)?;
-
-        let replay_key = (tenant.to_owned(), idempotency_key.to_owned());
-        if let Some(receipt) = state.resource.memory_ttl_idempotency.get(&replay_key) {
-            if receipt.request_digest != request_digest {
-                return Err(Error::Conflict(
-                    "memory TTL idempotency key was used with a different request".into(),
-                ));
-            }
-            let mut response = receipt.response.clone();
-            response.idempotent_replay = true;
-            return Ok(response);
-        }
-        if state
-            .resource
-            .integration_idempotency
-            .contains_key(&replay_key)
-        {
-            return Err(Error::Conflict(
-                "memory TTL idempotency key belongs to another operation".into(),
-            ));
-        }
-        if started.elapsed() >= deadline {
-            return Err(Error::DeadlineExceeded);
-        }
-
-        let cutoff = request.cutoff.unwrap_or(now);
-        let (candidates, has_more) = select_expired_memory_candidates_from_state(
+        let plan = plan_expired_memory_reap(
             &state,
             tenant,
-            cutoff,
-            request.after.as_ref(),
-            request.max_items,
-        )?;
-        let transitions = candidates
-            .iter()
-            .map(ExpiryCandidate::transition)
-            .collect::<Vec<_>>();
-        let next_after = has_more
-            .then(|| candidates.last().map(ExpiryCandidate::cursor))
-            .flatten();
-        let candidate_digest = candidate_digest(cutoff, &transitions);
-        let batch_id = batch_id(
-            tenant,
             idempotency_key,
-            &request_digest,
-            &candidate_digest,
-            cutoff,
-            next_after.as_ref(),
-        );
-        let seq = next_sequence(&state)?;
-        let max_items = u32::try_from(request.max_items)
-            .map_err(|_| Error::InvalidInput("memory TTL max_items exceeds u32".into()))?;
+            request,
+            now,
+            deadline,
+            None,
+        )?;
         drop(state);
-
-        let committed_at = now_millis().max(cutoff);
-        let batch = MemoryExpiryBatch {
-            batch_id: batch_id.clone(),
-            request_digest: request_digest.clone(),
-            candidate_digest: candidate_digest.clone(),
-            requested_cutoff: request.cutoff,
-            cutoff,
-            after: request.after.clone(),
-            max_items,
-            deadline_ms: request.deadline_ms,
-            transitions,
-            next_after,
+        let plan = match plan {
+            MemoryTtlReapPlan::Replay(response) => return Ok(response),
+            MemoryTtlReapPlan::Commit(plan) => *plan,
         };
-        let audit = AuditEvent {
-            id: resource_id(tenant, "audit"),
-            tenant_id: tenant.to_owned(),
-            action: "memory.ttl_batch_reap".into(),
-            subject: "memory-ttl-reaper".into(),
-            object_ids: batch
-                .transitions
-                .iter()
-                .map(|transition| transition.memory_id.clone())
-                .collect(),
-            outcome: "committed".into(),
-            timestamp: committed_at,
-            commit_seq: seq,
+        let (record, _planning_memory) = plan.into_parts();
+        let IntegrationOperation::ExpireMemoryBatch { batch } = &record.operation else {
+            unreachable!("Memory TTL planner returned another operation")
         };
-        let outbox = OutboxEvent {
-            id: resource_id(tenant, "outbox"),
-            tenant_id: tenant.to_owned(),
-            event_type: "memory.expiry_batch_committed".into(),
-            aggregate_id: batch_id,
-            commit_seq: seq,
-            created_at: committed_at,
-        };
-        let record = IntegrationRecord {
-            format_version: 1,
-            commit_seq: seq,
-            committed_at,
-            tenant_id: tenant.to_owned(),
-            idempotency_key: idempotency_key.to_owned(),
-            request_digest: None,
-            operation: IntegrationOperation::ExpireMemoryBatch {
-                batch: Box::new(batch.clone()),
-            },
-            audit: audit.clone(),
-            outbox: Some(outbox),
-        };
-        validate_batch_envelope(&record)?;
-        {
+        let response = response_from_batch(&record, batch);
+        let count = u64::try_from(batch.transitions.len()).unwrap_or(u64::MAX);
+        let cutoff = batch.cutoff;
+        let seq = record.commit_seq;
+        let memory_state_admission = {
             let mut state = self.state.write().map_err(lock_error)?;
-            prevalidate_expiry_batch(&mut state, tenant, &batch)?;
-        }
-        let response = response_from_batch(&record, &batch);
+            hook_rules::validate_business_outbox_route(&state, &record)?;
+            prevalidate_expiry_record(&mut state, &record)?;
+            persistence::prepare_memory_state_admissions(&state, &record)?
+        };
         let durable = DurableRecord::Integration(Box::new(record.clone()));
-        let prepared = self.prepare_storage_record(&durable)?;
-        if started.elapsed() >= deadline {
-            return Err(Error::DeadlineExceeded);
-        }
+        let prepared = self.prepare_storage_record_until(&durable, deadline)?;
+        deadline.check().map_err(resource_error)?;
         self.append_wal_record(&durable)?;
-        self.publish_prepared_record(prepared, seq);
+        self.publish_prepared_record(prepared, seq)?;
         let mut state = self.state.write().map_err(lock_error)?;
-        apply_integration_record(&mut state, record)?;
+        persistence::apply_integration_record_with_admissions(
+            &mut state,
+            record,
+            persistence::IntegrationApplyAdmissions {
+                memory_state: memory_state_admission,
+                ..persistence::IntegrationApplyAdmissions::default()
+            },
+        )?;
         let index_sync_failed = self.synchronize_indexes_after_commit(&state, seq).is_err();
         drop(state);
         let retention_sync_failed = !self.synchronize_retention_after_commit(&durable, seq);
@@ -185,7 +130,6 @@ impl Database {
             self.metrics.ready.store(false, Ordering::Release);
         }
 
-        let count = u64::try_from(batch.transitions.len()).unwrap_or(u64::MAX);
         saturating_add(&self.metrics.memory_ttl_reaper_candidates, count);
         saturating_add(&self.metrics.memory_ttl_reaper_reaped, count);
         self.metrics
@@ -210,12 +154,208 @@ impl Database {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+pub(super) fn plan_expired_memory_reap(
+    state: &State,
+    tenant: &str,
+    idempotency_key: &str,
+    request: &MemoryTtlReapRequest,
+    now: TimestampMillis,
+    deadline: Deadline,
+    memory: Option<&cognivium_common::SharedMemoryBudget>,
+) -> Result<MemoryTtlReapPlan> {
+    validate_integration_identity(tenant, idempotency_key)?;
+    request.validate(now).map_err(resource_error)?;
+    deadline.check().map_err(resource_error)?;
+    let request_digest = request_digest(tenant, request);
+    if let Some(response) =
+        replay_expired_memory_reap(state, tenant, idempotency_key, &request_digest)?
+    {
+        return Ok(MemoryTtlReapPlan::Replay(response));
+    }
+
+    let planning_bytes = ttl_plan_memory_upper_bytes(request.max_items)?;
+    let mut planning_memory = memory
+        .map(|memory| {
+            memory
+                .reserve(planning_bytes)
+                .map_err(|_| Error::Backpressure {
+                    code: "MEMORY_TTL_PLAN_MEMORY".into(),
+                    message: "Memory TTL planning memory unavailable".into(),
+                })
+        })
+        .transpose()?;
+    let cutoff = request.cutoff.unwrap_or(now);
+    let (candidates, has_more) = select_expired_memory_candidates_from_state_with_deadline(
+        state,
+        tenant,
+        cutoff,
+        request.after.as_ref(),
+        request.max_items,
+        Some(deadline),
+    )?;
+    let transitions = candidates
+        .iter()
+        .map(ExpiryCandidate::transition)
+        .collect::<Vec<_>>();
+    let next_after = has_more
+        .then(|| candidates.last().map(ExpiryCandidate::cursor))
+        .flatten();
+    let candidate_digest = candidate_digest(cutoff, &transitions);
+    drop(candidates);
+    let batch_id = batch_id(
+        tenant,
+        idempotency_key,
+        &request_digest,
+        &candidate_digest,
+        cutoff,
+        next_after.as_ref(),
+    );
+    let seq = next_sequence(state)?;
+    let max_items = u32::try_from(request.max_items)
+        .map_err(|_| Error::InvalidInput("memory TTL max_items exceeds u32".into()))?;
+    deadline.check().map_err(resource_error)?;
+    let committed_at = now.max(cutoff);
+    let event = hook_rules::route_memory_expiry_outbox(state, tenant, deadline, committed_at)?;
+    let batch = MemoryExpiryBatch {
+        batch_id: batch_id.clone(),
+        request_digest,
+        candidate_digest,
+        requested_cutoff: request.cutoff,
+        cutoff,
+        after: request.after.clone(),
+        max_items,
+        deadline_ms: request.deadline_ms,
+        transitions,
+        next_after,
+    };
+    let audit = AuditEvent {
+        id: resource_id(tenant, "audit"),
+        tenant_id: tenant.to_owned(),
+        action: "memory.ttl_batch_reap".into(),
+        subject: "memory-ttl-reaper".into(),
+        object_ids: batch
+            .transitions
+            .iter()
+            .map(|transition| transition.memory_id.clone())
+            .collect(),
+        outcome: "committed".into(),
+        timestamp: committed_at,
+        commit_seq: seq,
+        hook: None,
+    };
+    let outbox = OutboxEvent {
+        id: resource_id(tenant, "outbox"),
+        tenant_id: tenant.to_owned(),
+        event_type: "memory.expiry_batch_committed".into(),
+        aggregate_id: batch_id,
+        commit_seq: seq,
+        created_at: committed_at,
+        hook: event,
+    };
+    let record = IntegrationRecord {
+        decoded_memory: None,
+        format_version: if outbox.hook.is_some() { 7 } else { 1 },
+        commit_seq: seq,
+        committed_at,
+        tenant_id: tenant.to_owned(),
+        idempotency_key: idempotency_key.to_owned(),
+        request_digest: None,
+        hook_stamp: None,
+        operation: IntegrationOperation::ExpireMemoryBatch {
+            batch: Box::new(batch),
+        },
+        audit,
+        outbox: Some(outbox),
+    };
+    validate_batch_envelope(&record)?;
+    if let Some(owner) = planning_memory.as_mut() {
+        let retained_candidates = match &record.operation {
+            IntegrationOperation::ExpireMemoryBatch { batch } => batch.transitions.len(),
+            _ => unreachable!("Memory TTL planner returned another operation"),
+        };
+        let released_candidates = request
+            .max_items
+            .checked_add(1)
+            .and_then(|reserved| reserved.checked_sub(retained_candidates))
+            .and_then(|released| released.checked_mul(TTL_PLAN_BYTES_PER_CANDIDATE))
+            .ok_or_else(|| Error::Backpressure {
+                code: "MEMORY_TTL_PLAN_MEMORY".into(),
+                message: "Memory TTL retained planning bound exceeds address space".into(),
+            })?;
+        owner
+            .shrink(released_candidates)
+            .map_err(|_| Error::Backpressure {
+                code: "MEMORY_TTL_PLAN_MEMORY".into(),
+                message: "Memory TTL planning reservation could not be resized".into(),
+            })?;
+    }
+    Ok(MemoryTtlReapPlan::Commit(Box::new(PlannedMemoryTtlBatch {
+        record,
+        _planning_memory: planning_memory,
+    })))
+}
+
+pub(super) fn replay_expired_memory_reap(
+    state: &State,
+    tenant: &str,
+    idempotency_key: &str,
+    expected_request_digest: &str,
+) -> Result<Option<MemoryTtlReapResponse>> {
+    let replay_key = (tenant.to_owned(), idempotency_key.to_owned());
+    if let Some(receipt) = state.resource.memory_ttl_idempotency.get(&replay_key) {
+        if receipt.request_digest != expected_request_digest {
+            return Err(Error::Conflict(
+                "memory TTL idempotency key was used with a different request".into(),
+            ));
+        }
+        let mut response = receipt.response.clone();
+        response.idempotent_replay = true;
+        return Ok(Some(response));
+    }
+    if state
+        .resource
+        .integration_idempotency
+        .contains_key(&replay_key)
+    {
+        return Err(Error::Conflict(
+            "memory TTL idempotency key belongs to another operation".into(),
+        ));
+    }
+    Ok(None)
+}
+
+pub(super) fn ttl_plan_memory_upper_bytes(max_items: usize) -> Result<usize> {
+    max_items
+        .checked_add(1)
+        .and_then(|items| items.checked_mul(TTL_PLAN_BYTES_PER_CANDIDATE))
+        .and_then(|bytes| bytes.checked_add(TTL_PLAN_FIXED_BYTES))
+        .ok_or_else(|| Error::Backpressure {
+            code: "MEMORY_TTL_PLAN_MEMORY".into(),
+            message: "Memory TTL planning bound exceeds address space".into(),
+        })
+}
+
+#[cfg(test)]
 fn select_expired_memory_candidates_from_state(
     state: &State,
     tenant: &str,
     cutoff: TimestampMillis,
     after: Option<&MemoryExpiryCursor>,
     max_items: usize,
+) -> Result<(Vec<ExpiryCandidate>, bool)> {
+    select_expired_memory_candidates_from_state_with_deadline(
+        state, tenant, cutoff, after, max_items, None,
+    )
+}
+
+fn select_expired_memory_candidates_from_state_with_deadline(
+    state: &State,
+    tenant: &str,
+    cutoff: TimestampMillis,
+    after: Option<&MemoryExpiryCursor>,
+    max_items: usize,
+    deadline: Option<Deadline>,
 ) -> Result<(Vec<ExpiryCandidate>, bool)> {
     let start = after.map_or_else(
         || Bound::Included((tenant.to_owned(), i64::MIN, String::new())),
@@ -244,6 +384,11 @@ fn select_expired_memory_candidates_from_state(
         .memory_expirations
         .range((start, Bound::Unbounded))
     {
+        if candidates.len() % 64 == 0
+            && let Some(deadline) = deadline
+        {
+            deadline.check().map_err(resource_error)?;
+        }
         if candidate_tenant != tenant || *expires_at > cutoff {
             break;
         }
@@ -305,7 +450,13 @@ pub(super) fn validate_batch_envelope(record: &IntegrationRecord) -> Result<()> 
             "memory TTL batch is missing its outbox event",
         ));
     };
-    if record.format_version != 1
+    let hook_format_valid = record.hook_stamp.is_none()
+        && record.audit.hook.is_none()
+        && matches!(
+            (record.format_version, outbox.hook.as_ref()),
+            (1, None) | (7, Some(_))
+        );
+    if !hook_format_valid
         || record.tenant_id.trim().is_empty()
         || record.idempotency_key.trim().is_empty()
         || record.idempotency_key.len() > 512
@@ -382,25 +533,54 @@ fn validate_batch_shape(batch: &MemoryExpiryBatch) -> Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
 pub(super) fn apply_expiry_batch(
     state: &mut State,
     tenant: &str,
     commit_seq: u64,
     batch: &MemoryExpiryBatch,
 ) -> Result<()> {
-    prevalidate_expiry_batch(state, tenant, batch)?;
+    let admissions = prepare_state_admissions(state, tenant, commit_seq, batch)?;
+    apply_expiry_batch_with_admissions(state, tenant, commit_seq, batch, admissions)
+}
 
-    for transition in &batch.transitions {
-        let mut next = state
+pub(super) fn prepare_state_admissions(
+    state: &State,
+    tenant: &str,
+    commit_seq: u64,
+    batch: &MemoryExpiryBatch,
+) -> Result<Vec<MemoryStateAdmission>> {
+    planned_expiry_records(state, tenant, commit_seq, batch)?
+        .iter()
+        .map(|record| {
+            state
+                .resource
+                .prepare_memory_state_admission(record, commit_seq)
+        })
+        .collect()
+}
+
+pub(super) fn apply_expiry_batch_with_admissions(
+    state: &mut State,
+    tenant: &str,
+    commit_seq: u64,
+    batch: &MemoryExpiryBatch,
+    admissions: Vec<MemoryStateAdmission>,
+) -> Result<()> {
+    prevalidate_expiry_batch(state, tenant, batch)?;
+    let records = planned_expiry_records(state, tenant, commit_seq, batch)?;
+    if records.len() != admissions.len() {
+        return Err(expiration_corruption(
+            "memory TTL State admission count differs from transitions",
+        ));
+    }
+    for (record, admission) in records.iter().zip(&admissions) {
+        state
             .resource
-            .memories
-            .get(&transition.memory_id)
-            .expect("memory TTL batch was fully validated")
-            .clone();
-        next.version += 1;
-        next.system_from = commit_seq;
-        next.system_to = None;
-        next.deleted = true;
+            .validate_memory_state_admission(admission, record, commit_seq)?;
+    }
+
+    for ((transition, next), admission) in batch.transitions.iter().zip(records).zip(admissions) {
         let open = state
             .resource
             .memory_versions
@@ -413,13 +593,89 @@ pub(super) fn apply_expiry_batch(
             transition.expected_expires_at,
             transition.memory_id.clone(),
         ));
-        state.resource.memory_versions.push(next.clone());
         state
             .resource
-            .memories
-            .insert(transition.memory_id.clone(), next);
+            .install_memory_state(&next, admission, commit_seq)?;
     }
     Ok(())
+}
+
+fn planned_expiry_records(
+    state: &State,
+    tenant: &str,
+    commit_seq: u64,
+    batch: &MemoryExpiryBatch,
+) -> Result<Vec<MemoryRecord>> {
+    validate_expiry_batch_state(state, tenant, batch)?;
+    let mut records = Vec::new();
+    records
+        .try_reserve_exact(batch.transitions.len())
+        .map_err(|_| expiration_corruption("memory TTL State plan allocation failed"))?;
+    for transition in &batch.transitions {
+        let current = state
+            .resource
+            .memories
+            .get(&transition.memory_id)
+            .expect("memory TTL batch was fully validated");
+        records.push(project_expiration(
+            current,
+            tenant,
+            commit_seq,
+            transition,
+            batch.cutoff,
+        )?);
+    }
+    Ok(records)
+}
+
+pub(super) fn project_expiration(
+    current: &MemoryRecord,
+    tenant: &str,
+    commit_seq: u64,
+    transition: &MemoryExpiryTransition,
+    cutoff: TimestampMillis,
+) -> Result<MemoryRecord> {
+    if commit_seq <= current.system_from
+        || current.tenant_id != tenant
+        || current.id != transition.memory_id
+        || current.kind != MemoryKind::Working
+        || current.deleted
+        || current.system_to.is_some()
+        || current.version != transition.expected_version
+        || current.expires_at != Some(transition.expected_expires_at)
+        || transition.expected_expires_at > cutoff
+    {
+        return Err(expiration_corruption(format!(
+            "memory TTL batch target {} does not match current authority",
+            transition.memory_id
+        )));
+    }
+    let version = current.version.checked_add(1).ok_or_else(|| {
+        expiration_corruption(format!(
+            "memory {} version is exhausted",
+            transition.memory_id
+        ))
+    })?;
+    Ok(MemoryRecord {
+        version,
+        system_from: commit_seq,
+        system_to: None,
+        deleted: true,
+        ..current.clone()
+    })
+}
+
+pub(super) fn prevalidate_expiry_record(
+    state: &mut State,
+    record: &IntegrationRecord,
+) -> Result<()> {
+    validate_batch_envelope(record)?;
+    let IntegrationOperation::ExpireMemoryBatch { batch } = &record.operation else {
+        return Err(expiration_corruption(
+            "integration operation is not a memory TTL batch",
+        ));
+    };
+    prevalidate_expiry_batch(state, &record.tenant_id, batch)
 }
 
 fn prevalidate_expiry_batch(
@@ -427,13 +683,22 @@ fn prevalidate_expiry_batch(
     tenant: &str,
     batch: &MemoryExpiryBatch,
 ) -> Result<()> {
-    validate_batch_shape(batch)?;
+    validate_expiry_batch_state(state, tenant, batch)?;
     state
         .resource
         .memory_versions
         .try_reserve(batch.transitions.len())
         .map_err(|_| expiration_corruption("memory TTL history reservation failed"))?;
 
+    Ok(())
+}
+
+fn validate_expiry_batch_state(
+    state: &State,
+    tenant: &str,
+    batch: &MemoryExpiryBatch,
+) -> Result<()> {
+    validate_batch_shape(batch)?;
     for transition in &batch.transitions {
         let current = state
             .resource

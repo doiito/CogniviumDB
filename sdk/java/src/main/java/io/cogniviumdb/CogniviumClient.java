@@ -1,12 +1,8 @@
 package io.cogniviumdb;
 
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.io.InputStream;
-import java.io.OutputStream;
-import java.net.HttpURLConnection;
+import java.math.BigInteger;
 import java.net.SocketTimeoutException;
-import java.net.URL;
 import java.nio.ByteBuffer;
 import java.nio.CharBuffer;
 import java.nio.charset.CharacterCodingException;
@@ -16,7 +12,6 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
-import javax.net.ssl.HttpsURLConnection;
 
 public final class CogniviumClient implements AutoCloseable {
     public static final String PROTOCOL_VERSION = "1";
@@ -24,7 +19,7 @@ public final class CogniviumClient implements AutoCloseable {
     private static final int MAX_IDEMPOTENCY_KEY_BYTES = 512;
 
     private final ClientConfig config;
-    private final Tls12SocketFactory tlsFactory;
+    private final HttpTransport transport;
     private final AtomicBoolean closed = new AtomicBoolean();
 
     public CogniviumClient(ClientConfig config) throws ClientException {
@@ -32,8 +27,28 @@ public final class CogniviumClient implements AutoCloseable {
             throw new ClientException(ClientException.Kind.CONFIGURATION, "config is required");
         }
         this.config = config;
+        this.transport = defaultTransport(config);
+    }
+
+    /** Transfers exclusive ownership of the transport to this client. */
+    public CogniviumClient(ClientConfig config, HttpTransport transport) throws ClientException {
+        if (config == null || transport == null) {
+            throw new ClientException(ClientException.Kind.CONFIGURATION, "config and transport are required");
+        }
+        if (config.tls().configured()) {
+            throw new ClientException(ClientException.Kind.CONFIGURATION,
+                    "built-in TLS material cannot be combined with a custom transport");
+        }
+        this.config = config;
+        this.transport = transport;
+    }
+
+    private static HttpTransport defaultTransport(ClientConfig config) throws ClientException {
+        if (config == null) {
+            throw new ClientException(ClientException.Kind.CONFIGURATION, "config is required");
+        }
         try {
-            this.tlsFactory = new Tls12SocketFactory(HttpsURLConnection.getDefaultSSLSocketFactory());
+            return new SocketHttpTransport(config);
         } catch (RuntimeException error) {
             throw new ClientException(ClientException.Kind.CONFIGURATION, "TLS initialization failed", error);
         }
@@ -53,63 +68,50 @@ public final class CogniviumClient implements AutoCloseable {
                     "request exceeds " + config.maxRequestBytes() + " bytes");
         }
         long deadlineNanos = System.nanoTime() + millisToNanos(effectiveTimeout(options));
-        HttpURLConnection connection = null;
         try {
-            URL url = new URL(trimSlash(config.baseUri().toASCIIString()) + endpoint.pathAndQuery());
-            connection = (HttpURLConnection) url.openConnection();
-            connection.setInstanceFollowRedirects(false);
-            connection.setRequestMethod(endpoint.method());
-            connection.setConnectTimeout(Math.min(config.connectTimeoutMillis(), remainingMillis(deadlineNanos)));
-            connection.setReadTimeout(remainingMillis(deadlineNanos));
-            connection.setRequestProperty("Authorization", "Bearer " + config.bearerToken());
-            connection.setRequestProperty("Accept", "application/json");
-            connection.setRequestProperty("User-Agent", config.userAgent());
-            connection.setRequestProperty(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION);
+            Map<String, String> headers = new LinkedHashMap<String, String>();
+            headers.put("Authorization", "Bearer " + config.bearerToken());
+            headers.put("Accept", "application/json");
+            headers.put("User-Agent", config.userAgent());
+            headers.put(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION);
             String approval = options.approvalBearerToken();
             if (approval != null) {
-                connection.setRequestProperty("X-Cognivium-Approval-Authorization", "Bearer " + approval);
-            }
-            if (connection instanceof HttpsURLConnection) {
-                ((HttpsURLConnection) connection).setSSLSocketFactory(tlsFactory);
+                headers.put("X-Cognivium-Approval-Authorization", "Bearer " + approval);
             }
             if (jsonBody != null) {
-                connection.setDoOutput(true);
-                connection.setRequestProperty("Content-Type", "application/json");
+                headers.put("Content-Type", "application/json");
                 String key = options.idempotencyKey();
                 if (key != null) {
-                    connection.setRequestProperty("Idempotency-Key", key);
+                    headers.put("Idempotency-Key", key);
                 }
-                try (OutputStream output = connection.getOutputStream()) {
-                    output.write(jsonBody);
-                }
-            } else {
-                connection.connect();
             }
-            connection.setReadTimeout(remainingMillis(deadlineNanos));
-            int status = connection.getResponseCode();
-            String version = connection.getHeaderField(PROTOCOL_VERSION_HEADER);
+            int maximum = endpoint.maxResponseBytes() > 0
+                    ? Math.min(config.maxResponseBytes(), endpoint.maxResponseBytes()) : config.maxResponseBytes();
+            TransportDeadline.remainingMillis(deadlineNanos);
+            TransportResponse received = transport.exchange(new TransportRequest(config.baseUri(), endpoint.method(),
+                    endpoint.pathAndQuery(), headers, jsonBody, deadlineNanos, config.connectTimeoutMillis(), maximum));
+            TransportDeadline.remainingMillis(deadlineNanos);
+            if (received == null) { throw Http1Codec.protocol(); }
+            int status = received.status();
+            byte[] body = received.bodyBytes();
+            String declared = received.header("Content-Length");
+            if (body.length > maximum || (status != 204 && status != 304 && declared != null
+                    && Http1Codec.number(declared, 10, Long.MAX_VALUE) > maximum)) {
+                throw Http1Codec.tooLarge();
+            }
+            String version = received.header(PROTOCOL_VERSION_HEADER);
             if (!PROTOCOL_VERSION.equals(version)) {
-                connection.disconnect();
                 throw new ClientException(ClientException.Kind.PROTOCOL,
                         "missing or unsupported response protocol version " + version);
             }
-            long declaredLength = connection.getContentLengthLong();
-            if (declaredLength > config.maxResponseBytes()) {
-                connection.disconnect();
-                throw new ClientException(ClientException.Kind.RESPONSE_TOO_LARGE,
-                        "response exceeds " + config.maxResponseBytes() + " bytes");
-            }
-            connection.setReadTimeout(remainingMillis(deadlineNanos));
-            InputStream stream = responseStream(connection, status);
-            byte[] body = stream == null ? new byte[0] : readBounded(stream, config.maxResponseBytes());
-            if (body.length != 0 && !"application/json".equals(mediaType(connection.getContentType()))) {
+            if (body.length != 0 && !"application/json".equals(mediaType(received.header("Content-Type")))) {
                 throw new ClientException(ClientException.Kind.PROTOCOL,
                         "non-empty response is not application/json");
             }
             if (status < 200 || status >= 300) {
                 throw apiError(status, body);
             }
-            return new Response(status, version, connection.getHeaderField("X-Request-ID"), body);
+            return new Response(status, version, received.header("X-Request-ID"), body);
         } catch (SocketTimeoutException error) {
             throw new ClientException(ClientException.Kind.TIMEOUT, "request deadline exceeded", error);
         } catch (ClientException | ApiException error) {
@@ -129,12 +131,340 @@ public final class CogniviumClient implements AutoCloseable {
         return execute(Endpoint.ingest(), jsonBody, RequestOptions.idempotent(idempotencyKey));
     }
 
+    public Response buildIndexGeneration(String idempotencyKey, String jsonBody)
+            throws ClientException, ApiException {
+        return execute(Endpoint.buildIndexGeneration(), jsonBody,
+                RequestOptions.idempotent(idempotencyKey));
+    }
+
+    public Response activeIndexGeneration(String indexId) throws ClientException, ApiException {
+        return execute(Endpoint.activeIndexGeneration(indexId), (byte[]) null,
+                RequestOptions.defaults());
+    }
+
+    public Response indexGeneration(String indexId, BigInteger generation)
+            throws ClientException, ApiException {
+        return execute(Endpoint.indexGeneration(indexId, generation), (byte[]) null,
+                RequestOptions.defaults());
+    }
+
+    public Response indexGeneration(String indexId, String generation)
+            throws ClientException, ApiException {
+        return execute(Endpoint.indexGeneration(indexId, generation), (byte[]) null,
+                RequestOptions.defaults());
+    }
+
+    public Response activateIndexGeneration(String indexId, String idempotencyKey,
+            String jsonBody) throws ClientException, ApiException {
+        return indexMutation(Endpoint.activateIndexGeneration(indexId), idempotencyKey, jsonBody);
+    }
+
+    public Response rollbackIndexGeneration(String indexId, String idempotencyKey,
+            String jsonBody) throws ClientException, ApiException {
+        return indexMutation(Endpoint.rollbackIndexGeneration(indexId), idempotencyKey, jsonBody);
+    }
+
+    public Response reclaimIndexGenerations(String indexId, String idempotencyKey,
+            String jsonBody) throws ClientException, ApiException {
+        return indexMutation(Endpoint.reclaimIndexGenerations(indexId), idempotencyKey, jsonBody);
+    }
+
+    private Response indexMutation(Endpoint endpoint, String idempotencyKey, String jsonBody)
+            throws ClientException, ApiException {
+        return execute(endpoint, jsonBody, RequestOptions.idempotent(idempotencyKey));
+    }
+
     public Response query(String jsonBody) throws ClientException, ApiException {
         return execute(Endpoint.query(), jsonBody, RequestOptions.defaults());
     }
 
     public Response queryPage(String jsonBody) throws ClientException, ApiException {
         return execute(Endpoint.queryPage(), jsonBody, RequestOptions.defaults());
+    }
+
+    public SchemaCatalogPage schemaPage(SchemaCatalogKind kind, SchemaPageRequest request)
+            throws ClientException, ApiException {
+        return schemaPage(kind, request, RequestOptions.defaults());
+    }
+    public SchemaCatalogPage schemaPage(SchemaCatalogKind kind, SchemaPageRequest request,
+            RequestOptions options) throws ClientException, ApiException {
+        SchemaPageRequest snapshot = SchemaPageCodec.validated(request);
+        Response response = execute(Endpoint.schemaPage(kind, snapshot), (byte[]) null, options);
+        return SchemaPageCodec.parse(response.getBody(), kind, snapshot);
+    }
+    public SchemaCatalogPage contextPage(SchemaPageRequest request)
+            throws ClientException, ApiException {
+        return schemaPage(SchemaCatalogKind.CONTEXT, request);
+    }
+    public SchemaCatalogPage shapeSetPage(SchemaPageRequest request)
+            throws ClientException, ApiException {
+        return schemaPage(SchemaCatalogKind.SHAPE_SET, request);
+    }
+    public SchemaCatalogPage ontologyPage(SchemaPageRequest request)
+            throws ClientException, ApiException {
+        return schemaPage(SchemaCatalogKind.ONTOLOGY, request);
+    }
+    public SchemaCatalogPage projectionSetPage(SchemaPageRequest request)
+            throws ClientException, ApiException {
+        return schemaPage(SchemaCatalogKind.PROJECTION_SET, request);
+    }
+
+    public SemanticDerivedPage semanticDerivedPage(String documentId,
+            SemanticDerivedPageRequest request) throws ClientException, ApiException {
+        return semanticDerivedPage(documentId, request, RequestOptions.defaults());
+    }
+    public SemanticDerivedPage semanticDerivedPage(String documentId,
+            SemanticDerivedPageRequest request, RequestOptions options)
+            throws ClientException, ApiException {
+        SemanticDerivedPageRequest snapshot = SemanticPageCodec.validated(request);
+        Response response = execute(Endpoint.semanticDerivedPage(documentId, snapshot),
+                (byte[]) null, options);
+        return SemanticPageCodec.parseDerived(response.getBody(), documentId, snapshot);
+    }
+    public ProjectionRowsPage projectionRowsPage(String projectionSetId,
+            ProjectionRowsPageRequest request) throws ClientException, ApiException {
+        return projectionRowsPage(projectionSetId, request, RequestOptions.defaults());
+    }
+    public ProjectionRowsPage projectionRowsPage(String projectionSetId,
+            ProjectionRowsPageRequest request, RequestOptions options)
+            throws ClientException, ApiException {
+        ProjectionRowsPageRequest snapshot = SemanticPageCodec.validated(request);
+        Response response = execute(Endpoint.projectionRowsPage(projectionSetId, snapshot),
+                (byte[]) null, options);
+        return SemanticPageCodec.parseProjection(response.getBody(), projectionSetId, snapshot);
+    }
+
+    public QueryAuditReadPage queryAuditHistory(QueryAuditReadRequest request, String expectedTenant)
+            throws ClientException, ApiException {
+        return queryAuditHistory(request, expectedTenant, RequestOptions.defaults());
+    }
+    public QueryAuditReadPage queryAuditHistory(QueryAuditReadRequest request, String expectedTenant,
+            RequestOptions options) throws ClientException, ApiException {
+        QueryAuditCodec.expectedTenant(expectedTenant);
+        QueryAuditReadRequest snapshot = QueryAuditCodec.validated(request);
+        Response response = execute(Endpoint.queryAuditHistory(snapshot), (byte[]) null, options);
+        return QueryAuditCodec.parse(response.getBody(), config.maxResponseBytes(), snapshot, expectedTenant);
+    }
+
+    public RetentionGenerationsResponse retentionGenerations(RetentionGenerationsRequest request)
+            throws ClientException, ApiException {
+        return retentionGenerations(request, RequestOptions.defaults());
+    }
+    public RetentionGenerationsResponse retentionGenerations(RetentionGenerationsRequest request, RequestOptions options)
+            throws ClientException, ApiException {
+        RetentionGenerationsRequest snapshot = request == null ? RetentionGenerationsRequest.defaults() : request;
+        Response response = execute(Endpoint.retentionGenerations(snapshot), (byte[]) null, options);
+        return RetentionCodec.page(JsonObjectParser.parseExact(response.getBody()), snapshot);
+    }
+    public RetentionGenerationMetadata retentionGeneration(BigInteger generation, RetentionReadRequest request)
+            throws ClientException, ApiException {
+        return retentionGeneration(generation, request, RequestOptions.defaults());
+    }
+    public RetentionGenerationMetadata retentionGeneration(String generation, RetentionReadRequest request)
+            throws ClientException, ApiException {
+        return retentionGeneration(RetentionCodec.generation(generation), request, RequestOptions.defaults());
+    }
+    public RetentionGenerationMetadata retentionGeneration(String generation, RetentionReadRequest request, RequestOptions options)
+            throws ClientException, ApiException {
+        return retentionGeneration(RetentionCodec.generation(generation), request, options);
+    }
+    public RetentionGenerationMetadata retentionGeneration(BigInteger generation, RetentionReadRequest request, RequestOptions options)
+            throws ClientException, ApiException {
+        Response response = execute(Endpoint.retentionGeneration(generation, request), (byte[]) null, options);
+        RetentionGenerationMetadata result = RetentionCodec.metadata(JsonObjectParser.parseExact(response.getBody()));
+        if (!generation.equals(result.generation())) { throw RetentionCodec.protocol(); }
+        return result;
+    }
+    public RetentionHealthResponse retentionHealth(RetentionReadRequest request) throws ClientException, ApiException {
+        return retentionHealth(request, RequestOptions.defaults());
+    }
+    public RetentionHealthResponse retentionHealth(RetentionReadRequest request, RequestOptions options)
+            throws ClientException, ApiException {
+        Response response = execute(Endpoint.retentionHealth(request), (byte[]) null, options);
+        return RetentionCodec.health(JsonObjectParser.parseExact(response.getBody()));
+    }
+
+    public RetentionCatchUpSessionResponse catchUpRetentionGeneration(RetentionCatchUpRequest request) throws ClientException, ApiException {
+        return catchUpRetentionGeneration(request,RequestOptions.defaults());
+    }
+    public RetentionCatchUpSessionResponse catchUpRetentionGeneration(RetentionCatchUpRequest request, RequestOptions options) throws ClientException, ApiException {
+        return RetentionCatchUpCodec.response(execute(Endpoint.retentionCatchUp(),RetentionCatchUpCodec.prepare(request),options).getBody(),null,request);
+    }
+    public RetentionCatchUpSessionResponse retentionCatchUpStatus(RetentionCatchUpSessionRequest request) throws ClientException, ApiException {
+        return retentionCatchUpStatus(request,RequestOptions.defaults());
+    }
+    public RetentionCatchUpSessionResponse retentionCatchUpStatus(RetentionCatchUpSessionRequest request, RequestOptions options) throws ClientException, ApiException {
+        byte[] body = execute(Endpoint.retentionCatchUpStatus(),RetentionCatchUpCodec.command(request),options).getBody();
+        return RetentionCatchUpCodec.response(body,request.session(),null);
+    }
+    public RetentionCatchUpSessionResponse advanceRetentionCatchUpSession(RetentionCatchUpSessionRequest request) throws ClientException, ApiException {
+        return advanceRetentionCatchUpSession(request,RequestOptions.defaults());
+    }
+    public RetentionCatchUpSessionResponse advanceRetentionCatchUpSession(RetentionCatchUpSessionRequest request, RequestOptions options) throws ClientException, ApiException {
+        byte[] body = execute(Endpoint.retentionCatchUpAdvance(),RetentionCatchUpCodec.command(request),options).getBody();
+        return RetentionCatchUpCodec.response(body,request.session(),null);
+    }
+    public RetentionCatchUpResponse refreshRetentionCatchUpSession(RetentionCatchUpSessionRequest request) throws ClientException, ApiException {
+        return refreshRetentionCatchUpSession(request,RequestOptions.defaults());
+    }
+    public RetentionCatchUpResponse refreshRetentionCatchUpSession(RetentionCatchUpSessionRequest request, RequestOptions options) throws ClientException, ApiException {
+        byte[] body = execute(Endpoint.retentionCatchUpRefresh(),RetentionCatchUpCodec.command(request),options).getBody();
+        return RetentionCatchUpCodec.refresh(body);
+    }
+    public RetentionCatchUpCancelled cancelRetentionCatchUpSession(RetentionCatchUpSessionRequest request) throws ClientException, ApiException {
+        return cancelRetentionCatchUpSession(request,RequestOptions.defaults());
+    }
+    public RetentionCatchUpCancelled cancelRetentionCatchUpSession(RetentionCatchUpSessionRequest request, RequestOptions options) throws ClientException, ApiException {
+        byte[] body = execute(Endpoint.retentionCatchUpCancel(),RetentionCatchUpCodec.command(request),options).getBody();
+        return RetentionCatchUpCodec.cancel(body);
+    }
+    public RetentionWriteResponse activateRetentionCatchUpSession(RetentionCatchUpSessionSwitchRequest request, String key) throws ClientException, ApiException {
+        return activateRetentionCatchUpSession(request,RequestOptions.idempotent(key));
+    }
+    public RetentionWriteResponse activateRetentionCatchUpSession(RetentionCatchUpSessionSwitchRequest request, RequestOptions options) throws ClientException, ApiException {
+        byte[] command = RetentionCatchUpCodec.switchCommand(request,false);
+        RetentionWriteCodec.options(options);
+        return RetentionCatchUpCodec.switched(execute(Endpoint.retentionCatchUpActivate(),command,options).getBody(),request);
+    }
+    public RetentionWriteResponse rollbackRetentionCatchUpSession(RetentionCatchUpSessionSwitchRequest request, String key) throws ClientException, ApiException {
+        return rollbackRetentionCatchUpSession(request,RequestOptions.idempotent(key));
+    }
+    public RetentionWriteResponse rollbackRetentionCatchUpSession(RetentionCatchUpSessionSwitchRequest request, RequestOptions options) throws ClientException, ApiException {
+        byte[] command = RetentionCatchUpCodec.switchCommand(request,true);
+        RetentionWriteCodec.options(options);
+        return RetentionCatchUpCodec.switched(execute(Endpoint.retentionCatchUpRollback(),command,options).getBody(),request);
+    }
+
+    public RetentionScrubResponse scrubRetentionGeneration(BigInteger generation) throws ClientException, ApiException {
+        return scrubRetentionGeneration(generation, null, RequestOptions.defaults());
+    }
+    public RetentionScrubResponse scrubRetentionGeneration(String generation) throws ClientException, ApiException {
+        return scrubRetentionGeneration(RetentionCodec.generation(generation));
+    }
+    public RetentionScrubResponse scrubRetentionGeneration(BigInteger generation, RetentionScrubRequest request)
+            throws ClientException, ApiException {
+        return scrubRetentionGeneration(generation, request, RequestOptions.defaults());
+    }
+    public RetentionScrubResponse scrubRetentionGeneration(String generation, RetentionScrubRequest request)
+            throws ClientException, ApiException {
+        return scrubRetentionGeneration(RetentionCodec.generation(generation), request);
+    }
+    public RetentionScrubResponse scrubRetentionGeneration(String generation, RetentionScrubRequest request, RequestOptions options)
+            throws ClientException, ApiException {
+        return scrubRetentionGeneration(RetentionCodec.generation(generation), request, options);
+    }
+    public RetentionScrubResponse scrubRetentionGeneration(BigInteger generation, RetentionScrubRequest request, RequestOptions options)
+            throws ClientException, ApiException {
+        Endpoint endpoint = Endpoint.retentionScrub(generation);
+        RetentionScrubRequest snapshot = request == null ? RetentionScrubRequest.defaults() : request;
+        Response response = execute(endpoint, RetentionScrubCodec.command(snapshot), options);
+        return RetentionScrubCodec.proof(response.getBody(), generation, snapshot.limits());
+    }
+
+    public RetentionReclamationPlanResponse planRetentionReclamation(RetentionReclamationPlanRequest request) throws ClientException, ApiException {
+        return planRetentionReclamation(request,RequestOptions.defaults());
+    }
+    public RetentionReclamationPlanResponse planRetentionReclamation(RetentionReclamationPlanRequest request,RequestOptions options) throws ClientException, ApiException {
+        return RetentionReclamationPlanCodec.page(execute(Endpoint.retentionReclamationPlan(request),RetentionReclamationPlanCodec.command(request),options).getBody(),request);
+    }
+    public RetentionTerminalHttpResponse reclaimRetentionGenerations(RetentionReclaimRequest request,String key) throws ClientException, ApiException {
+        return reclaimRetentionGenerations(request,RequestOptions.idempotent(key));
+    }
+    public RetentionTerminalHttpResponse reclaimRetentionGenerations(RetentionReclaimRequest request,RequestOptions options) throws ClientException, ApiException {
+        if(request==null || request.minimumRetiredCommits()==null) { throw RawJsonObject.invalid(); }
+        RetentionWriteCodec.options(options);
+        return RetentionTerminalCodec.response(execute(Endpoint.retentionReclaim(),request.toJson().getBytes(StandardCharsets.UTF_8),options).getBody(),RetentionTerminalKind.RECLAIM_RETIRED,request.generations());
+    }
+    public RetentionTerminalHttpResponse discardFailedRetentionGenerations(RetentionDiscardFailedRequest request,String key) throws ClientException, ApiException {
+        return discardFailedRetentionGenerations(request,RequestOptions.idempotent(key));
+    }
+    public RetentionTerminalHttpResponse discardFailedRetentionGenerations(RetentionDiscardFailedRequest request,RequestOptions options) throws ClientException, ApiException {
+        if(request==null) { throw RawJsonObject.invalid(); }
+        RetentionWriteCodec.options(options);
+        return RetentionTerminalCodec.response(execute(Endpoint.retentionDiscardFailed(),request.toJson().getBytes(StandardCharsets.UTF_8),options).getBody(),RetentionTerminalKind.DISCARD_FAILED,request.generations());
+    }
+
+    public RetentionWriteResponse registerRetentionGeneration(RetentionRegisterRequest request, String key)
+            throws ClientException, ApiException {
+        return registerRetentionGeneration(request, RequestOptions.idempotent(key));
+    }
+    public RetentionWriteResponse registerRetentionGeneration(RetentionRegisterRequest request, RequestOptions options)
+            throws ClientException, ApiException {
+        return retentionWrite(Endpoint.retentionRegister(), RetentionWriteCodec.register(request), options,
+                RetentionLifecycleState.BUILDING, null);
+    }
+    public RetentionWriteResponse buildRetentionGeneration(BigInteger generation, RetentionBuildRequest request, String key)
+            throws ClientException, ApiException {
+        return buildRetentionGeneration(generation, request, RequestOptions.idempotent(key));
+    }
+    public RetentionWriteResponse buildRetentionGeneration(BigInteger generation, RetentionBuildRequest request, RequestOptions options)
+            throws ClientException, ApiException {
+        return retentionWrite(Endpoint.retentionBuild(generation), RetentionWriteCodec.build(request), options,
+                RetentionLifecycleState.READY, generation);
+    }
+    public RetentionWriteResponse buildRetentionGeneration(String generation, RetentionBuildRequest request, String key)
+            throws ClientException, ApiException {
+        return buildRetentionGeneration(RetentionCodec.generation(generation), request, key);
+    }
+    public RetentionWriteResponse buildRetentionGeneration(String generation, RetentionBuildRequest request, RequestOptions options)
+            throws ClientException, ApiException {
+        return buildRetentionGeneration(RetentionCodec.generation(generation), request, options);
+    }
+    public RetentionWriteResponse failRetentionGeneration(BigInteger generation, RetentionFailRequest request, String key)
+            throws ClientException, ApiException {
+        return failRetentionGeneration(generation, request, RequestOptions.idempotent(key));
+    }
+    public RetentionWriteResponse failRetentionGeneration(BigInteger generation, RetentionFailRequest request, RequestOptions options)
+            throws ClientException, ApiException {
+        return retentionWrite(Endpoint.retentionFail(generation), RetentionWriteCodec.fail(request), options,
+                RetentionLifecycleState.FAILED, generation);
+    }
+    public RetentionWriteResponse failRetentionGeneration(String generation, RetentionFailRequest request, String key)
+            throws ClientException, ApiException {
+        return failRetentionGeneration(RetentionCodec.generation(generation), request, key);
+    }
+    public RetentionWriteResponse failRetentionGeneration(String generation, RetentionFailRequest request, RequestOptions options)
+            throws ClientException, ApiException {
+        return failRetentionGeneration(RetentionCodec.generation(generation), request, options);
+    }
+    public RetentionWriteResponse activateRetentionGeneration(BigInteger generation, RetentionSwitchRequest request, String key)
+            throws ClientException, ApiException {
+        return activateRetentionGeneration(generation, request, RequestOptions.idempotent(key));
+    }
+    public RetentionWriteResponse activateRetentionGeneration(BigInteger generation, RetentionSwitchRequest request, RequestOptions options)
+            throws ClientException, ApiException {
+        return retentionWrite(Endpoint.retentionActivate(generation), RetentionSwitchCodec.command(generation, request, false),
+                options, RetentionLifecycleState.ACTIVE, generation);
+    }
+    public RetentionWriteResponse activateRetentionGeneration(String generation, RetentionSwitchRequest request, String key)
+            throws ClientException, ApiException {
+        return activateRetentionGeneration(RetentionCodec.generation(generation), request, key);
+    }
+    public RetentionWriteResponse activateRetentionGeneration(String generation, RetentionSwitchRequest request, RequestOptions options)
+            throws ClientException, ApiException {
+        return activateRetentionGeneration(RetentionCodec.generation(generation), request, options);
+    }
+    public RetentionWriteResponse rollbackRetentionGeneration(BigInteger generation, RetentionSwitchRequest request, String key)
+            throws ClientException, ApiException {
+        return rollbackRetentionGeneration(generation, request, RequestOptions.idempotent(key));
+    }
+    public RetentionWriteResponse rollbackRetentionGeneration(BigInteger generation, RetentionSwitchRequest request, RequestOptions options)
+            throws ClientException, ApiException {
+        return retentionWrite(Endpoint.retentionRollback(generation), RetentionSwitchCodec.command(generation, request, true),
+                options, RetentionLifecycleState.ACTIVE, generation);
+    }
+    public RetentionWriteResponse rollbackRetentionGeneration(String generation, RetentionSwitchRequest request, String key)
+            throws ClientException, ApiException {
+        return rollbackRetentionGeneration(RetentionCodec.generation(generation), request, key);
+    }
+    public RetentionWriteResponse rollbackRetentionGeneration(String generation, RetentionSwitchRequest request, RequestOptions options)
+            throws ClientException, ApiException {
+        return rollbackRetentionGeneration(RetentionCodec.generation(generation), request, options);
+    }
+    private RetentionWriteResponse retentionWrite(Endpoint endpoint, byte[] body, RequestOptions options,
+            RetentionLifecycleState state, BigInteger generation) throws ClientException, ApiException {
+        RetentionWriteCodec.options(options);
+        return RetentionWriteCodec.receipt(execute(endpoint, body, options).getBody(), state, generation);
     }
 
     public Response graphRag(String jsonBody) throws ClientException, ApiException {
@@ -207,6 +537,69 @@ public final class CogniviumClient implements AutoCloseable {
         return execute(Endpoint.deleteMemory(id), jsonBody, RequestOptions.idempotent(idempotencyKey));
     }
 
+    public Response recordMemoryFeedback(String idempotencyKey, String jsonBody)
+            throws ClientException, ApiException {
+        return execute(
+                Endpoint.recordMemoryFeedback(),
+                jsonBody,
+                RequestOptions.idempotent(idempotencyKey));
+    }
+
+    public Response recordReviewedMemoryFeedback(String idempotencyKey, String jsonBody)
+            throws ClientException, ApiException {
+        return execute(
+                Endpoint.recordReviewedMemoryFeedback(),
+                jsonBody,
+                RequestOptions.idempotent(idempotencyKey));
+    }
+
+    public Response searchMemoryFeedback(String jsonBody)
+            throws ClientException, ApiException {
+        return execute(Endpoint.searchMemoryFeedback(), jsonBody, RequestOptions.defaults());
+    }
+
+    public Response getMemoryFeedback(String id)
+            throws ClientException, ApiException {
+        return execute(Endpoint.getMemoryFeedback(id), (byte[]) null, RequestOptions.defaults());
+    }
+
+    public Response adjudicateMemoryFeedback(String id, String idempotencyKey, String jsonBody)
+            throws ClientException, ApiException {
+        return execute(
+                Endpoint.adjudicateMemoryFeedback(id),
+                jsonBody,
+                RequestOptions.idempotent(idempotencyKey));
+    }
+
+    public Response getMemoryFeedbackAdjudication(String id)
+            throws ClientException, ApiException {
+        return execute(
+                Endpoint.getMemoryFeedbackAdjudication(id),
+                (byte[]) null,
+                RequestOptions.defaults());
+    }
+
+    public Response searchMemoryFeedbackAdjudications(String id, String jsonBody)
+            throws ClientException, ApiException {
+        return execute(
+                Endpoint.searchMemoryFeedbackAdjudications(id),
+                jsonBody,
+                RequestOptions.defaults());
+    }
+
+    public Response consolidateMemory(String idempotencyKey, String jsonBody)
+            throws ClientException, ApiException {
+        return execute(
+                Endpoint.consolidateMemory(),
+                jsonBody,
+                RequestOptions.idempotent(idempotencyKey));
+    }
+
+    public Response getMemoryConsolidation(String id)
+            throws ClientException, ApiException {
+        return execute(Endpoint.getMemoryConsolidation(id), (byte[]) null, RequestOptions.defaults());
+    }
+
     public Response outbox(String consumer, Long afterSeq, Integer limit)
             throws ClientException, ApiException {
         return execute(Endpoint.outbox(consumer, afterSeq, limit), (byte[]) null, RequestOptions.defaults());
@@ -219,7 +612,7 @@ public final class CogniviumClient implements AutoCloseable {
 
     @Override
     public void close() {
-        closed.set(true);
+        if (closed.compareAndSet(false, true)) { transport.close(); }
     }
 
     @Override
@@ -248,8 +641,8 @@ public final class CogniviumClient implements AutoCloseable {
             throw invalid("idempotency key must be 1..=512 bytes without controls");
         }
         String approval = options.approvalBearerToken();
-        if (approval != null && (approval.length() < 8 || approval.length() > 512 || containsControl(approval))) {
-            throw invalid("approval bearer token must contain 8..=512 bytes without controls");
+        if (approval != null && !BearerCredentials.valid(approval)) {
+            throw invalid("approval bearer token must contain 8..=16384 bytes from the portable credential alphabet");
         }
         if (endpoint.requiresApproval() && approval == null) {
             throw invalid("this endpoint requires an approval bearer token");
@@ -264,48 +657,6 @@ public final class CogniviumClient implements AutoCloseable {
 
     private int effectiveTimeout(RequestOptions options) {
         return options.timeoutMillis() == 0 ? config.requestTimeoutMillis() : options.timeoutMillis();
-    }
-
-    private static byte[] readBounded(InputStream input, int maximum) throws IOException, ClientException {
-        try (InputStream source = input; ByteArrayOutputStream output = new ByteArrayOutputStream(Math.min(maximum, 8192))) {
-            byte[] buffer = new byte[8192];
-            int total = 0;
-            while (true) {
-                int read = source.read(buffer);
-                if (read < 0) {
-                    return output.toByteArray();
-                }
-                total = Math.addExact(total, read);
-                if (total > maximum) {
-                    throw new ClientException(ClientException.Kind.RESPONSE_TOO_LARGE,
-                            "response exceeds " + maximum + " bytes");
-                }
-                output.write(buffer, 0, read);
-            }
-        } catch (ArithmeticException error) {
-            throw new ClientException(ClientException.Kind.RESPONSE_TOO_LARGE,
-                    "response length overflow", error);
-        }
-    }
-
-    private static InputStream responseStream(HttpURLConnection connection, int status)
-            throws IOException {
-        if (status < 400) {
-            return connection.getInputStream();
-        }
-        InputStream stream = connection.getErrorStream();
-        if (stream != null) {
-            return stream;
-        }
-        try {
-            return connection.getInputStream();
-        } catch (IOException error) {
-            stream = connection.getErrorStream();
-            if (stream != null) {
-                return stream;
-            }
-            throw error;
-        }
     }
 
     private static ApiException apiError(int status, byte[] body) throws ClientException {
@@ -350,7 +701,7 @@ public final class CogniviumClient implements AutoCloseable {
         return (String) value;
     }
 
-    private static String decodeUtf8(byte[] input) throws ClientException {
+    static String decodeUtf8(byte[] input) throws ClientException {
         try {
             CharBuffer decoded = StandardCharsets.UTF_8.newDecoder()
                     .onMalformedInput(CodingErrorAction.REPORT)
@@ -363,25 +714,12 @@ public final class CogniviumClient implements AutoCloseable {
         }
     }
 
-    private static int remainingMillis(long deadlineNanos) throws SocketTimeoutException {
-        long remaining = deadlineNanos - System.nanoTime();
-        if (remaining <= 0L) {
-            throw new SocketTimeoutException("request deadline exceeded");
-        }
-        long millis = (remaining + 999999L) / 1000000L;
-        return (int) Math.min(Integer.MAX_VALUE, Math.max(1L, millis));
-    }
-
     private static long millisToNanos(int millis) throws ClientException {
         try {
             return Math.multiplyExact((long) millis, 1000000L);
         } catch (ArithmeticException error) {
             throw invalid("request timeout overflow");
         }
-    }
-
-    private static String trimSlash(String value) {
-        return value.endsWith("/") ? value.substring(0, value.length() - 1) : value;
     }
 
     private static String mediaType(String value) {

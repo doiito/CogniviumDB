@@ -71,12 +71,17 @@ impl<'a> AccessSession<'a> {
             if access.entity != expected_entity || access.alias != expected_alias {
                 return Err(AccessFailure::PlanInvalid);
             }
-            let Some((index_query, capability, operator)) =
-                index_query_for_access(access, self.query, self.tenant.clone())
-            else {
-                return Err(AccessFailure::PlanInvalid);
+            let (candidates, operator) = if access.method == AccessMethod::MembershipLookup {
+                (
+                    self.fetch_membership(access)?,
+                    PhysicalOperator::MembershipIndexLookup,
+                )
+            } else {
+                let (query, capability, operator) =
+                    index_query_for_access(access, self.query, self.tenant.clone())
+                        .ok_or(AccessFailure::PlanInvalid)?;
+                (self.search(capability, &query)?, operator)
             };
-            let candidates = self.search(capability, &index_query)?;
             rows_by_path.push(candidates.len());
             intersection = Some(match intersection {
                 Some(current) => current.intersection(&candidates),
@@ -93,6 +98,39 @@ impl<'a> AccessSession<'a> {
                 PhysicalOperator::CandidateIntersect
             },
         })
+    }
+
+    fn fetch_membership(
+        &mut self,
+        access: &cognivium_query::SelectedAccessPath,
+    ) -> std::result::Result<cognivium_types::IdSet, AccessFailure> {
+        let AccessConstraint::Predicate { ordinal } = access.constraint else {
+            return Err(AccessFailure::PlanInvalid);
+        };
+        let predicate = predicate_at(self.query, ordinal)
+            .filter(|predicate| predicate.alias == access.alias)
+            .ok_or(AccessFailure::PlanInvalid)?;
+        let keys = membership_keys(access.entity, predicate).ok_or(AccessFailure::PlanInvalid)?;
+        if self.index.watermark().delta_seq.0 != self.query.snapshot {
+            return Err(AccessFailure::Unavailable);
+        }
+        let mut union = cognivium_types::IdSet::default();
+        for key in keys {
+            let posting = self.fetch_exact(&predicate.field, &key)?;
+            for id in posting.iter() {
+                union.insert(id.clone());
+                if union.len() > self.max_candidates {
+                    return Err(AccessFailure::CandidateContract);
+                }
+            }
+        }
+        self.budget
+            .check_deadline()
+            .map_err(|_| AccessFailure::Deadline)?;
+        if self.index.watermark().delta_seq.0 != self.query.snapshot {
+            return Err(AccessFailure::Unavailable);
+        }
+        Ok(union)
     }
 
     pub(super) fn fetch_exact(

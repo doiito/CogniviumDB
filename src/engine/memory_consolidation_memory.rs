@@ -38,6 +38,11 @@ pub(super) struct MemoryConsolidationAdmission<'a> {
 }
 
 impl MemoryConsolidationMemory {
+    #[cfg(test)]
+    pub(super) fn test_budget(&self) -> &SharedMemoryBudget {
+        &self.budget
+    }
+
     pub(super) fn new(budget: SharedMemoryBudget) -> Self {
         Self::with_role(budget, MemoryConsolidationMemoryRole::Online)
     }

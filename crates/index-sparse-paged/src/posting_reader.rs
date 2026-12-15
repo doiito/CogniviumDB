@@ -8,8 +8,14 @@ use crate::posting_page::{
     PagedWeightedPosting, PostingPageLimits, decode_posting_page, posting_page_chain_crc,
     posting_page_total_bytes,
 };
-use crate::source_io::{PagedSparseReadBudget, read_source};
-use crate::term_directory::{PostingExtent, TermKey};
+use crate::source_io::PagedSparseReadBudget;
+use crate::term_directory::{PostingExtent, PostingSpan, TermKey};
+
+mod runs;
+mod scan;
+mod scrub;
+mod window;
+use window::{ExtentBytes, ReadMode};
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -48,6 +54,12 @@ pub(crate) struct VerifiedPostingExtent {
     pub(crate) final_page_crc: u32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct VerifiedPostingSummary {
+    pub(crate) page_count: u32,
+    pub(crate) final_page_crc: u32,
+}
+
 impl PostingExtentReader {
     pub fn open(
         source: Arc<dyn ArtifactByteSource>,
@@ -81,6 +93,58 @@ impl PostingExtentReader {
         extent: &PostingExtent,
         budget: &mut PagedSparseReadBudget<'_>,
     ) -> Result<VerifiedPostingExtent> {
+        let mut bytes = self.read_extent(extent, budget, ReadMode::Complete)?;
+        let mut postings = Vec::new();
+        postings
+            .try_reserve_exact(extent.posting_count as usize)
+            .map_err(|_| limit("posting result allocation failed"))?;
+        let summary = self.scan_extent(key, extent, &mut bytes, budget, |posting, _| {
+            postings.push(posting);
+        })?;
+        Ok(VerifiedPostingExtent {
+            postings,
+            page_count: summary.page_count,
+            final_page_crc: summary.final_page_crc,
+        })
+    }
+
+    /// Visit only into temporary state: the remaining extent can still fail.
+    /// Callers must discard visited results unless the complete scan succeeds.
+    pub(crate) fn visit_verified(
+        &self,
+        key: &TermKey,
+        extent: &PostingExtent,
+        budget: &mut PagedSparseReadBudget<'_>,
+        visitor: impl FnMut(PagedWeightedPosting, &PagedSparseReadBudget<'_>),
+    ) -> Result<VerifiedPostingSummary> {
+        let mut bytes = self.read_extent(extent, budget, ReadMode::Windowed)?;
+        let result = self.scan_extent(key, extent, &mut bytes, budget, visitor);
+        if result.is_err() {
+            // The original whole-extent read reported source failures before
+            // parser errors. Never retry a failed read or renew its budget.
+            bytes.finish_reads(budget)?;
+        }
+        result
+    }
+
+    fn read_extent(
+        &self,
+        extent: &PostingExtent,
+        budget: &mut PagedSparseReadBudget<'_>,
+        mode: ReadMode,
+    ) -> Result<ExtentBytes<'_>> {
+        let length = self.extent_length(extent.span())?;
+        ExtentBytes::read(
+            &*self.source,
+            extent.offset,
+            length,
+            self.limits.page.maximum_page_bytes as usize,
+            mode,
+            budget,
+        )
+    }
+
+    fn extent_length(&self, extent: PostingSpan) -> Result<usize> {
         let end = extent
             .offset
             .checked_add(extent.length)
@@ -95,63 +159,8 @@ impl PostingExtentReader {
         {
             return Err(limit("posting extent shape exceeds its read contract"));
         }
-        let length = usize::try_from(extent.length)
-            .map_err(|_| limit("posting extent length does not fit this architecture"))?;
-        let bytes = read_source(&*self.source, extent.offset, length, budget)?;
-        let mut postings = Vec::new();
-        postings
-            .try_reserve_exact(extent.posting_count as usize)
-            .map_err(|_| limit("posting result allocation failed"))?;
-        let mut position = 0_usize;
-        let mut previous_crc = extent.first_previous_page_crc;
-        let mut expected_ordinal = extent.first_page_ordinal;
-        for page_index in 0..extent.page_count {
-            budget.check_deadline()?;
-            let remaining = bytes
-                .get(position..)
-                .ok_or_else(|| corrupt("posting page offset is outside its extent"))?;
-            let page_bytes = posting_page_total_bytes(remaining)?;
-            let end = position
-                .checked_add(page_bytes)
-                .ok_or_else(|| corrupt("posting page range overflows"))?;
-            let page_slice = bytes
-                .get(position..end)
-                .ok_or_else(|| corrupt("posting page is truncated inside its extent"))?;
-            let page = decode_posting_page(page_slice, self.limits.page)?;
-            if page.identity.tenant != key.tenant
-                || page.identity.term_id != key.term_id
-                || page.identity.page_ordinal != expected_ordinal
-                || page.identity.previous_page_crc != previous_crc
-                || page.identity.continuation != (page_index != 0)
-            {
-                return Err(corrupt("posting page identity or chain is invalid"));
-            }
-            if postings.last().is_some_and(|last: &PagedWeightedPosting| {
-                last.resource_id >= page.postings[0].resource_id
-            }) {
-                return Err(corrupt("posting IDs are not increasing across pages"));
-            }
-            postings.extend(page.postings);
-            previous_crc = posting_page_chain_crc(page_slice);
-            expected_ordinal = expected_ordinal
-                .checked_add(1)
-                .ok_or_else(|| corrupt("posting page ordinal overflows"))?;
-            position = end;
-        }
-        if position != bytes.len()
-            || postings.len() != extent.posting_count as usize
-            || postings.first().map(|value| &value.resource_id) != Some(&extent.first_resource_id)
-            || postings.last().map(|value| &value.resource_id) != Some(&extent.last_resource_id)
-        {
-            return Err(corrupt(
-                "posting extent count, length or fences are inconsistent",
-            ));
-        }
-        Ok(VerifiedPostingExtent {
-            postings,
-            page_count: extent.page_count,
-            final_page_crc: previous_crc,
-        })
+        usize::try_from(extent.length)
+            .map_err(|_| limit("posting extent length does not fit this architecture"))
     }
 }
 
@@ -174,6 +183,8 @@ mod tests {
 
     use super::*;
     use crate::{PostingPageIdentity, encode_posting_page};
+
+    mod windowed;
 
     #[derive(Debug)]
     struct BytesSource {
@@ -342,5 +353,194 @@ mod tests {
                 .read(&key, &extent, &mut request)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn streaming_reader_keeps_bits_summary_order_and_one_source_read() {
+        let (bytes, key, extent) = fixture();
+        let first_page_bytes = posting_page_total_bytes(&bytes).unwrap();
+        let expected_crc = posting_page_chain_crc(&bytes[first_page_bytes..]);
+        let source = Arc::new(BytesSource {
+            bytes: bytes.clone(),
+            calls: AtomicU64::new(0),
+        });
+        let reader =
+            PostingExtentReader::open(source.clone(), bytes.len() as u64, limits()).unwrap();
+        let mut caller = caller_budget(bytes.len() as u64);
+        let collected = reader
+            .read(
+                &key,
+                &extent,
+                &mut PagedSparseReadBudget::new(&mut caller, bytes.len() as u64).unwrap(),
+            )
+            .unwrap();
+        assert_eq!(source.calls.load(Ordering::Relaxed), 1);
+        let mut caller = caller_budget(bytes.len() as u64);
+        let mut request = PagedSparseReadBudget::new(&mut caller, bytes.len() as u64).unwrap();
+        let mut visited = Vec::new();
+        let summary = reader
+            .visit_verified(&key, &extent, &mut request, |posting, _| {
+                visited.push(posting)
+            })
+            .unwrap();
+        assert_eq!(visited, collected);
+        assert_eq!(
+            visited
+                .iter()
+                .map(|posting| (
+                    posting.resource_id.as_str(),
+                    posting.source_commit,
+                    posting.weight.to_bits()
+                ))
+                .collect::<Vec<_>>(),
+            [
+                ("doc-a", CommitSeq(4), 1.0_f32.to_bits()),
+                ("doc-b", CommitSeq(4), 2.0_f32.to_bits()),
+                ("doc-c", CommitSeq(4), 3.0_f32.to_bits()),
+                ("doc-d", CommitSeq(4), 4.0_f32.to_bits())
+            ]
+        );
+        assert_eq!(
+            summary,
+            VerifiedPostingSummary {
+                page_count: 2,
+                final_page_crc: expected_crc
+            }
+        );
+        assert_eq!(request.remaining_provider_io(), 0);
+        assert_eq!(source.calls.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn streaming_reader_rejects_late_checksum_after_tentative_visits() {
+        let (mut bytes, key, extent) = fixture();
+        *bytes.last_mut().unwrap() ^= 1;
+        let source = Arc::new(BytesSource {
+            bytes: bytes.clone(),
+            calls: AtomicU64::new(0),
+        });
+        let reader =
+            PostingExtentReader::open(source.clone(), bytes.len() as u64, limits()).unwrap();
+        let mut caller = caller_budget(bytes.len() as u64);
+        let mut request = PagedSparseReadBudget::new(&mut caller, bytes.len() as u64).unwrap();
+        let mut visited = 0;
+        let error = reader
+            .visit_verified(&key, &extent, &mut request, |_, _| visited += 1)
+            .unwrap_err();
+        assert_eq!(error.code, "PAGED_SPARSE_CORRUPT");
+        assert_eq!(error.message, "weighted posting page payload CRC mismatch");
+        assert_eq!(visited, 2);
+        assert_eq!(request.remaining_provider_io(), 0);
+        assert_eq!(source.calls.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn streaming_reader_rejects_caller_and_provider_caps_before_io_or_visits() {
+        let (bytes, key, extent) = fixture();
+        let length = bytes.len() as u64;
+        for (caller_io, provider_io) in [(length - 1, length), (length, length - 1)] {
+            let source = Arc::new(BytesSource {
+                bytes: bytes.clone(),
+                calls: AtomicU64::new(0),
+            });
+            let reader = PostingExtentReader::open(source.clone(), length, limits()).unwrap();
+            let mut caller = caller_budget(caller_io);
+            let mut request = PagedSparseReadBudget::new(&mut caller, provider_io).unwrap();
+            let mut visited = 0;
+            let error = reader
+                .visit_verified(&key, &extent, &mut request, |_, _| visited += 1)
+                .unwrap_err();
+            assert_eq!(error.code, "BUDGET_EXCEEDED");
+            assert_eq!(visited, 0);
+            assert_eq!(source.calls.load(Ordering::Relaxed), 0);
+        }
+    }
+
+    #[test]
+    fn streaming_reader_retains_extent_identity_chain_count_and_fence_rejections() {
+        let (bytes, key, extent) = fixture();
+        let mut cases = Vec::new();
+        let mut wrong = extent.clone();
+        wrong.page_count += 1;
+        cases.push((key.clone(), wrong));
+        let mut wrong = extent.clone();
+        wrong.posting_count -= 1;
+        cases.push((key.clone(), wrong));
+        let mut wrong = extent.clone();
+        wrong.first_page_ordinal += 1;
+        cases.push((key.clone(), wrong));
+        let mut wrong = extent.clone();
+        wrong.first_previous_page_crc += 1;
+        cases.push((key.clone(), wrong));
+        let mut wrong = extent.clone();
+        wrong.first_resource_id = ResourceId::parse("doc-0").unwrap();
+        cases.push((key.clone(), wrong));
+        let mut wrong = extent.clone();
+        wrong.last_resource_id = ResourceId::parse("doc-z").unwrap();
+        cases.push((key.clone(), wrong));
+        let mut wrong = key.clone();
+        wrong.tenant = TenantId::parse("tenant-b").unwrap();
+        cases.push((wrong, extent.clone()));
+        let mut wrong = key.clone();
+        wrong.term_id += 1;
+        cases.push((wrong, extent));
+        // Valid per-page payloads can still repeat or regress across pages.
+        let first_page_bytes = posting_page_total_bytes(&bytes).unwrap();
+        for id in ["doc-a", "doc-b"] {
+            let mut second =
+                decode_posting_page(&bytes[first_page_bytes..], limits().page).unwrap();
+            second.postings[0].resource_id = ResourceId::parse(id).unwrap();
+            let encoded =
+                encode_posting_page(&second.identity, &second.postings, limits().page).unwrap();
+            let mut reordered = bytes[..first_page_bytes].to_vec();
+            reordered.extend_from_slice(&encoded);
+            let (_, key, extent) = fixture();
+            let source = Arc::new(BytesSource {
+                bytes: reordered.clone(),
+                calls: AtomicU64::new(0),
+            });
+            let reader =
+                PostingExtentReader::open(source, reordered.len() as u64, limits()).unwrap();
+            let mut caller = caller_budget(reordered.len() as u64);
+            let mut request =
+                PagedSparseReadBudget::new(&mut caller, reordered.len() as u64).unwrap();
+            let mut visited = 0;
+            let error = reader
+                .visit_verified(&key, &extent, &mut request, |_, _| visited += 1)
+                .unwrap_err();
+            assert_eq!(error.code, "PAGED_SPARSE_CORRUPT");
+            assert_eq!(error.message, "posting IDs are not increasing across pages");
+            assert_eq!(visited, 2);
+        }
+        for (key, extent) in cases {
+            let source = Arc::new(BytesSource {
+                bytes: bytes.clone(),
+                calls: AtomicU64::new(0),
+            });
+            let reader =
+                PostingExtentReader::open(source.clone(), bytes.len() as u64, limits()).unwrap();
+            let mut caller = caller_budget(bytes.len() as u64);
+            let legacy = reader
+                .read(
+                    &key,
+                    &extent,
+                    &mut PagedSparseReadBudget::new(&mut caller, bytes.len() as u64).unwrap(),
+                )
+                .unwrap_err();
+            let mut caller = caller_budget(bytes.len() as u64);
+            let streamed = reader
+                .visit_verified(
+                    &key,
+                    &extent,
+                    &mut PagedSparseReadBudget::new(&mut caller, bytes.len() as u64).unwrap(),
+                    |_, _| {},
+                )
+                .unwrap_err();
+            assert_eq!(streamed.code, "PAGED_SPARSE_CORRUPT");
+            assert_eq!(streamed.code, legacy.code);
+            assert_eq!(streamed.message, legacy.message);
+            assert_eq!(streamed.retryable, legacy.retryable);
+            assert_eq!(source.calls.load(Ordering::Relaxed), 2);
+        }
     }
 }

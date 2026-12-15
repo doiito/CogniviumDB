@@ -22,6 +22,10 @@ from .memory_models import (
     MemoryConsolidationRecord,
     MemoryDerivation,
     MemoryExpiryCursor,
+    MemoryFeedbackAdjudicationCursor,
+    MemoryFeedbackAdjudicationRecord,
+    MemoryFeedbackAdjudicationSearchResponse,
+    MemoryFeedbackAdjudicationState,
     MemoryFeedbackClaimTarget,
     MemoryFeedbackCursor,
     MemoryFeedbackEvidenceTarget,
@@ -346,6 +350,76 @@ def parse_memory_feedback_search_response(
     )
 
 
+def parse_memory_feedback_adjudication_record(
+    value: Any, path: str = "memory_feedback_adjudication_record"
+) -> MemoryFeedbackAdjudicationRecord:
+    item = _object(value, path)
+    return MemoryFeedbackAdjudicationRecord(
+        id=_string(item, "id", path),
+        tenant_id=_string(item, "tenant_id", path),
+        feedback_id=_string(item, "feedback_id", path),
+        previous_adjudication_id=None
+        if item.get("previous_adjudication_id") is None
+        else _string(item, "previous_adjudication_id", path),
+        previous_revision=_uint(item, "previous_revision", path),
+        previous_revision_commit_seq=_uint(item, "previous_revision_commit_seq", path),
+        revision=_uint(item, "revision", path),
+        disposition=_enum(item, "disposition", path, ("active", "invalidated", "revoked")),
+        reviewer_subject=_string(item, "reviewer_subject", path),
+        authority=_enum(item, "authority", path, ("authenticated", "reviewed")),
+        policy_generation=_uint(item, "policy_generation", path),
+        security_context_digest=parse_wire_digest(
+            _required(item, "security_context_digest", path),
+            f"{path}.security_context_digest",
+        ),
+        reason=_string(item, "reason", path, allow_empty=True),
+        evidence_ids=_string_tuple(item, "evidence_ids", path),
+        commit_seq=_uint(item, "commit_seq", path),
+        raw=dict(item),
+    )
+
+
+def parse_memory_feedback_adjudication_state(
+    value: Any, path: str = "memory_feedback_adjudication_state"
+) -> MemoryFeedbackAdjudicationState:
+    item = _object(value, path)
+    return MemoryFeedbackAdjudicationState(
+        tenant_id=_string(item, "tenant_id", path),
+        feedback_id=_string(item, "feedback_id", path),
+        disposition=_enum(item, "disposition", path, ("active", "invalidated", "revoked")),
+        revision=_uint(item, "revision", path),
+        revision_commit_seq=_uint(item, "revision_commit_seq", path),
+        adjudication_id=None
+        if item.get("adjudication_id") is None
+        else _string(item, "adjudication_id", path),
+        raw=dict(item),
+    )
+
+
+def parse_memory_feedback_adjudication_cursor(
+    value: Any, path: str = "memory_feedback_adjudication_cursor"
+) -> MemoryFeedbackAdjudicationCursor:
+    item = _object(value, path)
+    return MemoryFeedbackAdjudicationCursor(
+        revision=_uint(item, "revision", path),
+        raw=dict(item),
+    )
+
+
+def parse_memory_feedback_adjudication_search_response(
+    value: Any, path: str = "memory_feedback_adjudication_search_response"
+) -> MemoryFeedbackAdjudicationSearchResponse:
+    item = _object(value, path)
+    return MemoryFeedbackAdjudicationSearchResponse(
+        records=tuple(
+            parse_memory_feedback_adjudication_record(value, f"{path}.records[{index}]")
+            for index, value in enumerate(_array(item, "records", path))
+        ),
+        next_after=_optional(item, "next_after", path, parse_memory_feedback_adjudication_cursor),
+        raw=dict(item),
+    )
+
+
 def parse_memory_consolidation_record(
     value: Any, path: str = "memory_consolidation_record"
 ) -> MemoryConsolidationRecord:
@@ -367,6 +441,9 @@ def parse_memory_consolidation_record(
             for index, value in enumerate(_array(item, "source_memories", path))
         ),
         feedback_ids=_string_tuple(item, "feedback_ids", path),
+        feedback_adjudication_ids=()
+        if "feedback_adjudication_ids" not in item
+        else _string_tuple(item, "feedback_adjudication_ids", path),
         execution_receipt_ids=_string_tuple(item, "execution_receipt_ids", path),
         evidence_ids=_string_tuple(item, "evidence_ids", path),
         target_memory_id=_string(item, "target_memory_id", path),

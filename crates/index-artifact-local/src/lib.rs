@@ -4,8 +4,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
-#[cfg(test)]
-use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use cognivium_common::{Digest, Result, StableError, io_errors::stable_io_error as map_io_error};
@@ -19,8 +17,10 @@ use cognivium_resource_governor::{
 };
 use uuid::Uuid;
 
+mod bound_manifest;
 mod capacity;
 mod emitter_io;
+mod encrypted_artifact;
 mod export;
 mod external_usage;
 mod external_workspace;
@@ -30,24 +30,58 @@ mod io;
 mod memory;
 #[cfg(test)]
 mod memory_budget_tests;
+mod pending_final_sync;
 #[cfg(test)]
 mod performance;
+mod protected_directory;
+#[cfg(any(test, feature = "fault-injection"))]
+mod publication_faults;
 mod quarantine;
+mod quarantine_inventory;
+mod quarantine_namespace;
 mod quarantine_preparation;
+mod quarantine_purge;
+mod quarantine_sweep;
 #[cfg(test)]
 mod quarantine_tests;
 mod range_metrics;
 mod range_open;
+mod reclamation_claim;
+#[cfg(any(test, feature = "fault-injection"))]
+mod reclamation_faults;
+mod reclamation_probe;
+mod reclamation_recovery;
+mod root_format;
 mod staging;
 mod stream_publish;
 pub use capacity::{ArtifactCapacityKind, ArtifactCapacityPlan, ArtifactCapacitySnapshot};
+pub use encrypted_artifact::{
+    AuthenticatedEncryptedArtifactManifest, EncryptedArtifactByteSource,
+    EncryptedArtifactCatalogSnapshot, EncryptedArtifactExportSnapshot, EncryptedArtifactExportView,
+    EncryptedArtifactFileExpectation, EncryptedArtifactKeyDependencySnapshot,
+    EncryptedArtifactLimits, EncryptedArtifactPhysicalBinding, EncryptedArtifactPublicationReceipt,
+    EncryptedArtifactReclamationSession, EncryptedArtifactReconcileReport,
+    EncryptedArtifactReencryptionCandidateReceipt, EncryptedArtifactRootConfig,
+    EncryptedArtifactWorkspacePublishedArtifacts, EncryptedExternalPublishedArtifacts,
+    EncryptedLocalArtifactStore, EncryptedWorkspacePublicationPlan,
+    EncryptedWorkspaceResourceLimits, EncryptedWorkspaceResourceQuote,
+    PreparedEncryptedArtifactPublication, PreparedEncryptedArtifactReclamation,
+    PreparedEncryptedArtifactReencryption, PreparedEncryptedArtifactReencryptionCandidate,
+    PreparedEncryptedArtifactWorkspacePublication, PreparedEncryptedExternalPublication,
+    PreparedEncryptedInterruptedPublication, TrustedEncryptedArtifactRoot,
+};
 pub use export::ArtifactExportView;
 pub use memory::{ArtifactLoadMemory, ArtifactLoadMemorySnapshot};
+#[cfg(any(test, feature = "fault-injection"))]
+pub use publication_faults::{PublicationFaultController, PublishFailurePoint};
 pub use range_metrics::ArtifactRangeReadSnapshot;
+#[cfg(any(test, feature = "fault-injection"))]
+pub use reclamation_faults::{ReclamationFaultController, ReclamationFaultPoint};
 
 const MANIFEST_FILE: &str = "MANIFEST.json";
-const MAX_MANIFEST_BYTES: usize = 4 * 1024 * 1024;
-const MAX_ARTIFACT_FILES: usize = 4_096;
+pub const MAX_MANIFEST_BYTES: usize = 4 * 1024 * 1024;
+pub const MAX_ARTIFACT_FILES: usize = 4_096;
+pub(crate) const MAX_ARTIFACT_FILENAME_BYTES: usize = 128;
 const MAX_SWEEP_ENTRIES: u32 = 4_096;
 pub const DEFAULT_ARTIFACT_LOAD_MEMORY_BYTES: usize = 1024 * 1024 * 1024 + 8 * 1024 * 1024;
 pub const DEFAULT_MAX_ARTIFACT_FILE_BYTES: u64 = 1024 * 1024 * 1024 * 1024;
@@ -66,25 +100,18 @@ pub struct LocalArtifactStore {
     load_memory: ArtifactLoadMemory,
     fallback_io_context: IoContext,
     read_only: bool,
-    #[cfg(test)]
-    failure: Mutex<Option<PublishFailure>>,
+    #[cfg(any(test, feature = "fault-injection"))]
+    publication_faults: PublicationFaultController,
+    #[cfg(any(test, feature = "fault-injection"))]
+    reclamation_faults: ReclamationFaultController,
     #[cfg(test)]
     cleanup_fault: cognivium_testkit::fault::FaultController<
         cognivium_resource_governor::directory_cleanup::CleanupEvent,
     >,
-}
-
-#[cfg(test)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-enum PublishFailurePoint {
-    ScratchWrite,
-    ScratchOpen,
-    ScratchRemove,
-    FileSync,
-    TemporaryDirectorySync,
-    Rename,
-    ParentDirectorySync,
-    StagingDirectorySync,
+    #[cfg(test)]
+    tree_cleanup_fault: cognivium_testkit::fault::FaultController<
+        cognivium_resource_governor::tree_cleanup::TreeCleanupEvent,
+    >,
 }
 
 #[cfg(test)]
@@ -93,14 +120,6 @@ enum PublishFailureAction {
     Error,
     Panic,
     Exit,
-}
-
-#[cfg(test)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct PublishFailure {
-    point: PublishFailurePoint,
-    remaining: u64,
-    action: PublishFailureAction,
 }
 
 impl LocalArtifactStore {
@@ -124,7 +143,13 @@ impl LocalArtifactStore {
         device_io: DeviceIoGovernor,
         load_memory: ArtifactLoadMemory,
     ) -> Result<Self> {
-        Self::open_with_mode(root.into(), device_io, load_memory, false)
+        Self::open_with_mode(
+            root.into(),
+            device_io,
+            load_memory,
+            false,
+            root_format::NamespaceFormat::Plaintext,
+        )
     }
 
     /// Opens an existing artifact namespace without creating or syncing any
@@ -134,7 +159,43 @@ impl LocalArtifactStore {
         device_io: DeviceIoGovernor,
         load_memory: ArtifactLoadMemory,
     ) -> Result<Self> {
-        Self::open_with_mode(root.into(), device_io, load_memory, true)
+        Self::open_with_mode(
+            root.into(),
+            device_io,
+            load_memory,
+            true,
+            root_format::NamespaceFormat::Plaintext,
+        )
+    }
+
+    fn open_encrypted_writable_with_resources(
+        root: PathBuf,
+        device_io: DeviceIoGovernor,
+        load_memory: ArtifactLoadMemory,
+    ) -> Result<Self> {
+        let context = current_io_context_or(IoContext::maintenance());
+        root_format::initialize_encrypted(&root, &device_io, context)?;
+        Self::open_with_mode(
+            root,
+            device_io,
+            load_memory,
+            false,
+            root_format::NamespaceFormat::Encrypted,
+        )
+    }
+
+    fn open_encrypted_existing_read_only_with_resources(
+        root: PathBuf,
+        device_io: DeviceIoGovernor,
+        load_memory: ArtifactLoadMemory,
+    ) -> Result<Self> {
+        Self::open_with_mode(
+            root,
+            device_io,
+            load_memory,
+            true,
+            root_format::NamespaceFormat::Encrypted,
+        )
     }
 
     fn open_with_mode(
@@ -142,9 +203,11 @@ impl LocalArtifactStore {
         device_io: DeviceIoGovernor,
         load_memory: ArtifactLoadMemory,
         read_only: bool,
+        format: root_format::NamespaceFormat,
     ) -> Result<Self> {
         let fallback_io_context = IoContext::maintenance();
         let context = current_io_context_or(fallback_io_context);
+        root_format::validate(&root, &device_io, context, format)?;
         if read_only {
             let generations = root.join("generations");
             let quarantine = root.join("quarantine");
@@ -193,10 +256,14 @@ impl LocalArtifactStore {
             load_memory,
             fallback_io_context,
             read_only,
-            #[cfg(test)]
-            failure: Mutex::new(None),
+            #[cfg(any(test, feature = "fault-injection"))]
+            publication_faults: Default::default(),
+            #[cfg(any(test, feature = "fault-injection"))]
+            reclamation_faults: Default::default(),
             #[cfg(test)]
             cleanup_fault: Default::default(),
+            #[cfg(test)]
+            tree_cleanup_fault: Default::default(),
         };
         if !read_only {
             store.initialize_staging()?;
@@ -272,38 +339,24 @@ impl LocalArtifactStore {
 
     #[cfg(test)]
     fn inject(&self, point: PublishFailurePoint, occurrence: u64, action: PublishFailureAction) {
-        assert!(occurrence != 0, "fault occurrence must be positive");
-        *self.failure.lock().unwrap() = Some(PublishFailure {
-            point,
-            remaining: occurrence,
-            action,
-        });
+        let action = match action {
+            PublishFailureAction::Error => cognivium_testkit::fault::FaultAction::Error,
+            PublishFailureAction::Panic => cognivium_testkit::fault::FaultAction::Panic,
+            PublishFailureAction::Exit => cognivium_testkit::fault::FaultAction::Exit,
+        };
+        self.publication_faults
+            .arm(point, usize::try_from(occurrence).unwrap(), action)
+            .unwrap();
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "fault-injection"))]
     fn maybe_fail(&self, point: PublishFailurePoint) -> Result<()> {
-        let mut failure = self.failure.lock().unwrap();
-        let Some(armed) = failure.as_mut() else {
-            return Ok(());
-        };
-        if armed.point != point {
-            return Ok(());
-        }
-        armed.remaining = armed.remaining.saturating_sub(1);
-        if armed.remaining != 0 {
-            return Ok(());
-        }
-        let action = armed.action;
-        *failure = None;
-        drop(failure);
-        match action {
-            PublishFailureAction::Error => Err(error(
+        self.publication_faults.hit(point).map_err(|_| {
+            error(
                 "ARTIFACT_INJECTED_FAILURE",
                 format!("injected artifact I/O failure at {point:?}"),
-            )),
-            PublishFailureAction::Panic => panic!("injected artifact panic at {point:?}"),
-            PublishFailureAction::Exit => std::process::exit(86),
-        }
+            )
+        })
     }
 
     fn quarantine_uncertain_publish(&self, final_path: &Path, context: IoContext) {
@@ -391,11 +444,11 @@ impl ArtifactStore for LocalArtifactStore {
         let staging = staging::OwnedStaging::create(self, context)?;
         (|| {
             for (name, bytes) in &files {
-                #[cfg(test)]
+                #[cfg(any(test, feature = "fault-injection"))]
                 self.maybe_fail(PublishFailurePoint::FileSync)?;
                 io::write_new_synced(&staging.path.join(name), bytes, &self.device_io, context)?;
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "fault-injection"))]
             self.maybe_fail(PublishFailurePoint::FileSync)?;
             io::write_new_synced(
                 &staging.path.join(MANIFEST_FILE),
@@ -435,6 +488,28 @@ impl ArtifactStore for LocalArtifactStore {
     ) -> Result<cognivium_index_api::ArtifactWorkspacePublishedArtifacts> {
         self.require_writable()?;
         self.publish_workspace_generation(seed, producer)
+    }
+
+    fn workspace_sync_memory_bytes(
+        &self,
+        plan: cognivium_index_api::ArtifactWorkspacePlan,
+        participants: usize,
+    ) -> Result<usize> {
+        pending_final_sync::required_memory_bytes(
+            external_workspace::validate_publication_plan(self, plan)?,
+            participants,
+        )
+    }
+
+    fn publish_workspace_with_sync(
+        &self,
+        seed: ArtifactManifestSeed,
+        producer: Box<dyn cognivium_index_api::ArtifactWorkspaceProducer>,
+        memory: &cognivium_common::SharedMemoryBudget,
+        participants: usize,
+    ) -> Result<cognivium_index_api::ArtifactWorkspacePublishedArtifacts> {
+        self.require_writable()?;
+        self.publish_workspace_generation_synced(seed, producer, memory, participants)
     }
 
     fn open(&self, key: &ArtifactKey, expected_manifest: &Digest) -> Result<ArtifactSnapshot> {
@@ -500,6 +575,39 @@ impl ArtifactStore for LocalArtifactStore {
         }
     }
 
+    fn contains_with_budget(
+        &self,
+        key: &ArtifactKey,
+        budget: &mut cognivium_common::ResourceBudget,
+    ) -> Result<bool> {
+        validate_key(key)?;
+        budget.consume_candidates(1)?;
+        let charge = generation_lock::GenerationProtection::path_bytes_bound(self)?
+            .checked_add(1024)
+            .ok_or_else(|| error("ARTIFACT_MEMORY_SIZE", "presence working charge overflows"))?;
+        let _memory = self.load_memory.reserve_reconcile(charge)?;
+        let path = self.generation_path(key)?;
+        let present = io::metadata_with_deadline(
+            &self.device_io,
+            self.io_context(),
+            Some(budget.deadline()),
+            || match fs::symlink_metadata(&path) {
+                Ok(metadata) => Ok(Some(metadata)),
+                Err(value) if value.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(value) => Err(value),
+            },
+        )?;
+        budget.check_deadline()?;
+        match present {
+            Some(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => Ok(true),
+            Some(_) => Err(error(
+                "ARTIFACT_CORRUPT",
+                "generation is not a real directory",
+            )),
+            None => Ok(false),
+        }
+    }
+
     fn quarantine(&self, key: &ArtifactKey, reason: &str) -> Result<ArtifactQuarantineReceipt> {
         self.require_writable()?;
         quarantine::move_generation(self, key, reason)
@@ -514,114 +622,93 @@ impl ArtifactStore for LocalArtifactStore {
         )?))
     }
 
-    fn sweep_quarantine(&self, before_unix_millis: u64, limit: u32) -> Result<ArtifactSweepReport> {
-        self.require_writable()?;
-        let context = self.io_context();
-        if limit == 0 || limit > MAX_SWEEP_ENTRIES {
-            return Err(error(
-                "INVALID_SWEEP_LIMIT",
-                "quarantine sweep limit is outside the allowed range",
-            ));
-        }
-        let now = system_time_millis(SystemTime::now())?;
-        if before_unix_millis > now {
-            return Err(error(
-                "INVALID_SWEEP_TIME",
-                "quarantine sweep boundary is in the future",
-            ));
-        }
-        let quarantine = self.root.join("quarantine");
-        let mut entries = Vec::new();
-        let mut scanned = 0u32;
-        for entry in fs::read_dir(&quarantine).map_err(io_error)? {
-            let entry = entry.map_err(io_error)?;
-            scanned = scanned
-                .checked_add(1)
-                .ok_or_else(|| error("ARTIFACT_LIMIT", "quarantine entry count overflow"))?;
-            let metadata = fs::symlink_metadata(entry.path()).map_err(io_error)?;
-            if metadata.file_type().is_symlink() || !metadata.is_dir() {
-                return Err(error(
-                    "ARTIFACT_CORRUPT",
-                    "quarantine contains an unsafe entry",
-                ));
-            }
-            // Unknown age cannot certify that the independent grace has elapsed.
-            if let Some(age) = quarantine::transition_millis(&entry.file_name()) {
-                entries.push((age, entry.file_name(), entry.path()));
-            }
-        }
-        entries.sort_by(|left, right| left.0.cmp(&right.0).then_with(|| left.1.cmp(&right.1)));
-        let mut purged = 0_u32;
-        let mut purged_bytes = 0_u64;
-        for (modified, _, path) in entries {
-            if modified > before_unix_millis || purged >= limit {
-                continue;
-            }
-            let _claim = generation_lock::GenerationProtection::acquire(
-                self,
-                &path,
-                cognivium_file_lock::FileLockMode::Exclusive,
-                context,
-            )?;
-            let bytes = checked_tree_bytes(&path)?;
-            io::metadata(&self.device_io, context, || fs::remove_dir_all(path))?;
-            io::sync_directory(&quarantine, &self.device_io, context)?;
-            purged = purged.saturating_add(1);
-            purged_bytes = purged_bytes
-                .checked_add(bytes)
-                .ok_or_else(|| error("ARTIFACT_LIMIT", "purged byte count overflow"))?;
-        }
-        Ok(ArtifactSweepReport {
-            scanned,
-            purged,
-            purged_bytes,
-        })
+    fn claim_reclamation(
+        &self,
+        key: &ArtifactKey,
+        expected_manifest: &Digest,
+        budget: &mut cognivium_common::ResourceBudget,
+    ) -> Result<Box<dyn cognivium_index_api::ArtifactReclamationClaim + '_>> {
+        Ok(Box::new(reclamation_claim::BoundReclamationClaim::acquire(
+            self,
+            key,
+            expected_manifest,
+            budget,
+        )?))
     }
-}
 
-fn checked_tree_bytes(root: &Path) -> Result<u64> {
-    let metadata = fs::symlink_metadata(root).map_err(io_error)?;
-    if metadata.file_type().is_symlink() || !metadata.is_dir() {
-        return Err(error(
-            "ARTIFACT_CORRUPT",
-            "artifact tree root is not a regular directory",
-        ));
+    fn probe_reclamation(
+        &self,
+        key: &ArtifactKey,
+        expected_manifest: &Digest,
+        budget: &mut cognivium_common::ResourceBudget,
+    ) -> Result<cognivium_index_api::ArtifactReclamationAvailability> {
+        reclamation_probe::probe(self, key, expected_manifest, budget)
     }
-    let mut pending = vec![root.to_owned()];
-    let mut total = 0_u64;
-    let mut entries = 0_usize;
-    while let Some(directory) = pending.pop() {
-        for entry in fs::read_dir(directory).map_err(io_error)? {
-            let entry = entry.map_err(io_error)?;
-            entries = entries.saturating_add(1);
-            if entries > MAX_ARTIFACT_FILES.saturating_add(1) {
-                return Err(error(
-                    "ARTIFACT_LIMIT",
-                    "artifact tree contains too many entries",
-                ));
-            }
-            let metadata = fs::symlink_metadata(entry.path()).map_err(io_error)?;
-            if metadata.file_type().is_symlink() {
-                return Err(error(
-                    "ARTIFACT_CORRUPT",
-                    "artifact tree contains a symbolic link",
-                ));
-            }
-            if metadata.is_dir() {
-                pending.push(entry.path());
-            } else if metadata.is_file() {
-                total = total
-                    .checked_add(metadata.len())
-                    .ok_or_else(|| error("ARTIFACT_LIMIT", "artifact byte count overflow"))?;
-            } else {
-                return Err(error(
-                    "ARTIFACT_CORRUPT",
-                    "artifact tree contains a special file",
-                ));
-            }
-        }
+
+    fn sweep_quarantine(&self, before_unix_millis: u64, limit: u32) -> Result<ArtifactSweepReport> {
+        quarantine_sweep::legacy(self, before_unix_millis, limit)
     }
-    Ok(total)
+
+    fn claim_interrupted_publication(
+        &self,
+        seed: &ArtifactManifestSeed,
+        budget: &mut cognivium_common::ResourceBudget,
+    ) -> Result<Box<dyn cognivium_index_api::ArtifactReclamationClaim + '_>> {
+        Ok(Box::new(
+            reclamation_claim::BoundReclamationClaim::acquire_interrupted(self, seed, budget)?,
+        ))
+    }
+
+    fn begin_quarantine_sweep<'a>(
+        &'a self,
+        before_unix_millis: u64,
+        limit: u32,
+        budget: &mut cognivium_common::ResourceBudget,
+    ) -> Result<Box<dyn cognivium_index_api::ArtifactQuarantineSweep + 'a>> {
+        Ok(Box::new(quarantine_sweep::SweepOwner::begin(
+            self,
+            before_unix_millis,
+            limit,
+            budget,
+        )?))
+    }
+
+    fn begin_owned_quarantine_sweep(
+        &self,
+        before_unix_millis: u64,
+        limit: u32,
+        budget: &mut cognivium_common::ResourceBudget,
+    ) -> Result<Box<dyn cognivium_index_api::ArtifactQuarantineSweep + 'static>> {
+        Ok(Box::new(quarantine_sweep::SweepOwner::begin_owned(
+            self,
+            before_unix_millis,
+            limit,
+            budget,
+        )?))
+    }
+
+    fn begin_background_quarantine_sweep(
+        &self,
+        before_unix_millis: u64,
+        batch_limit: u32,
+        budget: &mut cognivium_common::ResourceBudget,
+    ) -> Result<Box<dyn cognivium_index_api::ArtifactQuarantineSweep + 'static>> {
+        Ok(Box::new(quarantine_sweep::SweepOwner::begin_background(
+            self,
+            before_unix_millis,
+            batch_limit,
+            budget,
+        )?))
+    }
+
+    fn begin_reclamation_recovery<'a>(
+        &'a self,
+        budget: &'a mut cognivium_common::ResourceBudget,
+    ) -> Result<Box<dyn cognivium_index_api::ArtifactReclamationRecovery + 'a>> {
+        Ok(Box::new(reclamation_recovery::RecoverySession::begin(
+            self, budget,
+        )?))
+    }
 }
 
 fn system_time_millis(value: SystemTime) -> Result<u64> {
@@ -644,7 +731,7 @@ fn validate_key(key: &ArtifactKey) -> Result<()> {
 fn validate_filename(name: &str) -> Result<()> {
     let path = Path::new(name);
     if name.is_empty()
-        || name.len() > 128
+        || name.len() > MAX_ARTIFACT_FILENAME_BYTES
         || path.components().count() != 1
         || !matches!(path.components().next(), Some(Component::Normal(_)))
         || name == MANIFEST_FILE
@@ -779,7 +866,43 @@ mod tests {
             reader.sweep_quarantine(0, 1).unwrap_err().code,
             "ARTIFACT_READ_ONLY"
         );
+        assert_eq!(
+            reader
+                .begin_quarantine_sweep(
+                    0,
+                    1,
+                    &mut cognivium_common::ResourceBudget::new(
+                        1,
+                        0,
+                        cognivium_common::Deadline::unbounded(),
+                    ),
+                )
+                .unwrap_err()
+                .code,
+            "ARTIFACT_READ_ONLY"
+        );
         assert_eq!(std::fs::read(manifest_path).unwrap(), before);
+        let mut owned_budget =
+            cognivium_common::ResourceBudget::new(1, 0, cognivium_common::Deadline::unbounded());
+        let before = reader.device_io.snapshot();
+        assert_eq!(
+            reader
+                .begin_owned_quarantine_sweep(0, 1, &mut owned_budget)
+                .unwrap_err()
+                .code,
+            "ARTIFACT_READ_ONLY"
+        );
+        assert_eq!(owned_budget.remaining_candidates(), 1);
+        assert_eq!(reader.device_io.snapshot(), before);
+        assert_eq!(
+            reader
+                .begin_background_quarantine_sweep(0, 1, &mut owned_budget)
+                .unwrap_err()
+                .code,
+            "ARTIFACT_READ_ONLY"
+        );
+        assert_eq!(owned_budget.remaining_candidates(), 1);
+        assert_eq!(reader.device_io.snapshot(), before);
         assert!(!reader.generation_path(&artifact_key(2)).unwrap().exists());
     }
 

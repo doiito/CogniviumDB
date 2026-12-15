@@ -13,7 +13,7 @@ use cognivium_resource_governor::{
     ResourceGovernorConfig,
 };
 
-use super::install::ManagedGenerationRuntime;
+use super::install::{ManagedGenerationRuntime, validate_generation_context_mode};
 use super::repair_receipt::{
     ManagedReplicaRepairPublishedReceipt, ManagedReplicaRepairReceipt, RepairStepCounters,
 };
@@ -310,6 +310,13 @@ impl Database {
         let initial_basis_manifest = reader
             .generation_manifest(&basis_name)
             .map_err(replication_error)?;
+        let current_context = validate_generation_context_mode(&database, &initial_basis_manifest)?;
+        if source_manifest.validation_context_digest != current_context {
+            return Err(Error::CodedConflict {
+                code: "HOOK_TRUST_GENERATION_CONTEXT_MISMATCH".into(),
+                message: "repair source and current Hook trust validation contexts differ".into(),
+            });
+        }
         if source_manifest == initial_basis_manifest {
             let basis = reader
                 .current()

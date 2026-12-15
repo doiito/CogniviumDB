@@ -51,6 +51,7 @@ pub(crate) fn merge_all(
     }
     let mut passes = 0_u16;
     while runs.len() > 1 {
+        workspace.check_deadline()?;
         passes = passes
             .checked_add(1)
             .ok_or_else(|| corrupt("external merge pass counter overflow"))?;
@@ -61,6 +62,7 @@ pub(crate) fn merge_all(
         next.try_reserve_exact(runs.len().div_ceil(plan.policy.fan_in as usize))
             .map_err(|_| corrupt("external merge run vector allocation failed"))?;
         for group in runs.chunks(plan.policy.fan_in as usize) {
+            workspace.check_deadline()?;
             if group.len() == 1 {
                 next.push(group[0].clone());
                 continue;
@@ -106,8 +108,12 @@ fn merge_group(
         .last()
         .expect("merge group is nonempty")
         .last_source_ordinal;
+    let deadline = workspace.deadline;
     workspace.write_stream(first_source_ordinal, last_source_ordinal, |writer| {
         while let Some(head) = heap.pop() {
+            if let Some(deadline) = deadline {
+                deadline.check()?;
+            }
             let key = head.record.key.clone();
             let mut equal = vec![head];
             while heap

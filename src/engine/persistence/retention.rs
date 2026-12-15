@@ -53,8 +53,7 @@ pub(super) fn apply(
     for dependency in &application.claims {
         state
             .knowledge
-            .claim_versions
-            .push(dependency.claim.clone());
+            .append_claim_version(dependency.claim.clone())?;
         state
             .knowledge
             .claims
@@ -301,7 +300,7 @@ fn validate_claim_evidence(
             uri,
             content_digest,
             ..
-        } if uri == &evidence.artifact_uri && content_digest == &evidence.content_hash => Ok(()),
+        } if evidence.binds_artifact(uri, content_digest) => Ok(()),
         _ => Err(corrupt_message(
             "retention historical Artifact proof does not match Evidence",
         )),
@@ -344,17 +343,9 @@ fn open_resource_history(state: &State, current: &ResourceObject) -> Result<usiz
 }
 
 fn open_claim_history(state: &State, current: &Claim) -> Result<usize> {
-    unique_open_index(
-        state
-            .knowledge
-            .claim_versions
-            .iter()
-            .enumerate()
-            .filter(|(_, item)| item.id == current.id && item.system_to.is_none())
-            .map(|(index, _)| index),
-        "Claim",
-        &current.id,
-    )
+    state
+        .knowledge
+        .open_claim_ordinal(&current.tenant_id, &current.id, current.system_from)
 }
 
 fn unique_open_index(
@@ -422,6 +413,44 @@ mod tests {
     use super::*;
 
     #[test]
+    fn historical_artifact_uri_and_hash_binding_tampering_is_rejected() {
+        for uri in [true, false] {
+            let (mut state, application) = fixture();
+            let artifact = state
+                .resource
+                .resource_versions
+                .iter_mut()
+                .find(|r| r.id == "artifact-a")
+                .unwrap();
+            let ResourcePayload::Artifact {
+                uri: artifact_uri,
+                content_digest,
+                ..
+            } = &mut artifact.payload
+            else {
+                panic!("Artifact fixture")
+            };
+            if uri {
+                artifact_uri.push('x');
+            } else {
+                content_digest.push('x');
+            }
+            let before = state.knowledge.claims["claim-a"].status;
+            assert!(
+                validate_claim_evidence(
+                    &state,
+                    &state.knowledge.claims["claim-a"],
+                    &application.claims[0],
+                    &application
+                )
+                .is_err()
+            );
+            assert_eq!(state.knowledge.claims["claim-a"].status, before);
+            assert!(!state.resource.resources["artifact-a"].deleted);
+        }
+    }
+
+    #[test]
     fn applies_artifact_chunks_and_claim_as_one_preflighted_state_change() {
         let (mut state, application) = fixture();
         let result = apply(&mut state, "tenant-a", 11, &application).expect("retention apply");
@@ -464,6 +493,21 @@ mod tests {
                 .rows("tenant-a", StatisticsDomain::Claim),
             0
         );
+    }
+
+    #[test]
+    fn unindexed_unrelated_claim_history_cannot_be_ignored_by_predecessor_lookup() {
+        let (mut state, application) = fixture();
+        let mut forged = state.knowledge.claims["claim-a"].clone();
+        forged.id = "unindexed-claim".into();
+        forged.system_to = Some(5);
+        state.knowledge.claim_versions.push(forged);
+        let original_head = state.commit_seq;
+        assert!(matches!(
+            apply(&mut state, "tenant-a", 11, &application),
+            Err(Error::Corruption { .. })
+        ));
+        assert_eq!(state.commit_seq, original_head);
     }
 
     #[test]
@@ -615,15 +659,21 @@ mod tests {
                 claim_statistics_document(&claim).as_ref(),
             )
             .unwrap();
-        state
+        let parent = cognivium_common::SharedMemoryBudget::new(1024 * 1024);
+        state.knowledge.evidence = state::EvidenceDirectory::new(&parent).unwrap();
+        let record = state::test_evidence_record(evidence.clone());
+        let admission = state
             .knowledge
             .evidence
-            .insert(evidence.id.clone(), evidence.clone());
+            .prepare_apply(2, &record)
+            .unwrap()
+            .unwrap();
+        state.knowledge.evidence.finish(admission).unwrap();
         state
             .knowledge
             .claims
             .insert(claim.id.clone(), claim.clone());
-        state.knowledge.claim_versions.push(claim.clone());
+        state.knowledge.append_claim_version(claim.clone()).unwrap();
 
         let mut expired = claim;
         expired.status = ClaimStatus::Expired;

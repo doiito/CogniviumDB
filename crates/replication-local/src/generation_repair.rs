@@ -3,9 +3,10 @@ use cognivium_integrity_tree::{AlgorithmKey, LeafRange, TreeDifferenceReport};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    GENERATION_FORMAT_V1, GENERATION_FORMAT_V2, GenerationFile, ReplicaGenerationManifest,
+    GenerationFile, ReplicaGenerationManifest,
     generation_manifest::{
-        validate_digest as validate_manifest_digest, validate_path as validate_manifest_path,
+        format_has_merkle, validate_digest as validate_manifest_digest,
+        validate_path as validate_manifest_path,
     },
 };
 
@@ -795,8 +796,8 @@ pub(crate) fn validate_manifest_transition(
         || source.receiver.term != basis.receiver.term
         || source.receiver.installed_head <= basis.receiver.installed_head
         || source.receiver.revision <= basis.receiver.revision
-        || (basis.format_version == GENERATION_FORMAT_V2
-            && source.format_version == GENERATION_FORMAT_V1)
+        || (format_has_merkle(basis.format_version) && !format_has_merkle(source.format_version))
+        || (basis.validation_context_digest.is_some() && source.validation_context_digest.is_none())
     {
         return Err(conflict(
             "generation repair source does not strictly extend its basis identity",

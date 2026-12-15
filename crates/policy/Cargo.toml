@@ -1,0 +1,16 @@
+[package]
+name = "cognivium-policy"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98.1"
+license = "Apache-2.0"
+description = "Bounded immutable object and field authorization kernel for CogniviumDB"
+
+[dependencies]
+cognivium-strict-json = { path = "../strict-json" }
+blake3 = "1.8.5"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json.workspace = true
+
+[lints]
+workspace = true

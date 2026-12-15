@@ -3,13 +3,15 @@
 use super::*;
 use cognivium_external_sort::{
     ExternalSortAdmissionPlan, RunCompression, ScratchLimits, ScratchReconcileReport, ScratchRoot,
-    SortPlan, SortPolicy, SourceShape,
+    ScratchRunDurability, SortPlan, SortPolicy, SourceShape,
 };
 use cognivium_page_codec::PageCodecRuntime;
-use cognivium_resource_governor::{IoContext, ResourceGovernor, ResourceGovernorConfig};
+use cognivium_resource_governor::{
+    DeviceIoGovernor, IoContext, ResourceGovernor, ResourceGovernorConfig,
+};
 use serde::Serialize;
 
-const SCRATCH_DIRECTORY: &str = "projection-scratch";
+pub(super) const SCRATCH_DIRECTORY: &str = "projection-scratch";
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct ProjectionSortPlanStats {
@@ -19,6 +21,7 @@ pub struct ProjectionSortPlanStats {
     pub maximum_live_files: u32,
     pub run_block_bytes: u32,
     pub run_compression: RunCompression,
+    pub scratch_run_durability: ScratchRunDurability,
     pub maximum_decoded_block_bytes: u64,
     pub maximum_run_blocks: u64,
     pub maximum_run_body_bytes: u64,
@@ -41,6 +44,7 @@ impl ProjectionSortPlanStats {
             maximum_live_files: plan.maximum_live_files,
             run_block_bytes: plan.policy.run_block_bytes,
             run_compression: plan.policy.run_compression,
+            scratch_run_durability: plan.policy.scratch_run_durability,
             maximum_decoded_block_bytes: plan.maximum_decoded_block_bytes,
             maximum_run_blocks: plan.maximum_run_blocks,
             maximum_run_body_bytes: plan.maximum_run_body_bytes,
@@ -115,6 +119,12 @@ impl ProjectionMigrationConfig {
             },
             self.sort_policy,
         )?;
+        if self.sort_policy.scratch_run_durability != ScratchRunDurability::Durable {
+            return Err(cognivium_common::StableError::new(
+                "PROJECTION_MIGRATION_CONFIG",
+                "projection migration requires durable external-sort runs",
+            ));
+        }
         if empty.maximum_operation_memory_bytes > self.memory_hard_bytes as u64 {
             return Err(cognivium_common::StableError::new(
                 "PROJECTION_MIGRATION_CONFIG",
@@ -149,6 +159,24 @@ impl ProjectionMigrationRuntime {
         resources: &ResourceGovernor,
         page_codecs: PageCodecRuntime,
     ) -> Result<Self> {
+        let memory = resources
+            .memory_pool(config.memory_hard_bytes)
+            .map_err(resource_error)?;
+        Self::open_with_memory(data_dir, config, resources.device_io(), memory, page_codecs)
+    }
+
+    pub(super) fn open_with_memory(
+        data_dir: &Path,
+        config: &ProjectionMigrationConfig,
+        governor: &DeviceIoGovernor,
+        memory: cognivium_common::SharedMemoryBudget,
+        page_codecs: PageCodecRuntime,
+    ) -> Result<Self> {
+        if memory.usage().limit != config.memory_hard_bytes {
+            return Err(Error::InvalidInput(
+                "projection migration budget differs from its configured limit".into(),
+            ));
+        }
         let empty_plan = SortPlan::build(
             SourceShape {
                 records: 0,
@@ -162,27 +190,23 @@ impl ProjectionMigrationRuntime {
         .map_err(integration_corruption)?;
         ExternalSortAdmissionPlan::build(empty_plan, Some(&page_codecs))
             .map_err(integration_corruption)?;
-        let memory = resources
-            .memory_pool(config.memory_hard_bytes)
-            .map_err(resource_error)?;
         let path = data_dir.join(SCRATCH_DIRECTORY);
-        create_data_directory(&path, resources.device_io(), IoContext::maintenance())?;
+        create_data_directory(&path, governor, IoContext::maintenance())?;
         #[cfg(feature = "fault-injection")]
         let scratch = match &config.scratch_fault_controller {
             Some(controller) => ScratchRoot::open_with_fault_controller(
                 &path,
-                resources.device_io().clone(),
+                governor.clone(),
                 config.scratch_limits,
                 controller.clone(),
             ),
-            None => ScratchRoot::open(&path, resources.device_io().clone(), config.scratch_limits),
+            None => ScratchRoot::open(&path, governor.clone(), config.scratch_limits),
         }
         .map_err(integration_corruption)?;
         #[cfg(not(feature = "fault-injection"))]
-        let scratch =
-            ScratchRoot::open(&path, resources.device_io().clone(), config.scratch_limits)
-                .map_err(integration_corruption)?;
-        let reconciliation = scratch.reconcile(&memory).map_err(integration_corruption)?;
+        let scratch = ScratchRoot::open(&path, governor.clone(), config.scratch_limits)
+            .map_err(integration_corruption)?;
+        let reconciliation = scratch.reconcile(&memory).map_err(storage_error)?;
         Ok(Self {
             config: config.clone(),
             scratch,
@@ -309,6 +333,18 @@ mod tests {
             probe: cognivium_page_codec::CompressionProbeKey::sampled_correlation(),
             minimum_savings_bps: 1_250,
         };
+        assert!(Database::open(config).is_err());
+        assert!(!directory.path().join(SCRATCH_DIRECTORY).exists());
+    }
+
+    #[test]
+    fn projection_migration_rejects_recomputable_runs_before_scratch_io() {
+        let directory = persistent_root();
+        let mut config = DatabaseConfig::new(directory.path());
+        config
+            .projection_migration
+            .sort_policy
+            .scratch_run_durability = ScratchRunDurability::Recomputable;
         assert!(Database::open(config).is_err());
         assert!(!directory.path().join(SCRATCH_DIRECTORY).exists());
     }

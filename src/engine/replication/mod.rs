@@ -33,7 +33,7 @@ mod repair_resource;
 mod repair_semantic;
 mod repair_transport;
 mod retention_ops;
-mod serialization;
+pub(in crate::engine) mod serialization;
 #[cfg(test)]
 mod tests;
 mod transfer;
@@ -41,12 +41,15 @@ mod wal_export;
 
 pub use cognivium_replication_local::ReplicationExportEncoding;
 pub use install::{
-    GenerationReclamationReceipt, ManagedGenerationBuildSummary, ManagedReplicaInstallReceipt,
-    ManagedReplicaInstallRequest, ManagedReplicaPromotionReceipt, ManagedReplicaPromotionRequest,
-    ManagedReplicaQueryLease, ManagedReplicaRefreshReceipt, ManagedReplicaScrubReceipt,
-    ManagedReplicaScrubStatus, ManagedReplicaSeedReceipt, ManagedReplicaSeedRequest,
-    ManagedReplicaService, PackageSource, ReplicationGenerationConfig, ReplicationGenerationFormat,
-    ReplicationInstallConfig, ReplicationInstallPlanSummary, ReplicationScrubConfig,
+    EncryptedManagedReplicaInstallReceipt, EncryptedManagedReplicaInstallRequest,
+    EncryptedManagedReplicaQueryLease, EncryptedManagedReplicaSeedReceipt,
+    EncryptedManagedReplicaService, EncryptedPackageSource, GenerationReclamationReceipt,
+    ManagedGenerationBuildSummary, ManagedReplicaInstallReceipt, ManagedReplicaInstallRequest,
+    ManagedReplicaPromotionReceipt, ManagedReplicaPromotionRequest, ManagedReplicaQueryLease,
+    ManagedReplicaRefreshReceipt, ManagedReplicaScrubReceipt, ManagedReplicaScrubStatus,
+    ManagedReplicaSeedReceipt, ManagedReplicaSeedRequest, ManagedReplicaService, PackageSource,
+    ReplicationGenerationConfig, ReplicationGenerationFormat, ReplicationInstallConfig,
+    ReplicationInstallPlanSummary, ReplicationScrubConfig,
 };
 pub use repair_authority::RepairAuthorityProof;
 pub use repair_candidate::{RepairCandidateCoreProof, RepairCandidateCoreRequest};
@@ -478,7 +481,7 @@ fn not_configured() -> Error {
     }
 }
 
-fn replication_error(error: StableError) -> Error {
+pub(in crate::engine) fn replication_error(error: StableError) -> Error {
     if error.code == "DEADLINE_EXCEEDED" {
         Error::DeadlineExceeded
     } else if error.code == "REPLICA_ALREADY_OPEN" || error.code == "REPLICA_SERVICE_ALREADY_OPEN" {
@@ -501,6 +504,7 @@ fn replication_error(error: StableError) -> Error {
         || error.code.starts_with("REPLICATION_REPLICA")
         || error.code.starts_with("REPLICATION_RETENTION")
         || error.code == "REPLICATION_NOT_CONFIGURED"
+        || error.code == "HOOK_TRUST_SNAPSHOT_REQUIRED"
         || error.code.starts_with("REPLICA_")
     {
         Error::CodedConflict {

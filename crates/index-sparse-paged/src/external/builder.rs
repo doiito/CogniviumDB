@@ -6,7 +6,7 @@ use cognivium_index_api::{
     ExternalIndexBuilder, IndexDeltaSource, IndexDescriptor, IndexVerificationReport,
     IndexWatermark, TrackedArtifactBuildWorkspace,
 };
-use cognivium_types::{CommitSeq, Generation};
+use cognivium_types::CommitSeq;
 
 use crate::artifact_meta::{
     SparseArtifactFile, SparseArtifactMeta, current_meta_format, encode_sparse_artifact_meta,
@@ -61,10 +61,12 @@ impl SparseExternalBuilder {
 impl ExternalIndexBuilder for SparseExternalBuilder {
     fn build(
         mut self: Box<Self>,
+        watermark: IndexWatermark,
         source: &mut dyn IndexDeltaSource,
         workspace: &mut dyn ArtifactBuildWorkspace,
     ) -> Result<ExternalIndexBuildOutput> {
         let shape = source.shape().validate()?;
+        let watermark = shape.validate_watermark(watermark)?;
         self.spec.snapshot = shape.snapshot;
         let expected = plan_external(&self.config, shape, self.spec)?;
         if expected != self.plan {
@@ -187,12 +189,7 @@ impl ExternalIndexBuilder for SparseExternalBuilder {
         };
         receipt.validate(shape, self.plan)?;
         Ok(ExternalIndexBuildOutput {
-            watermark: IndexWatermark {
-                base_seq: shape.snapshot,
-                delta_seq: shape.snapshot,
-                schema_generation: Generation(0),
-                policy_generation: Generation(0),
-            },
+            watermark,
             verification: IndexVerificationReport {
                 checked_files: 4,
                 checked_entries: shape_output.documents,

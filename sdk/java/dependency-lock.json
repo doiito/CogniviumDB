@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "artifacts": [
+    {
+      "name": "httpcore5-5.4.4.jar",
+      "url": "https://repo1.maven.org/maven2/org/apache/httpcomponents/core5/httpcore5/5.4.4/httpcore5-5.4.4.jar",
+      "size": 955270,
+      "sha256": "b08e3c3a440fec2029e89980134c7c787dd6796454641ad1eafb81478d7e8b0b",
+      "license": "Apache-2.0"
+    },
+    {
+      "name": "httpcore5-h2-5.4.4.jar",
+      "url": "https://repo1.maven.org/maven2/org/apache/httpcomponents/core5/httpcore5-h2/5.4.4/httpcore5-h2-5.4.4.jar",
+      "size": 263674,
+      "sha256": "9a61441889f9b222ce99581977cc549b4dfca7ac9d2841582c1e57a31fa65b48",
+      "license": "Apache-2.0"
+    }
+  ]
+}

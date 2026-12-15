@@ -8,10 +8,7 @@ use crate::{
 };
 use cognivium_common::{Digest, Result, StableError, checksum, stream_io::DigestingWriter};
 use cognivium_page_codec::{PageCodecEncoderPool, PageCodecKey};
-use cognivium_resource_governor::{
-    DeviceIoGovernor, IoContext,
-    stream_io::{GovernedWriter, metadata_operation, metadata_result_operation},
-};
+use cognivium_resource_governor::{DeviceIoGovernor, IoContext};
 use std::{
     fs::{self, OpenOptions},
     io::{BufWriter, Write},
@@ -136,6 +133,8 @@ fn publish_inner(
     hooks: Hooks,
     resources: RecoveryPackResources<'_>,
 ) -> Result<PublishedPack> {
+    let io = resources.io();
+    io.check_deadline()?;
     config.validate()?;
     if last_commit_seq > config.max_records {
         return Err(format::limit("recovery pack record count exceeds capacity"));
@@ -155,45 +154,33 @@ fn publish_inner(
         .parent()
         .filter(|path| !path.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    crate::namespace::ensure_directory(
-        parent,
-        resources.device_io,
-        resources.context,
-        resources.namespace_counters,
-    )?;
+    crate::namespace::ensure_directory(parent, io)?;
     let namespace_capacity = reserve_namespace(
         parent,
         config.capacity_emergency_reserve_bytes,
-        resources.device_io,
-        resources.context,
+        io,
         resources.capacity_counters,
     )?;
-    let (inventory, created) = files::prepare(
-        directory,
-        config,
-        resources.device_io,
-        resources.context,
-        resources.namespace_counters,
-    )?;
+    let (inventory, created) = files::prepare(directory, config, io)?;
     if created {
         hooks.hit(FaultPoint::DirectoryCreated)?;
     }
     let file_name = files::pack_name(inventory.next_id);
     let final_path = directory.join(&file_name);
     let temporary = directory.join(files::temporary_name(inventory.next_id));
-    let mut file = OpenOptions::new()
-        .create_new(true)
-        .read(true)
-        .write(true)
-        .open(&temporary)
-        .map_err(format::io_error)?;
+    let mut file = io.metadata(|| {
+        OpenOptions::new()
+            .create_new(true)
+            .read(true)
+            .write(true)
+            .open(&temporary)
+    })?;
     hooks.hit(FaultPoint::TemporaryCreated)?;
-    let governed = GovernedWriter::new(&mut file, resources.device_io.clone(), resources.context);
+    let governed = io.writer(&mut file);
     let capacity = CapacityWriter::new(
         governed,
         directory,
-        resources.device_io,
-        resources.context,
+        io,
         config.capacity_emergency_reserve_bytes,
         namespace_capacity.allocation_unit_bytes(),
         resources.capacity_counters,
@@ -222,11 +209,11 @@ fn publish_inner(
         return Err(format::limit("recovery pack exceeds file byte capacity"));
     }
     hooks.hit(FaultPoint::BeforeFileSync)?;
-    metadata_operation(resources.device_io, resources.context, || file.sync_all())
+    io.metadata(|| file.sync_all())
         .map_err(format::governed_io_error)?;
     hooks.hit(FaultPoint::FileSynced)?;
     hooks.hit(FaultPoint::BeforeLink)?;
-    metadata_result_operation(resources.device_io, resources.context, || {
+    io.metadata_result(|| {
         fs::hard_link(&temporary, &final_path).map_err(|error| {
             if error.kind() == std::io::ErrorKind::AlreadyExists {
                 StableError::new(
@@ -239,18 +226,11 @@ fn publish_inner(
         })
     })?;
     hooks.hit(FaultPoint::Linked)?;
-    metadata_operation(resources.device_io, resources.context, || {
-        fs::remove_file(&temporary)
-    })
-    .map_err(format::governed_io_error)?;
+    io.metadata(|| fs::remove_file(&temporary))
+        .map_err(format::governed_io_error)?;
     hooks.hit(FaultPoint::TemporaryRemoved)?;
     hooks.hit(FaultPoint::BeforeDirectorySync)?;
-    files::sync_directory(
-        directory,
-        resources.device_io,
-        resources.context,
-        resources.namespace_counters,
-    )?;
+    files::sync_directory(directory, io)?;
     hooks.hit(FaultPoint::DirectorySynced)?;
     drop(namespace_capacity);
     Ok(PublishedPack {
@@ -274,14 +254,14 @@ fn publish_inner(
 }
 
 #[derive(Debug, Default, Clone, Copy)]
-struct Summary {
-    pages: u64,
-    raw_pages: u64,
-    compressed_pages: u64,
-    codec_usage: RecoveryPackCodecUsage,
+pub(crate) struct Summary {
+    pub(crate) pages: u64,
+    pub(crate) raw_pages: u64,
+    pub(crate) compressed_pages: u64,
+    pub(crate) codec_usage: RecoveryPackCodecUsage,
 }
 
-struct BodyWriter<'a, W> {
+pub(crate) struct BodyWriter<'a, W> {
     config: &'a RecoveryPackConfig,
     output: &'a mut W,
     hooks: &'a Hooks,
@@ -290,12 +270,12 @@ struct BodyWriter<'a, W> {
     records: u32,
     next_seq: u64,
     encoders: PageCodecEncoderPool,
-    summary: Summary,
+    pub(crate) summary: Summary,
     written: u64,
 }
 
 impl<'a, W: Write> BodyWriter<'a, W> {
-    fn new(
+    pub(crate) fn new(
         config: &'a RecoveryPackConfig,
         output: &'a mut W,
         hooks: &'a Hooks,
@@ -319,7 +299,7 @@ impl<'a, W: Write> BodyWriter<'a, W> {
         })
     }
 
-    fn push(&mut self, seq: u64, payload: &[u8]) -> Result<()> {
+    pub(crate) fn push(&mut self, seq: u64, payload: &[u8]) -> Result<()> {
         if seq != self.next_seq {
             return Err(format::corrupt(
                 "recovery pack input sequence is not contiguous",
@@ -370,7 +350,7 @@ impl<'a, W: Write> BodyWriter<'a, W> {
         Ok(())
     }
 
-    fn finish(&mut self, expected_last: u64) -> Result<()> {
+    pub(crate) fn finish(&mut self, expected_last: u64) -> Result<()> {
         self.flush_page()?;
         let actual_last = self.next_seq - 1;
         if actual_last != expected_last {
@@ -529,14 +509,14 @@ impl<'a, W: Write> BodyWriter<'a, W> {
     }
 }
 
-fn maximum_decoded(config: &RecoveryPackConfig) -> usize {
+pub(crate) fn maximum_decoded(config: &RecoveryPackConfig) -> usize {
     config
         .max_record_bytes
         .saturating_add(format::RECORD_HEADER_BYTES)
         .max(config.page_decoded_bytes)
 }
 
-fn compression_codec(compression: PackCompression) -> Option<(u16, PageCodecKey)> {
+pub(crate) fn compression_codec(compression: PackCompression) -> Option<(u16, PageCodecKey)> {
     match compression {
         PackCompression::Raw => None,
         PackCompression::AdaptiveZstdLevel1 => {
@@ -548,7 +528,7 @@ fn compression_codec(compression: PackCompression) -> Option<(u16, PageCodecKey)
     }
 }
 
-fn codec_error(error: StableError) -> StableError {
+pub(crate) fn codec_error(error: StableError) -> StableError {
     if error.code == "PAGE_CODEC_MEMORY_LIMIT" {
         StableError {
             code: "RECOVERY_PACK_CODEC_MEMORY".into(),
@@ -560,7 +540,7 @@ fn codec_error(error: StableError) -> StableError {
     }
 }
 
-fn compression_probe_error(error: StableError) -> StableError {
+pub(crate) fn compression_probe_error(error: StableError) -> StableError {
     StableError::new("RECOVERY_PACK_COMPRESSION_PROBE", error.message)
 }
 

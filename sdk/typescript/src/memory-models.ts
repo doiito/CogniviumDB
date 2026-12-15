@@ -3,6 +3,7 @@ import type { JsonObject, JsonValue } from "./models.js";
 export type MemoryKind = "working" | "episodic" | "procedural" | "reflective";
 export type MemoryFeedbackActorKind = "user" | "agent" | "reviewer" | "system";
 export type MemoryFeedbackAuthority = "authenticated" | "reviewed";
+export type MemoryFeedbackDisposition = "active" | "invalidated" | "revoked";
 export type MemoryFeedbackSignal = "helpful" | "unhelpful" | "correct" | "incorrect" | "task_succeeded" | "task_failed" | "harmful" | "duplicate";
 export type MemoryConsolidationMode = "derive_lesson" | "reinforce_procedure";
 
@@ -160,12 +161,53 @@ export interface MemoryFeedbackSearchResponse {
   readonly raw: JsonObject;
 }
 
+export interface MemoryFeedbackAdjudicationRecord {
+  readonly id: string;
+  readonly tenantId: string;
+  readonly feedbackId: string;
+  readonly previousAdjudicationId: string | null;
+  readonly previousRevision: number;
+  readonly previousRevisionCommitSeq: number;
+  readonly revision: number;
+  readonly disposition: MemoryFeedbackDisposition;
+  readonly reviewerSubject: string;
+  readonly authority: MemoryFeedbackAuthority;
+  readonly policyGeneration: number;
+  readonly securityContextDigest: WireDigest;
+  readonly reason: string;
+  readonly evidenceIds: readonly string[];
+  readonly commitSeq: number;
+  readonly raw: JsonObject;
+}
+
+export interface MemoryFeedbackAdjudicationState {
+  readonly tenantId: string;
+  readonly feedbackId: string;
+  readonly disposition: MemoryFeedbackDisposition;
+  readonly revision: number;
+  readonly revisionCommitSeq: number;
+  readonly adjudicationId: string | null;
+  readonly raw: JsonObject;
+}
+
+export interface MemoryFeedbackAdjudicationCursor {
+  readonly revision: number;
+  readonly raw: JsonObject;
+}
+
+export interface MemoryFeedbackAdjudicationSearchResponse {
+  readonly records: readonly MemoryFeedbackAdjudicationRecord[];
+  readonly nextAfter: MemoryFeedbackAdjudicationCursor | null;
+  readonly raw: JsonObject;
+}
+
 export interface MemoryConsolidationRecord {
   readonly id: string;
   readonly tenantId: string;
   readonly mode: MemoryConsolidationMode;
   readonly sourceMemories: readonly MemoryVersionRef[];
   readonly feedbackIds: readonly string[];
+  readonly feedbackAdjudicationIds: readonly string[];
   readonly executionReceiptIds: readonly string[];
   readonly evidenceIds: readonly string[];
   readonly targetMemoryId: string;

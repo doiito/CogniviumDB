@@ -48,7 +48,7 @@ impl RetentionGenerationWorkspaceProducer {
         verification_budget: SharedResourceBudget,
     ) -> Result<Self> {
         authority.validate()?;
-        request.expected.generation.workspace_plan().validate()?;
+        request.expected.publication_workspace.validate()?;
         scrub_config.validate()?;
         if !verification_budget.shares_parent_memory(build_resources.memory())
             || verification_budget.snapshot()?.deadline != request.deadline
@@ -85,7 +85,7 @@ impl RetentionGenerationWorkspaceProducer {
 
 impl ArtifactWorkspaceProducer for RetentionGenerationWorkspaceProducer {
     fn plan(&self) -> ArtifactWorkspacePlan {
-        self.request.expected.generation.workspace_plan()
+        self.request.expected.publication_workspace
     }
 
     fn validate_seed(&self, seed: &ArtifactManifestSeed) -> Result<()> {
@@ -101,7 +101,7 @@ impl ArtifactWorkspaceProducer for RetentionGenerationWorkspaceProducer {
         self: Box<Self>,
         workspace: &mut dyn ArtifactBuildWorkspace,
     ) -> Result<ArtifactWorkspaceBuildOutput> {
-        let plan = self.request.expected.generation.workspace_plan();
+        let plan = self.request.expected.publication_workspace;
         let build = build_external_retention_generation(
             self.request,
             &self.build_resources,

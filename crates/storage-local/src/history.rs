@@ -1,13 +1,14 @@
-use std::cmp::Ordering;
 use std::sync::Arc;
 
-use cognivium_common::{Digest, Result, StableError};
-use cognivium_storage_api::{Checkpoint, HistoryMutation, MutationBatch};
-use cognivium_storage_columnar::PhysicalRow;
+use cognivium_common::{Deadline, Digest, Result, StableError};
+use cognivium_storage_api::{Checkpoint, HistoryMutation};
 use cognivium_storage_delta::{DeltaMemTable, PhysicalMergeCursor};
 use cognivium_types::CommitSeq;
 
 use crate::{LocalStorage, checkpoint_writer, corrupt, lifecycle, manifest};
+
+mod merge;
+pub(crate) use merge::{Reconciliation, merge_history};
 
 impl LocalStorage {
     /// Atomically add a strictly key/commit-sorted history at the current head.
@@ -19,6 +20,48 @@ impl LocalStorage {
         expected_head: CommitSeq,
         history: impl IntoIterator<Item = Result<HistoryMutation>>,
     ) -> Result<Checkpoint> {
+        self.augment_history_inner(expected_head, history, None, None)
+    }
+    /// Checks the original lifecycle deadline while merging old rows and at
+    /// the final cancellation boundary before publishing the Manifest.
+    pub fn augment_history_with_deadline(
+        &self,
+        expected_head: CommitSeq,
+        history: impl IntoIterator<Item = Result<HistoryMutation>>,
+        deadline: Deadline,
+    ) -> Result<Checkpoint> {
+        deadline.check()?;
+        self.augment_history_inner(expected_head, history, Some(deadline), None)
+    }
+
+    /// Reconcile a complete projection history at the fixed current head.
+    ///
+    /// Every existing version matching either the key prefix or the type must
+    /// appear byte-for-byte in the input. New versions of that projection must
+    /// match both. Other history follows the usual augmentation rules, which
+    /// permits a coverage marker to be published with the reconstructed rows.
+    pub fn reconcile_history_with_deadline(
+        &self,
+        expected_head: CommitSeq,
+        history: impl IntoIterator<Item = Result<HistoryMutation>>,
+        key_prefix: &str,
+        type_url: &str,
+        deadline: Deadline,
+    ) -> Result<Checkpoint> {
+        deadline.check()?;
+        let scope = Reconciliation::new(key_prefix, type_url)?;
+        self.augment_history_inner(expected_head, history, Some(deadline), Some(scope))
+    }
+
+    fn augment_history_inner(
+        &self,
+        expected_head: CommitSeq,
+        history: impl IntoIterator<Item = Result<HistoryMutation>>,
+        deadline: Option<Deadline>,
+        reconciliation: Option<Reconciliation<'_>>,
+    ) -> Result<Checkpoint> {
+        self.require_writable()?;
+        self.require_plaintext_maintenance()?;
         let _maintenance = self.lock_maintenance()?;
         let _io_context = cognivium_resource_governor::IoContext::maintenance().enter()?;
         let (old_manifest, bases, runs, delta_rows) = {
@@ -43,77 +86,15 @@ impl LocalStorage {
             .map(Arc::as_ref)
             .chain(runs.iter().map(|run| run.reader()))
             .collect::<Vec<_>>();
-        let mut existing = PhysicalMergeCursor::through_delta(&readers, delta_rows, expected_head)?;
-        let mut history = history.into_iter();
-        let mut previous = None;
-        let mut next_history = || -> Result<Option<PhysicalRow>> {
-            let Some(item) = history.next() else {
-                return Ok(None);
-            };
-            let item = item?;
-            let key = (item.mutation.resource_id.clone(), item.commit_seq);
-            if item.commit_seq.0 == 0
-                || item.commit_seq > expected_head
-                || previous.as_ref().is_some_and(|previous| previous >= &key)
-            {
-                return Err(StableError::new(
-                    "INVALID_HISTORY_ORDER",
-                    "history must be strictly key/commit sorted within 1..=head",
-                ));
-            }
-            let batch = MutationBatch {
-                mutations: vec![item.mutation],
-            };
-            self.validate_batch(&batch)?;
-            let mutation = batch.mutations.into_iter().next().expect("one mutation");
-            previous = Some(key);
-            Ok(Some(PhysicalRow {
-                resource_id: mutation.resource_id,
-                commit_seq: item.commit_seq,
-                type_url: mutation.type_url,
-                schema_version: mutation.schema_version,
-                operation: crate::to_row_operation(mutation.operation),
-                payload: mutation.payload,
-            }))
-        };
-        let mut old = existing.next_row()?;
-        let mut added = next_history()?;
-        let merged = std::iter::from_fn(|| {
-            let order = match (&old, &added) {
-                (Some(old), Some(added)) => {
-                    (&old.resource_id, old.commit_seq).cmp(&(&added.resource_id, added.commit_seq))
-                }
-                (Some(_), None) => Ordering::Less,
-                (None, Some(_)) => Ordering::Greater,
-                (None, None) => return None,
-            };
-            Some((|| {
-                let result = match order {
-                    Ordering::Less => {
-                        let result = old.take().expect("old row exists");
-                        old = existing.next_row()?;
-                        result
-                    }
-                    Ordering::Greater => {
-                        let result = added.take().expect("added row exists");
-                        added = next_history()?;
-                        result
-                    }
-                    Ordering::Equal => {
-                        if old != added {
-                            return Err(corrupt(
-                                "history augmentation conflicts with an existing version",
-                            ));
-                        }
-                        let result = old.take().expect("equal rows exist");
-                        old = existing.next_row()?;
-                        added = next_history()?;
-                        result
-                    }
-                };
-                Ok(result)
-            })())
-        });
+        let existing = PhysicalMergeCursor::through_delta(&readers, delta_rows, expected_head)?;
+        let merged = merge_history(
+            self,
+            existing,
+            history.into_iter(),
+            expected_head,
+            deadline,
+            reconciliation,
+        )?;
         let published = checkpoint_writer::publish_sorted_bases(
             merged,
             checkpoint_writer::BasePublishContext {
@@ -160,6 +141,9 @@ impl LocalStorage {
         state.retired.try_reserve(retired.len()).map_err(|_| {
             crate::source_policy::backpressure("history retirement allocation failed")
         })?;
+        if let Some(deadline) = deadline {
+            deadline.check()?;
+        }
         let publication = self.before_install(self.publish_manifest(&bytes)?)?;
         state.file_view = next_view;
         state.delta = next_delta;

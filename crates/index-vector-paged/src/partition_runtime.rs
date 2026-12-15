@@ -24,7 +24,9 @@ use crate::partition_generation::{
 use crate::partition_model::PARTITION_MODEL_FILE_NAME;
 use crate::partition_quantization_model::PARTITION_QUANTIZATION_MODEL_FILE_NAME;
 use crate::partition_query::PartitionBaseQueryKernel;
-use crate::point_route::{POINT_ROUTE_FILE_HEADER_BYTES, PointRouteIndex, PointRouteMetrics};
+use crate::point_route::{
+    POINT_ROUTE_FILE_HEADER_BYTES, PointRouteIndex, PointRouteMetrics, PointRouteReuse, ReusePlan,
+};
 
 const HASH_BUFFER_BYTES: u32 = 256 * 1024;
 const ROUTE_BATCH_RECORDS: u32 = 4_096;
@@ -45,6 +47,7 @@ struct ScrubBudgetPlan {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PartitionRuntimeOpenPlan {
+    reuse: ReusePlan,
     scrub: PartitionedSelfScrubConfig,
     budgets: ScrubBudgetPlan,
     memory: IndexMemoryEstimate,
@@ -104,6 +107,7 @@ pub(crate) fn plan_open(
     config: &PagedVectorConfig,
     artifact: &ArtifactRangeSnapshot,
     resources: &PagedVectorResources,
+    policy: PointRouteReuse,
 ) -> Result<PartitionRuntimeOpenPlan> {
     validate_file_set(artifact)?;
     let partitioning = config
@@ -166,8 +170,15 @@ pub(crate) fn plan_open(
         ));
     }
     let budgets = scrub_budget_plan(artifact, &fp32, assignment_work)?;
+    let reuse = ReusePlan::new(
+        file(artifact, PARTITION_POINT_ROUTE_FILE_NAME)?
+            .source
+            .as_ref(),
+        partitioning.point_route_node_bytes,
+        policy,
+    );
     let resident_limit = checked_add(
-        RUNTIME_ADMISSION_FIXED_BYTES,
+        checked_add(RUNTIME_ADMISSION_FIXED_BYTES, reuse.resident_bytes())?,
         checked_add(
             partitioning.maximum_model_resident_bytes,
             quantization.maximum_model_resident_bytes,
@@ -193,6 +204,7 @@ pub(crate) fn plan_open(
         resident_limit,
     )?;
     Ok(PartitionRuntimeOpenPlan {
+        reuse,
         scrub,
         budgets,
         memory,
@@ -208,7 +220,7 @@ pub(crate) fn open(
     resources: &PagedVectorResources,
     plan: &PartitionRuntimeOpenPlan,
 ) -> Result<PartitionRuntimeBase> {
-    let rebuilt = plan_open(config, &artifact, resources)?;
+    let rebuilt = plan_open(config, &artifact, resources, plan.reuse.policy)?;
     if &rebuilt != plan {
         return Err(corrupt("partition open plan changed before execution"));
     }
@@ -261,7 +273,8 @@ pub(crate) fn open(
             .source
             .clone(),
         PointRouteMetrics::default(),
-    )?;
+    )?
+    .with_reuse(plan.reuse)?;
     let kernel = PartitionBaseQueryKernel::open_self_describing(
         opened_model.model,
         opened_model.summary.file_digest,
@@ -276,7 +289,7 @@ pub(crate) fn open(
         config.metric_spec(),
     )?;
     let resident_bytes = checked_add(
-        RUNTIME_BASE_FIXED_BYTES,
+        checked_add(RUNTIME_BASE_FIXED_BYTES, plan.reuse.resident_bytes())?,
         checked_add(
             kernel.partition_model_resident_bytes()?,
             kernel.quantization_model_resident_bytes()?,

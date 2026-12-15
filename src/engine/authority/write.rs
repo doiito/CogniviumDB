@@ -5,8 +5,13 @@ pub(in crate::engine) fn append_projection(
     authority: &dyn AuthorityReadSnapshot,
     mutations: &mut Vec<Mutation>,
     coverage_source: Option<[u8; 32]>,
-) -> Result<()> {
+    directory_coverage: Option<VerifiedReviewDirectoryPrefix>,
+    label_memory: Option<&cognivium_common::SharedMemoryBudget>,
+    deadline: Option<Deadline>,
+) -> Result<Option<review_directory::WriteProjection>> {
     let seq = record.commit_seq();
+    let mut review =
+        review_directory::WriteProjection::new(record, label_memory, directory_coverage)?;
     match record {
         DurableRecord::Knowledge(record) => {
             let observation = &record.observation;
@@ -50,6 +55,9 @@ pub(in crate::engine) fn append_projection(
                 observation,
                 mutations,
             )?;
+            if let Some(review) = review.as_mut() {
+                review.transition(previous.as_ref(), observation)?;
+            }
             mutations.push(object_mutation(observation)?);
             if let Some(evidence) = &record.evidence {
                 if evidence.commit_seq != seq
@@ -102,6 +110,9 @@ pub(in crate::engine) fn append_projection(
                     &next,
                     mutations,
                 )?;
+                if let Some(review) = review.as_mut() {
+                    review.transition(Some(&previous), &next)?;
+                }
                 mutations.push(closure_mutation(&previous, seq)?);
                 mutations.push(object_mutation(&next)?);
             }
@@ -134,6 +145,9 @@ pub(in crate::engine) fn append_projection(
                         &next,
                         &mut prepared,
                     )?;
+                    if let Some(review) = review.as_mut() {
+                        review.transition(Some(&previous), &next)?;
+                    }
                     prepared.push(closure_mutation(&previous, seq)?);
                     prepared.push(object_mutation(&next)?);
                 }
@@ -218,8 +232,41 @@ pub(in crate::engine) fn append_projection(
             _ => {}
         },
         DurableRecord::Integration(record) => match &record.operation {
+            IntegrationOperation::RecordQueryAudit { page } => {
+                super::query_audit::append(record, page, authority, mutations)?;
+            }
+            IntegrationOperation::CreateLabeledResource { object, .. } => {
+                if object.system_from != seq
+                    || object.system_to.is_some()
+                    || object.tenant_id != record.tenant_id
+                {
+                    return Err(corrupt_message(
+                        "atomic resource projection identity/sequence mismatch",
+                    ));
+                }
+                let memory = label_memory.ok_or_else(|| {
+                    corrupt_message("atomic creation projection lacks shared memory owner")
+                })?;
+                object_labels::append_created_nodes(record, authority, memory, mutations)?;
+                mutations.push(object_mutation(object)?);
+            }
+            IntegrationOperation::UpdateObjectLabels { .. } => {
+                let memory = label_memory
+                    .ok_or_else(|| corrupt_message("label projection lacks shared memory owner"))?;
+                object_labels::append_nodes(record, authority, memory, mutations)?;
+            }
+            IntegrationOperation::PublishObjectPolicy { .. }
+            | IntegrationOperation::PublishHookRule { .. }
+            | IntegrationOperation::RotateHookTrust { .. }
+            | IntegrationOperation::PublishLinkedObjectPolicy { .. }
+            | IntegrationOperation::BindObjectSecurityAnchor { .. } => {
+                // The durable record itself is the policy authority. Its
+                // locator is replayed under the shared parent, not duplicated
+                // into business-object projections or an ungoverned sidecar.
+            }
             IntegrationOperation::UpsertResource { object }
-            | IntegrationOperation::DeleteResource { object } => {
+            | IntegrationOperation::DeleteResource { object }
+            | IntegrationOperation::WriteAuthorizedResource { object, .. } => {
                 if object.system_from != seq
                     || object.system_to.is_some()
                     || object.tenant_id != record.tenant_id
@@ -235,8 +282,83 @@ pub(in crate::engine) fn append_projection(
                 }
                 mutations.push(object_mutation(object)?);
             }
+            IntegrationOperation::UpsertMemory { memory } => {
+                mutations.extend(memory_projection(
+                    authority,
+                    &record.tenant_id,
+                    seq,
+                    memory,
+                    false,
+                    false,
+                )?);
+            }
+            IntegrationOperation::DeleteMemory { memory } => {
+                mutations.extend(memory_projection(
+                    authority,
+                    &record.tenant_id,
+                    seq,
+                    memory,
+                    true,
+                    false,
+                )?);
+            }
+            IntegrationOperation::ExpireMemoryBatch { batch } => {
+                memory_ttl::validate_batch_envelope(record)?;
+                let capacity = batch
+                    .transitions
+                    .len()
+                    .checked_mul(2)
+                    .ok_or_else(|| corrupt_message("Memory expiry mutation count overflows"))?;
+                let mut prepared = Vec::new();
+                prepared
+                    .try_reserve_exact(capacity)
+                    .map_err(|_| corrupt_message("Memory expiry projection allocation failed"))?;
+                for transition in &batch.transitions {
+                    let previous = authority
+                        .memory_version(&record.tenant_id, &transition.memory_id)
+                        .map_err(|error| map_missing(error, "Memory"))?;
+                    let next = memory_ttl::project_expiration(
+                        &previous,
+                        &record.tenant_id,
+                        seq,
+                        transition,
+                        batch.cutoff,
+                    )?;
+                    prepared.push(closure_mutation(&previous, seq)?);
+                    prepared.push(object_mutation(&next)?);
+                }
+                mutations.extend(prepared);
+            }
+            IntegrationOperation::ConsolidateMemory { memory, .. } => {
+                mutations.extend(memory_projection(
+                    authority,
+                    &record.tenant_id,
+                    seq,
+                    memory,
+                    false,
+                    true,
+                )?);
+            }
             IntegrationOperation::ApplyArtifactRetention { application } => {
-                append_artifact_retention(record, application, seq, authority, mutations)?;
+                let memory = label_memory.ok_or_else(|| {
+                    corrupt_message("retention projection requires its original memory parent")
+                })?;
+                let (maximum_payload_bytes, mut work) =
+                    evidence_point_plan(memory, application.claims.len(), deadline)?;
+                let mut read = EvidencePointRead {
+                    memory,
+                    maximum_payload_bytes,
+                    deadline,
+                    work: &mut work,
+                };
+                append_artifact_retention(
+                    record,
+                    application,
+                    seq,
+                    authority,
+                    mutations,
+                    &mut read,
+                )?;
             }
             IntegrationOperation::ApplyDeletionRevision { application } => {
                 let previous = authority
@@ -286,12 +408,90 @@ pub(in crate::engine) fn append_projection(
             _ => {}
         },
     }
+    identity::append(record, mutations)?;
     // Recovery may flush a new tail while a legacy prefix still lacks logical
     // objects. Only the final atomic migration may certify that entire prefix.
     if let Some(source_digest) = coverage_source {
         mutations.push(coverage_v2_mutation(seq, source_digest)?);
+        mutations.push(coverage_v3_mutation(seq, source_digest)?);
+        mutations.push(identity::coverage_mutation(seq, source_digest)?);
     }
-    Ok(())
+    Ok(review)
+}
+
+fn memory_projection(
+    authority: &dyn AuthorityReadSnapshot,
+    tenant: &str,
+    seq: u64,
+    memory: &MemoryRecord,
+    expected_deleted: bool,
+    require_new: bool,
+) -> Result<Vec<Mutation>> {
+    if memory.id.is_empty()
+        || memory.tenant_id != tenant
+        || memory.version == 0
+        || memory.system_from != seq
+        || memory.system_to.is_some()
+        || memory.deleted != expected_deleted
+    {
+        return Err(corrupt_message(
+            "Memory projection identity, sequence or tombstone is invalid",
+        ));
+    }
+    let previous = match authority.memory_version(tenant, &memory.id) {
+        Ok(previous) => Some(previous),
+        Err(Error::NotFound) => None,
+        Err(error) => return Err(error),
+    };
+    match previous.as_ref() {
+        None if memory.version == 1 && !memory.deleted => {}
+        Some(_) if require_new => {
+            return Err(corrupt_message(
+                "consolidated Memory projection already has a predecessor",
+            ));
+        }
+        Some(previous) => {
+            let expected_version = previous
+                .version
+                .checked_add(1)
+                .ok_or_else(|| corrupt_message("Memory projection version exhausted"))?;
+            if previous.deleted
+                || previous.system_to.is_some()
+                || previous.system_from >= seq
+                || memory.version != expected_version
+            {
+                return Err(corrupt_message("Memory projection predecessor is invalid"));
+            }
+            if memory.deleted {
+                let expected = MemoryRecord {
+                    version: expected_version,
+                    system_from: seq,
+                    system_to: None,
+                    deleted: true,
+                    ..previous.clone()
+                };
+                if &expected != memory {
+                    return Err(corrupt_message(
+                        "Memory deletion projection differs from its predecessor",
+                    ));
+                }
+            }
+        }
+        None => {
+            return Err(corrupt_message(
+                "Memory projection has no valid predecessor",
+            ));
+        }
+    }
+    let mut prepared = Vec::new();
+    prepared
+        .try_reserve_exact(usize::from(previous.is_some()) + 1)
+        .map_err(|_| corrupt_message("Memory projection allocation failed"))?;
+    if let Some(previous) = previous {
+        prepared.push(closure_mutation(&previous, seq)?);
+    }
+    prepared.push(object_mutation(memory)?);
+    Ok(prepared)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -332,6 +532,7 @@ fn append_artifact_retention(
     seq: u64,
     authority: &dyn AuthorityReadSnapshot,
     mutations: &mut Vec<Mutation>,
+    read: &mut EvidencePointRead<'_>,
 ) -> Result<()> {
     if application.cutoff <= 0
         || application.reason.trim().is_empty()
@@ -425,19 +626,25 @@ fn append_artifact_retention(
                 "retention projection Claim predecessor mismatch",
             ));
         }
-        let evidence = authority
-            .evidence(&record.tenant_id, &dependency.evidence_id)
-            .map_err(|error| map_missing(error, "Evidence"))?;
-        if evidence.commit_seq != dependency.evidence_commit_seq
-            || evidence
-                .artifact_ref
-                .as_ref()
-                .is_none_or(|reference| reference.artifact_id != application.candidate.artifact_id)
-        {
-            return Err(corrupt_message(
-                "retention projection Evidence proof mismatch",
-            ));
-        }
+        read.require(
+            authority,
+            &record.tenant_id,
+            &dependency.evidence_id,
+            &mut |evidence| {
+                if evidence.commit_seq != dependency.evidence_commit_seq
+                    || evidence
+                        .artifact_ref
+                        .as_ref()
+                        .is_none_or(|r| r.artifact_id != application.candidate.artifact_id)
+                {
+                    return Err(corrupt_message(
+                        "retention projection Evidence proof mismatch",
+                    ));
+                }
+                Ok(true)
+            },
+        )
+        .map_err(|error| map_missing(error, "Evidence"))?;
         if let Some(builder) = &mut deletion {
             builder
                 .push_claim(&previous)

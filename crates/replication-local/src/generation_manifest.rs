@@ -9,6 +9,8 @@ use crate::{corrupt, error};
 
 pub const GENERATION_FORMAT_V1: u16 = 1;
 pub const GENERATION_FORMAT_V2: u16 = 2;
+pub const GENERATION_FORMAT_V3: u16 = 3;
+pub const GENERATION_FORMAT_V4: u16 = 4;
 pub const GENERATION_FORMAT_VERSION: u16 = GENERATION_FORMAT_V1;
 pub const MAX_GENERATION_FILES: usize = 65_536;
 pub const MAX_GENERATION_PATH_BYTES: usize = 1_024;
@@ -133,6 +135,7 @@ pub struct ReplicaGenerationManifest {
     pub parent_generation_digest: Option<Digest>,
     pub receiver: ReplicationReceiverState,
     pub receiver_state_digest: Digest,
+    pub validation_context_digest: Option<Digest>,
     pub files: Vec<GenerationFile>,
     pub file_count: u64,
     pub total_bytes: u64,
@@ -159,6 +162,34 @@ struct ManifestV2Ref<'a> {
     parent_generation_digest: &'a Option<Digest>,
     receiver: &'a ReplicationReceiverState,
     receiver_state_digest: &'a Digest,
+    files: &'a [GenerationFile],
+    file_count: u64,
+    total_bytes: u64,
+    integrity_file_count: u64,
+    integrity_total_bytes: u64,
+    generation_digest: &'a Digest,
+}
+
+#[derive(Serialize)]
+struct ManifestV3Ref<'a> {
+    format_version: u16,
+    parent_generation_digest: &'a Option<Digest>,
+    receiver: &'a ReplicationReceiverState,
+    receiver_state_digest: &'a Digest,
+    validation_context_digest: &'a Digest,
+    files: &'a [GenerationFile],
+    file_count: u64,
+    total_bytes: u64,
+    generation_digest: &'a Digest,
+}
+
+#[derive(Serialize)]
+struct ManifestV4Ref<'a> {
+    format_version: u16,
+    parent_generation_digest: &'a Option<Digest>,
+    receiver: &'a ReplicationReceiverState,
+    receiver_state_digest: &'a Digest,
+    validation_context_digest: &'a Digest,
     files: &'a [GenerationFile],
     file_count: u64,
     total_bytes: u64,
@@ -196,8 +227,42 @@ struct ManifestV2Owned {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ManifestV3Owned {
+    format_version: u16,
+    parent_generation_digest: Option<Digest>,
+    receiver: ReplicationReceiverState,
+    receiver_state_digest: Digest,
+    #[serde(deserialize_with = "deserialize_validation_context_digest")]
+    validation_context_digest: Digest,
+    files: Vec<GenerationFile>,
+    file_count: u64,
+    total_bytes: u64,
+    generation_digest: Digest,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ManifestV4Owned {
+    format_version: u16,
+    parent_generation_digest: Option<Digest>,
+    receiver: ReplicationReceiverState,
+    receiver_state_digest: Digest,
+    #[serde(deserialize_with = "deserialize_validation_context_digest")]
+    validation_context_digest: Digest,
+    files: Vec<GenerationFile>,
+    file_count: u64,
+    total_bytes: u64,
+    integrity_file_count: u64,
+    integrity_total_bytes: u64,
+    generation_digest: Digest,
+}
+
+#[derive(Deserialize)]
 #[serde(untagged)]
 enum ManifestOwned {
+    V4(ManifestV4Owned),
+    V3(ManifestV3Owned),
     V2(ManifestV2Owned),
     V1(ManifestV1Owned),
 }
@@ -233,6 +298,36 @@ impl Serialize for ReplicaGenerationManifest {
                 generation_digest: &self.generation_digest,
             }
             .serialize(serializer),
+            GENERATION_FORMAT_V3 => ManifestV3Ref {
+                format_version: self.format_version,
+                parent_generation_digest: &self.parent_generation_digest,
+                receiver: &self.receiver,
+                receiver_state_digest: &self.receiver_state_digest,
+                validation_context_digest: self.validation_context_digest.as_ref().ok_or_else(
+                    || S::Error::custom("replica generation validation context is missing"),
+                )?,
+                files: &self.files,
+                file_count: self.file_count,
+                total_bytes: self.total_bytes,
+                generation_digest: &self.generation_digest,
+            }
+            .serialize(serializer),
+            GENERATION_FORMAT_V4 => ManifestV4Ref {
+                format_version: self.format_version,
+                parent_generation_digest: &self.parent_generation_digest,
+                receiver: &self.receiver,
+                receiver_state_digest: &self.receiver_state_digest,
+                validation_context_digest: self.validation_context_digest.as_ref().ok_or_else(
+                    || S::Error::custom("replica generation validation context is missing"),
+                )?,
+                files: &self.files,
+                file_count: self.file_count,
+                total_bytes: self.total_bytes,
+                integrity_file_count: self.integrity_file_count,
+                integrity_total_bytes: self.integrity_total_bytes,
+                generation_digest: &self.generation_digest,
+            }
+            .serialize(serializer),
             _ => Err(S::Error::custom(
                 "replica generation format version is unsupported",
             )),
@@ -256,6 +351,7 @@ impl<'de> Deserialize<'de> for ReplicaGenerationManifest {
                 total_bytes: value.total_bytes,
                 integrity_file_count: 0,
                 integrity_total_bytes: 0,
+                validation_context_digest: None,
                 generation_digest: value.generation_digest,
             }),
             ManifestOwned::V2(value) if value.format_version == GENERATION_FORMAT_V2 => Ok(Self {
@@ -263,6 +359,33 @@ impl<'de> Deserialize<'de> for ReplicaGenerationManifest {
                 parent_generation_digest: value.parent_generation_digest,
                 receiver: value.receiver,
                 receiver_state_digest: value.receiver_state_digest,
+                files: value.files,
+                file_count: value.file_count,
+                total_bytes: value.total_bytes,
+                integrity_file_count: value.integrity_file_count,
+                integrity_total_bytes: value.integrity_total_bytes,
+                validation_context_digest: None,
+                generation_digest: value.generation_digest,
+            }),
+            ManifestOwned::V3(value) if value.format_version == GENERATION_FORMAT_V3 => Ok(Self {
+                format_version: value.format_version,
+                parent_generation_digest: value.parent_generation_digest,
+                receiver: value.receiver,
+                receiver_state_digest: value.receiver_state_digest,
+                validation_context_digest: Some(value.validation_context_digest),
+                files: value.files,
+                file_count: value.file_count,
+                total_bytes: value.total_bytes,
+                integrity_file_count: 0,
+                integrity_total_bytes: 0,
+                generation_digest: value.generation_digest,
+            }),
+            ManifestOwned::V4(value) if value.format_version == GENERATION_FORMAT_V4 => Ok(Self {
+                format_version: value.format_version,
+                parent_generation_digest: value.parent_generation_digest,
+                receiver: value.receiver,
+                receiver_state_digest: value.receiver_state_digest,
+                validation_context_digest: Some(value.validation_context_digest),
                 files: value.files,
                 file_count: value.file_count,
                 total_bytes: value.total_bytes,
@@ -288,6 +411,7 @@ impl ReplicaGenerationManifest {
             parent_generation_digest,
             receiver,
             files,
+            None,
         )
     }
 
@@ -301,6 +425,37 @@ impl ReplicaGenerationManifest {
             parent_generation_digest,
             receiver,
             files,
+            None,
+        )
+    }
+
+    pub fn new_v3(
+        parent_generation_digest: Option<Digest>,
+        receiver: ReplicationReceiverState,
+        files: Vec<GenerationFile>,
+        validation_context_digest: Digest,
+    ) -> Result<Self> {
+        Self::new_version(
+            GENERATION_FORMAT_V3,
+            parent_generation_digest,
+            receiver,
+            files,
+            Some(validation_context_digest),
+        )
+    }
+
+    pub fn new_v4(
+        parent_generation_digest: Option<Digest>,
+        receiver: ReplicationReceiverState,
+        files: Vec<GenerationFile>,
+        validation_context_digest: Digest,
+    ) -> Result<Self> {
+        Self::new_version(
+            GENERATION_FORMAT_V4,
+            parent_generation_digest,
+            receiver,
+            files,
+            Some(validation_context_digest),
         )
     }
 
@@ -309,10 +464,14 @@ impl ReplicaGenerationManifest {
         parent_generation_digest: Option<Digest>,
         receiver: ReplicationReceiverState,
         mut files: Vec<GenerationFile>,
+        validation_context_digest: Option<Digest>,
     ) -> Result<Self> {
         receiver.validate()?;
         if let Some(parent) = &parent_generation_digest {
             validate_digest(parent, "parent generation")?;
+        }
+        if let Some(context) = &validation_context_digest {
+            validate_digest(context, "generation validation context")?;
         }
         files.sort_by(|left, right| left.relative_path.cmp(&right.relative_path));
         let file_count =
@@ -328,6 +487,7 @@ impl ReplicaGenerationManifest {
             parent_generation_digest,
             receiver_state_digest: receiver.canonical_digest(),
             receiver,
+            validation_context_digest,
             files,
             file_count,
             total_bytes,
@@ -362,6 +522,8 @@ impl ReplicaGenerationManifest {
         match self.format_version {
             GENERATION_FORMAT_V1 => hasher.update(b"cognivium-replica-generation-v1\0"),
             GENERATION_FORMAT_V2 => hasher.update(b"cognivium-replica-generation-v2\0"),
+            GENERATION_FORMAT_V3 => hasher.update(b"cognivium-replica-generation-v3\0"),
+            GENERATION_FORMAT_V4 => hasher.update(b"cognivium-replica-generation-v4\0"),
             _ => hasher.update(b"cognivium-replica-generation-unsupported\0"),
         };
         hasher.update(&self.format_version.to_be_bytes());
@@ -375,9 +537,17 @@ impl ReplicaGenerationManifest {
             }
         }
         update_digest(&mut hasher, &self.receiver_state_digest);
+        if format_has_validation_context(self.format_version) {
+            match &self.validation_context_digest {
+                Some(context) => update_digest(&mut hasher, context),
+                None => {
+                    hasher.update(b"missing-validation-context");
+                }
+            }
+        }
         hasher.update(&self.file_count.to_be_bytes());
         hasher.update(&self.total_bytes.to_be_bytes());
-        if self.format_version == GENERATION_FORMAT_V2 {
+        if format_has_merkle(self.format_version) {
             hasher.update(&self.integrity_file_count.to_be_bytes());
             hasher.update(&self.integrity_total_bytes.to_be_bytes());
         }
@@ -385,7 +555,7 @@ impl ReplicaGenerationManifest {
             update_string(&mut hasher, &file.relative_path);
             hasher.update(&file.bytes.to_be_bytes());
             update_digest(&mut hasher, &file.digest);
-            if self.format_version == GENERATION_FORMAT_V2 {
+            if format_has_merkle(self.format_version) {
                 update_optional_tree(&mut hasher, file.merkle.as_ref());
             }
         }
@@ -399,15 +569,28 @@ impl ReplicaGenerationManifest {
         if let Some(parent) = &self.parent_generation_digest {
             validate_digest(parent, "parent generation")?;
         }
+        if let Some(context) = &self.validation_context_digest {
+            validate_digest(context, "generation validation context")?;
+        }
         if !matches!(
             self.format_version,
-            GENERATION_FORMAT_V1 | GENERATION_FORMAT_V2
+            GENERATION_FORMAT_V1
+                | GENERATION_FORMAT_V2
+                | GENERATION_FORMAT_V3
+                | GENERATION_FORMAT_V4
         ) || self.receiver_state_digest != self.receiver.canonical_digest()
             || self.files.is_empty()
             || self.files.len() > MAX_GENERATION_FILES
             || self.file_count != self.files.len() as u64
         {
             return Err(corrupt("replica generation shape is invalid"));
+        }
+        if format_has_validation_context(self.format_version)
+            != self.validation_context_digest.is_some()
+        {
+            return Err(corrupt(
+                "replica generation validation context differs from its format",
+            ));
         }
         let mut total_bytes = 0_u64;
         let mut previous: Option<&str> = None;
@@ -446,12 +629,12 @@ impl ReplicaGenerationManifest {
             paths.insert(file.relative_path.as_str());
         }
         let (integrity_file_count, integrity_total_bytes) = integrity_totals(&self.files)?;
-        if self.format_version == GENERATION_FORMAT_V1 {
+        if !format_has_merkle(self.format_version) {
             if integrity_file_count != 0
                 || self.integrity_file_count != 0
                 || self.integrity_total_bytes != 0
             {
-                return Err(corrupt("replica generation v1 contains Merkle state"));
+                return Err(corrupt("flat replica generation contains Merkle state"));
             }
         } else if self.integrity_file_count != integrity_file_count
             || self.integrity_total_bytes != integrity_total_bytes
@@ -465,6 +648,14 @@ impl ReplicaGenerationManifest {
         }
         Ok(())
     }
+}
+
+pub(crate) fn format_has_merkle(format_version: u16) -> bool {
+    matches!(format_version, GENERATION_FORMAT_V2 | GENERATION_FORMAT_V4)
+}
+
+pub(crate) fn format_has_validation_context(format_version: u16) -> bool {
+    matches!(format_version, GENERATION_FORMAT_V3 | GENERATION_FORMAT_V4)
 }
 
 pub fn integrity_sidecar_path(ordinal: u64) -> String {
@@ -550,6 +741,17 @@ pub(crate) fn validate_digest(digest: &Digest, name: &str) -> Result<()> {
     } else {
         Ok(())
     }
+}
+
+fn deserialize_validation_context_digest<'de, D>(
+    deserializer: D,
+) -> std::result::Result<Digest, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let digest = Digest::deserialize_strict(deserializer)?;
+    validate_digest(&digest, "generation validation context").map_err(D::Error::custom)?;
+    Ok(digest)
 }
 
 fn update_string(hasher: &mut blake3::Hasher, value: &str) {

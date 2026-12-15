@@ -1,4 +1,5 @@
 mod execute;
+mod governed;
 mod registry;
 mod streaming;
 
@@ -6,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Error, Result};
 
+pub use governed::AuthorizedQueryPageResponse;
 pub(in crate::engine) use registry::QueryPageRegistry;
 
 pub const DEFAULT_QUERY_PAGE_MAXIMUM_SESSIONS: usize = 128;

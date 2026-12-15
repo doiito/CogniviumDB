@@ -85,6 +85,15 @@ impl RetentionGenerationSource for AuthorityRetentionGenerationSource {
         self.memory.shares_account(memory)
     }
 
+    fn preflight_replay(&self, deadline: Deadline) -> Result<()> {
+        self.source_work.with_budget(|budget| {
+            deadline.min(budget.deadline()).check()?;
+            // Governed full-source scans charge at least one source dispatch,
+            // even for an empty table. This lower bound is not the full plan.
+            budget.ensure_candidates(1)
+        })
+    }
+
     fn scan_table(
         &self,
         table: RetentionTable,

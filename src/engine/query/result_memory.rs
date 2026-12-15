@@ -6,13 +6,21 @@ use cognivium_common::{MemoryReservation, MemoryUsage, SharedMemoryBudget, Stabl
 use cognivium_query::BoundQuery;
 use serde::Serialize;
 
-use crate::model::QueryResultLease;
+use crate::model::{QueryPageResponse, QueryResponse, QueryResultLease};
 use crate::{Error, Result};
 
 const ALLOCATION_POLICY_BYTES: usize = 4 * mem::size_of::<usize>();
 const OBJECT_ENTRY_POLICY_BYTES: usize = 256;
 const PROJECTION_WIRE_MULTIPLIER: usize = 64;
 const RESERVATION_CHUNK_ROWS: usize = 256;
+
+pub(super) fn effective_ordered_rows(
+    max_sort_rows: usize,
+    max_scan_rows: usize,
+    candidate_count: usize,
+) -> usize {
+    max_sort_rows.min(max_scan_rows).min(candidate_count)
+}
 
 #[derive(Debug, Clone)]
 pub(in crate::engine) struct QueryResultMemory {
@@ -77,6 +85,14 @@ struct ProjectionShape {
 }
 
 impl QueryResultMemory {
+    pub(in crate::engine) fn bounded_child(&self, limit: usize) -> Result<SharedMemoryBudget> {
+        if limit == 0 || limit > self.budget.usage().limit {
+            return Err(Error::InvalidInput(
+                "query memory limit exceeds process pool".into(),
+            ));
+        }
+        Ok(self.budget.child(limit))
+    }
     pub(in crate::engine) fn new(budget: SharedMemoryBudget) -> Self {
         Self {
             budget,
@@ -168,36 +184,18 @@ pub(super) fn clone_response_rows(
 }
 
 impl QueryResultSession {
-    pub(super) fn admit_response<T: Serialize>(&mut self, response: &T) -> Result<usize> {
-        let encoded_bytes = encoded_len(response)?;
-        let retained = mem::size_of::<T>()
-            .checked_add(
-                encoded_bytes
-                    .checked_mul(64)
-                    .ok_or_else(memory_size_error)?,
-            )
-            .ok_or_else(memory_size_error)?;
-        self.reconcile(retained)?;
-        Ok(retained)
+    pub(super) fn admit_query_response(&mut self, response: &QueryResponse) -> Result<usize> {
+        self.grow(query_response_metadata_upper_bytes(response)?)?;
+        Ok(self.bytes())
+    }
+
+    pub(super) fn admit_page_response(&mut self, response: &QueryPageResponse) -> Result<usize> {
+        self.grow(page_response_metadata_upper_bytes(response)?)?;
+        Ok(self.bytes())
     }
 
     fn reserve_container(&mut self, maximum_rows: usize) -> Result<()> {
-        let row_slots = maximum_rows
-            .checked_mul(mem::size_of::<(String, serde_json::Value)>())
-            .ok_or_else(memory_size_error)?;
-        let charge_slots = maximum_rows
-            .checked_mul(mem::size_of::<usize>())
-            .ok_or_else(memory_size_error)?;
-        let overhead = if maximum_rows == 0 {
-            0
-        } else {
-            2 * ALLOCATION_POLICY_BYTES
-        };
-        let bytes = row_slots
-            .checked_add(charge_slots)
-            .and_then(|bytes| bytes.checked_add(overhead))
-            .ok_or_else(memory_size_error)?;
-        self.grow(bytes)
+        self.grow(container_reservation_bytes(maximum_rows)?)
     }
 
     fn materialize_row(
@@ -274,6 +272,24 @@ impl QueryResultSession {
     pub(super) fn finish(self) -> QueryResultLease {
         QueryResultLease::new(self.reservation)
     }
+}
+
+fn container_reservation_bytes(maximum_rows: usize) -> Result<usize> {
+    let row_slots = maximum_rows
+        .checked_mul(mem::size_of::<(String, serde_json::Value)>())
+        .ok_or_else(memory_size_error)?;
+    let charge_slots = maximum_rows
+        .checked_mul(mem::size_of::<usize>())
+        .ok_or_else(memory_size_error)?;
+    let overhead = if maximum_rows == 0 {
+        0
+    } else {
+        2 * ALLOCATION_POLICY_BYTES
+    };
+    row_slots
+        .checked_add(charge_slots)
+        .and_then(|bytes| bytes.checked_add(overhead))
+        .ok_or_else(memory_size_error)
 }
 
 impl ProjectionUpperBound {
@@ -628,6 +644,18 @@ impl QueryPageRowCollector {
         self.rows.push(logical_id, upper, project)
     }
 
+    pub(super) fn push_pair<L: Serialize, R: Serialize>(
+        &mut self,
+        logical_id: &str,
+        left: &L,
+        right: &R,
+        project: impl FnOnce() -> Result<serde_json::Value>,
+    ) -> Result<()> {
+        let upper =
+            ProjectionUpperBound::for_pair_with_shape(logical_id, self.projection, left, right)?;
+        self.rows.push(logical_id, upper, project)
+    }
+
     pub(super) fn finish(self) -> (Vec<serde_json::Value>, QueryResultSession) {
         let (rows, memory) = self.rows.into_parts();
         (rows.into_iter().map(|(_, value)| value).collect(), memory)
@@ -751,6 +779,41 @@ fn encoded_len(value: &impl serde::Serialize) -> Result<usize> {
     Ok(length.bytes)
 }
 
+fn page_response_metadata_upper_bytes(response: &QueryPageResponse) -> Result<usize> {
+    let metadata = (
+        &response.mode,
+        response.snapshot_seq,
+        response.valid_time,
+        &response.continuation,
+        response.complete,
+        &response.receipt,
+        &response._predecessor,
+    );
+    mem::size_of::<QueryPageResponse>()
+        .checked_add(
+            encoded_len(&metadata)?
+                .checked_mul(PROJECTION_WIRE_MULTIPLIER)
+                .ok_or_else(memory_size_error)?,
+        )
+        .ok_or_else(memory_size_error)
+}
+
+fn query_response_metadata_upper_bytes(response: &QueryResponse) -> Result<usize> {
+    let metadata = (
+        &response.mode,
+        response.snapshot_seq,
+        response.valid_time,
+        &response.plan,
+    );
+    mem::size_of::<QueryResponse>()
+        .checked_add(
+            encoded_len(&metadata)?
+                .checked_mul(PROJECTION_WIRE_MULTIPLIER)
+                .ok_or_else(memory_size_error)?,
+        )
+        .ok_or_else(memory_size_error)
+}
+
 #[cfg(test)]
 mod bench;
 
@@ -815,6 +878,70 @@ mod tests {
         }
         query.limit = 3;
         query
+    }
+
+    #[test]
+    fn effective_ordered_rows_uses_each_reachable_bound_without_arithmetic() {
+        assert_eq!(effective_ordered_rows(0, 7, 9), 0);
+        assert_eq!(effective_ordered_rows(7, 0, 9), 0);
+        assert_eq!(effective_ordered_rows(7, 9, 0), 0);
+        assert_eq!(effective_ordered_rows(7, 7, 7), 7);
+        assert_eq!(effective_ordered_rows(3, 7, 9), 3);
+        assert_eq!(effective_ordered_rows(7, 3, 9), 3);
+        assert_eq!(effective_ordered_rows(7, 9, 3), 3);
+        assert_eq!(
+            effective_ordered_rows(usize::MAX, usize::MAX, usize::MAX),
+            usize::MAX
+        );
+    }
+
+    #[test]
+    fn ordered_container_admission_is_exact_and_overflow_releases() {
+        let query = field_query(false, true);
+        let maximum = 4_096;
+        let exact = container_reservation_bytes(maximum).unwrap();
+
+        let rejected_memory = QueryResultMemory::new(SharedMemoryBudget::new(exact - 1));
+        let error = match QueryRowCollector::new(&query, maximum, &rejected_memory) {
+            Ok(_) => panic!("one byte short unexpectedly admitted the ordered container"),
+            Err(error) => error,
+        };
+        assert!(
+            matches!(error, Error::Backpressure { ref code, .. } if code == "QUERY_RESULT_MEMORY")
+        );
+        assert_eq!(rejected_memory.snapshot().memory.used, 0);
+
+        let accepted_memory = QueryResultMemory::new(SharedMemoryBudget::new(exact));
+        let accepted = QueryRowCollector::new(&query, maximum, &accepted_memory).unwrap();
+        assert_eq!(accepted_memory.snapshot().memory.used, exact);
+        drop(accepted);
+        assert_eq!(accepted_memory.snapshot().memory.used, 0);
+
+        assert!(container_reservation_bytes(usize::MAX).is_err());
+    }
+
+    #[test]
+    fn sixteen_effective_ordered_containers_share_the_default_pool_and_release() {
+        const CONCURRENT: usize = 16;
+        const REACHABLE: usize = 4_096;
+        const DEFAULT_POOL: usize = 256 * 1024 * 1024;
+
+        let query = field_query(false, true);
+        let memory = QueryResultMemory::new(SharedMemoryBudget::new(DEFAULT_POOL));
+        let effective = effective_ordered_rows(100_000, REACHABLE, REACHABLE);
+        let per_collector = container_reservation_bytes(effective).unwrap();
+        let mut collectors = Vec::new();
+        collectors.try_reserve_exact(CONCURRENT).unwrap();
+        for _ in 0..CONCURRENT {
+            collectors.push(QueryRowCollector::new(&query, effective, &memory).unwrap());
+        }
+        assert_eq!(
+            memory.snapshot().memory.used,
+            per_collector.checked_mul(CONCURRENT).unwrap()
+        );
+        assert!(memory.snapshot().memory.used < DEFAULT_POOL);
+        drop(collectors);
+        assert_eq!(memory.snapshot().memory.used, 0);
     }
 
     #[test]
@@ -900,6 +1027,169 @@ mod tests {
         drop(rows);
         drop(session);
         assert_eq!(accepted.snapshot().memory.used, 0);
+    }
+
+    #[test]
+    fn wide_page_reuses_owned_row_ledger_and_metadata_boundary_is_exact() {
+        let source: Vec<_> = (0..64)
+            .map(|index| {
+                serde_json::json!({
+                    "id": format!("resource-{index:04}"),
+                    "wide": "x".repeat(4096),
+                })
+            })
+            .collect();
+        let memory = QueryResultMemory::new(SharedMemoryBudget::new(4 * 1024 * 1024));
+        let (rows, mut session) = clone_response_rows(&source, &memory).unwrap();
+        let row_bytes = session.bytes();
+        let mut response = query_page_response(rows, Some("predecessor-token".to_owned()));
+        let metadata_bytes = page_response_metadata_upper_bytes(&response).unwrap();
+        assert!(encoded_len(&response).unwrap() * PROJECTION_WIRE_MULTIPLIER > 4 * 1024 * 1024);
+        let retained = session.admit_page_response(&response).unwrap();
+        assert_eq!(retained, row_bytes + metadata_bytes);
+        response._result_memory = Some(session.finish());
+        assert_eq!(memory.snapshot().memory.used, retained);
+        drop(response);
+        assert_eq!(memory.snapshot().memory.used, 0);
+
+        let response = query_page_response(Vec::new(), Some("predecessor-token".to_owned()));
+        let exact_bytes = page_response_metadata_upper_bytes(&response).unwrap();
+        let exact_memory = QueryResultMemory::new(SharedMemoryBudget::new(exact_bytes));
+        let mut exact = exact_memory.begin().unwrap();
+        assert_eq!(exact.admit_page_response(&response).unwrap(), exact_bytes);
+        drop(exact);
+        assert_eq!(exact_memory.snapshot().memory.used, 0);
+
+        let short_memory = QueryResultMemory::new(SharedMemoryBudget::new(exact_bytes - 1));
+        let mut short = short_memory.begin().unwrap();
+        assert!(matches!(
+            short.admit_page_response(&response),
+            Err(Error::Backpressure { ref code, .. }) if code == "QUERY_RESULT_MEMORY"
+        ));
+        assert_eq!(short.bytes(), 0);
+        drop(short);
+        assert_eq!(short_memory.snapshot().memory.used, 0);
+    }
+
+    #[test]
+    fn wide_query_response_reuses_owned_row_ledger_and_metadata_boundary_is_exact() {
+        let source: Vec<_> = (0..64)
+            .map(|index| {
+                serde_json::json!({
+                    "id": format!("resource-{index:04}"),
+                    "wide": "x".repeat(4096),
+                })
+            })
+            .collect();
+        let memory = QueryResultMemory::new(SharedMemoryBudget::new(4 * 1024 * 1024));
+        let (rows, mut session) = clone_response_rows(&source, &memory).unwrap();
+        let row_bytes = session.bytes();
+        let mut response = query_response(rows);
+        let metadata_bytes = query_response_metadata_upper_bytes(&response).unwrap();
+        assert!(encoded_len(&response).unwrap() * PROJECTION_WIRE_MULTIPLIER > 4 * 1024 * 1024);
+        let retained = session.admit_query_response(&response).unwrap();
+        assert_eq!(retained, row_bytes + metadata_bytes);
+        response._result_memory = Some(session.finish());
+        assert_eq!(memory.snapshot().memory.used, retained);
+        drop(response);
+        assert_eq!(memory.snapshot().memory.used, 0);
+
+        let response = query_response(Vec::new());
+        let exact_bytes = query_response_metadata_upper_bytes(&response).unwrap();
+        let exact_memory = QueryResultMemory::new(SharedMemoryBudget::new(exact_bytes));
+        let mut exact = exact_memory.begin().unwrap();
+        assert_eq!(exact.admit_query_response(&response).unwrap(), exact_bytes);
+        drop(exact);
+        assert_eq!(exact_memory.snapshot().memory.used, 0);
+
+        let short_memory = QueryResultMemory::new(SharedMemoryBudget::new(exact_bytes - 1));
+        let mut short = short_memory.begin().unwrap();
+        assert!(matches!(
+            short.admit_query_response(&response),
+            Err(Error::Backpressure { ref code, .. }) if code == "QUERY_RESULT_MEMORY"
+        ));
+        assert_eq!(short.bytes(), 0);
+        drop(short);
+        assert_eq!(short_memory.snapshot().memory.used, 0);
+    }
+
+    fn query_response(rows: Vec<serde_json::Value>) -> QueryResponse {
+        QueryResponse {
+            mode: cognivium_query::ExplainMode::Execute,
+            snapshot_seq: 7,
+            valid_time: 11,
+            rows,
+            plan: crate::model::QueryPlanTrace {
+                plan_digest: "blake3:plan".to_owned(),
+                physical_plan_digest: "blake3:physical".to_owned(),
+                planner_profile: "cognivium-cost-v1".to_owned(),
+                operators: vec![cognivium_query::LogicalOperator::ResourceScan],
+                physical_operators: vec![cognivium_query::PhysicalOperator::AuthorityResourceScan],
+                estimated_rows: 4096,
+                estimated_cost: 4096,
+                statistics_snapshot: 7,
+                statistics_stale: false,
+                statistics_source: cognivium_query::StatisticsSource::IncrementalCatalog,
+                actual_rows: Some(64),
+                filtered_rows: Some(0),
+                actual_access_operator: Some(
+                    cognivium_query::PhysicalOperator::AuthorityResourceScan,
+                ),
+                candidate_rows: None,
+                candidate_rows_by_path: Vec::new(),
+                scanned_rows: Some(4096),
+                join_build_rows: Some(0),
+                join_probe_rows: Some(0),
+                path_frontier_rows: Some(0),
+                expanded_edges: Some(0),
+                sort_rows: Some(4096),
+                result_admitted_bytes: Some(usize::MAX),
+                result_retained_bytes: Some(usize::MAX),
+                storage_typed_scan: None,
+                elapsed_micros: Some(1),
+                claim_index_generation: 0,
+                claim_vector_index_generation: 0,
+                resource_index_generation: 0,
+                index_watermarks: std::collections::BTreeMap::new(),
+                degraded: false,
+                degradation_reason: None,
+            },
+            _result_memory: None,
+        }
+    }
+
+    fn query_page_response(
+        rows: Vec<serde_json::Value>,
+        predecessor: Option<String>,
+    ) -> QueryPageResponse {
+        QueryPageResponse {
+            mode: cognivium_query::ExplainMode::Execute,
+            snapshot_seq: 7,
+            valid_time: 11,
+            rows,
+            continuation: Some("00000000-0000-4000-8000-000000000000".to_owned()),
+            complete: false,
+            receipt: crate::model::QueryPageReceipt {
+                ordinal: 3,
+                row_offset: 192,
+                next_row_offset: 256,
+                total_rows: Some(4096),
+                source_plan_digest: "blake3:plan".to_owned(),
+                source_physical_plan_digest: "blake3:physical".to_owned(),
+                source_scanned_rows: Some(4096),
+                storage_typed_scan: None,
+                result_admitted_bytes: usize::MAX,
+                result_retained_bytes: usize::MAX,
+                execution: crate::model::QueryPageExecution::Materialized,
+                source_complete: true,
+                ordered_identity_candidates: 0,
+                authority_point_reads: 0,
+                authority_point_batch_calls: 0,
+            },
+            _result_memory: None,
+            _continuation_newly_published: true,
+            _predecessor: predecessor,
+        }
     }
 
     #[test]

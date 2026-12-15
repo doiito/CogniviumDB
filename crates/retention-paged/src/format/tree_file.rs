@@ -1,7 +1,7 @@
 use std::io::Write;
 use std::sync::Arc;
 
-use cognivium_common::{Result, StableError, checksum};
+use cognivium_common::{Result, checksum};
 use cognivium_index_api::ArtifactFileEmitter;
 use serde::{Deserialize, Serialize};
 
@@ -31,6 +31,16 @@ pub struct TreeConfig {
 }
 
 impl TreeConfig {
+    pub(crate) fn file_bound_for_pages(self, pages: u64) -> u64 {
+        // Each leaf has at least one page. Higher levels strictly reduce the
+        // node count until the root, so there are at most `pages` levels.
+        let levels = pages.min(u64::from(self.maximum_levels));
+        let nodes = pages.saturating_mul(levels).min(self.maximum_nodes);
+        (HEADER_BYTES as u64)
+            .saturating_add(nodes.saturating_mul(self.node_limits.maximum_node_bytes as u64))
+            .min(self.maximum_file_bytes)
+    }
+
     pub fn validate(self) -> Result<()> {
         self.node_limits.validate()?;
         if self.generation == 0
@@ -483,7 +493,17 @@ fn validate_plan_shape(plan: &TreePlan, config: TreeConfig) -> Result<()> {
 }
 
 fn write_all(output: &mut dyn Write, bytes: &[u8]) -> Result<()> {
-    output
-        .write_all(bytes)
-        .map_err(|error| StableError::new("PAGED_RETENTION_STREAM_IO", error.to_string()))
+    output.write_all(bytes).map_err(|error| {
+        cognivium_common::io_errors::stable_io_error("PAGED_RETENTION_STREAM_IO", error)
+    })
+}
+
+#[cfg(test)]
+mod io_error_tests {
+    #[test]
+    fn preserves_typed_io_errors() {
+        crate::test_io_errors::assert_write_failures("PAGED_RETENTION_STREAM_IO", |output| {
+            super::write_all(output, b"abcd")
+        });
+    }
 }

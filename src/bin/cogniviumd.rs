@@ -5,7 +5,7 @@ use std::sync::atomic::AtomicBool;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use cognivium_storage_columnar::PointFilterPolicy;
-use cogniviumdb::api::{self, ApiKeys, HotRouter};
+use cogniviumdb::api::{self, HotRouter};
 use cogniviumdb::{
     Database, DatabaseAccessMode, DatabaseConfig, ManagedReplicaService,
     OrderedIdentityProviderKey, PackCompression, PayloadCompression,
@@ -13,17 +13,63 @@ use cogniviumdb::{
 use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
 
+#[cfg(all(feature = "musl-mimalloc", target_env = "musl"))]
+#[global_allocator]
+static PROCESS_ALLOCATOR: cognivium_process_allocator::MiMalloc =
+    cognivium_process_allocator::MiMalloc;
+
+#[path = "cogniviumd/artifact_purge_options.rs"]
+mod artifact_purge_options;
+#[path = "cogniviumd/authorization_codec.rs"]
+mod authorization_codec;
+#[path = "cogniviumd/authorization_runtime.rs"]
+mod authorization_runtime;
+#[path = "cogniviumd/authorization_source.rs"]
+mod authorization_source;
+#[path = "cogniviumd/encrypted_multi_options.rs"]
+mod encrypted_multi_options;
+#[path = "cogniviumd/encrypted_options.rs"]
+mod encrypted_options;
 #[path = "shared/generation_options.rs"]
 mod generation_options;
+#[path = "shared/hook_trust_operations.rs"]
+mod hook_trust_operations;
+#[path = "shared/hook_trust_options.rs"]
+mod hook_trust_options;
+#[cfg(test)]
+#[path = "cogniviumd/hook_trust_options/tests.rs"]
+mod hook_trust_options_tests;
+#[path = "cogniviumd/index_reencryption_options.rs"]
+mod index_reencryption_options;
 #[path = "shared/learned_sparse_options.rs"]
 mod learned_sparse_options;
 #[path = "cogniviumd/managed_replica.rs"]
 mod managed_replica;
+#[path = "cogniviumd/oidc_authorization.rs"]
+mod oidc_authorization;
+#[path = "cogniviumd/retention_build_options.rs"]
+mod retention_build_options;
+#[path = "cogniviumd/retention_catalog_options.rs"]
+mod retention_catalog_options;
 #[path = "cogniviumd/scrub_options.rs"]
 mod scrub_options;
+#[path = "shared/secret_file.rs"]
+mod secret_file;
+#[path = "cogniviumd/security_anchor_options.rs"]
+mod security_anchor_options;
+#[path = "cogniviumd/security_anchor_runtime.rs"]
+mod security_anchor_runtime;
 #[cfg(test)]
 #[path = "cogniviumd/sparse_options_tests.rs"]
 mod sparse_options_tests;
+#[path = "cogniviumd/storage_reencryption_options.rs"]
+mod storage_reencryption_options;
+#[path = "cogniviumd/tls_options.rs"]
+mod tls_options;
+#[path = "cogniviumd/tls_server.rs"]
+mod tls_server;
+#[path = "cogniviumd/tls_source.rs"]
+mod tls_source;
 
 use generation_options::GenerationOptions;
 use scrub_options::ScrubOptions;
@@ -148,6 +194,240 @@ mod cli_tests {
             ])
             .is_err()
         );
+    }
+
+    #[test]
+    fn serve_requires_exactly_one_authorization_source_and_bounds_polling() {
+        assert!(
+            Cli::try_parse_from([
+                "cogniviumd",
+                "serve",
+                "--api-keys-file",
+                "/run/secrets/cognivium-api-keys",
+            ])
+            .is_ok()
+        );
+        assert!(Cli::try_parse_from(["cogniviumd", "serve"]).is_err());
+        assert!(
+            Cli::try_parse_from([
+                "cogniviumd",
+                "serve",
+                "--api-keys",
+                "key=tenant",
+                "--api-keys-file",
+                "/run/secrets/cognivium-api-keys",
+            ])
+            .is_err()
+        );
+        for interval in ["249", "300001"] {
+            assert!(
+                Cli::try_parse_from([
+                    "cogniviumd",
+                    "serve",
+                    "--api-keys-file",
+                    "/run/secrets/cognivium-api-keys",
+                    "--api-keys-reload-interval-ms",
+                    interval,
+                ])
+                .is_err(),
+                "{interval}"
+            );
+        }
+        for interval in ["249", "300001"] {
+            assert!(
+                Cli::try_parse_from([
+                    "cogniviumd",
+                    "serve",
+                    "--api-keys",
+                    "key=tenant",
+                    "--tls-reload-interval-ms",
+                    interval,
+                ])
+                .is_err(),
+                "{interval}"
+            );
+        }
+    }
+
+    #[test]
+    fn encrypted_serve_requires_private_profile_and_one_authorization_source() {
+        let base = [
+            "cogniviumd",
+            "serve-encrypted",
+            "--encryption-profile-file",
+            "/run/secrets/cognivium-encryption.json",
+        ];
+        let parsed =
+            Cli::try_parse_from(base.into_iter().chain(["--api-keys", "metrics-key=system"]))
+                .unwrap();
+        let debug = format!("{:?}", parsed.command);
+        assert!(!debug.contains("metrics-key"));
+        assert!(!debug.contains("cognivium-encryption.json"));
+        assert!(
+            Cli::try_parse_from([
+                "cogniviumd",
+                "serve-encrypted",
+                "--api-keys",
+                "metrics-key=system",
+            ])
+            .is_err()
+        );
+        assert!(
+            Cli::try_parse_from([
+                "cogniviumd",
+                "serve-encrypted",
+                "--encryption-profile-file",
+                "/run/secrets/cognivium-encryption.json",
+            ])
+            .is_err()
+        );
+        assert!(
+            Cli::try_parse_from(base.into_iter().chain([
+                "--api-keys",
+                "metrics-key=system",
+                "--api-keys-file",
+                "/run/secrets/api-keys",
+            ]))
+            .is_err()
+        );
+        assert!(
+            Cli::try_parse_from(base.into_iter().chain([
+                "--api-keys",
+                "metrics-key=system",
+                "--authorization-reload-interval-ms",
+                "249",
+            ]))
+            .is_err()
+        );
+        for interval in ["249", "300001"] {
+            assert!(
+                Cli::try_parse_from(base.into_iter().chain([
+                    "--api-keys",
+                    "metrics-key=system",
+                    "--encrypted-maintenance-interval-ms",
+                    interval,
+                ]))
+                .is_err(),
+                "{interval}"
+            );
+        }
+        for interval in ["250", "300000"] {
+            assert!(
+                Cli::try_parse_from(base.into_iter().chain([
+                    "--api-keys",
+                    "metrics-key=system",
+                    "--encrypted-maintenance-interval-ms",
+                    interval,
+                ]))
+                .is_ok(),
+                "{interval}"
+            );
+        }
+    }
+
+    #[test]
+    fn encrypted_multi_serve_requires_catalog_and_aggregate_memory_and_redacts_paths() {
+        let parsed = Cli::try_parse_from([
+            "cogniviumd",
+            "serve-encrypted-multi",
+            "--catalog-file",
+            "/run/secrets/database-catalog.json",
+            "--aggregate-retained-memory-hard-bytes",
+            "8589934592",
+        ])
+        .unwrap();
+        let debug = format!("{:?}", parsed.command);
+        assert!(!debug.contains("database-catalog.json"));
+        assert!(debug.contains("8589934592"));
+        assert!(
+            Cli::try_parse_from([
+                "cogniviumd",
+                "serve-encrypted-multi",
+                "--aggregate-retained-memory-hard-bytes",
+                "8589934592",
+            ])
+            .is_err()
+        );
+        assert!(
+            Cli::try_parse_from([
+                "cogniviumd",
+                "serve-encrypted-multi",
+                "--catalog-file",
+                "/run/secrets/database-catalog.json",
+            ])
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn signed_and_oidc_sources_are_explicit_and_mutually_exclusive() {
+        let sources = [
+            ["--api-keys", "test-key=tenant"],
+            ["--api-keys-file", "/run/secrets/api-keys"],
+            ["--signed-token-trust-file", "/run/secrets/trust.json"],
+            ["--oidc-authorization-file", "/run/secrets/oidc.json"],
+        ];
+        for mask in 0_u8..16 {
+            let mut args = vec!["cogniviumd", "serve"];
+            for (index, source) in sources.iter().enumerate() {
+                if mask & (1 << index) != 0 {
+                    args.extend(source);
+                }
+            }
+            assert_eq!(
+                Cli::try_parse_from(args).is_ok(),
+                mask.count_ones() == 1,
+                "source mask {mask}"
+            );
+        }
+        for interval_flag in [
+            "--api-keys-reload-interval-ms",
+            "--authorization-reload-interval-ms",
+        ] {
+            for interval in ["249", "250", "300000", "300001"] {
+                let result = Cli::try_parse_from([
+                    "cogniviumd",
+                    "serve",
+                    "--signed-token-trust-file",
+                    "/run/secrets/trust.json",
+                    interval_flag,
+                    interval,
+                ]);
+                assert_eq!(result.is_ok(), matches!(interval, "250" | "300000"));
+            }
+        }
+        assert!(
+            Cli::try_parse_from([
+                "cogniviumd",
+                "serve",
+                "--signed-token-trust-file",
+                "/run/secrets/trust.json",
+                "--api-keys-reload-interval-ms",
+                "250",
+                "--authorization-reload-interval-ms",
+                "250"
+            ])
+            .is_err()
+        );
+        let Command::Serve {
+            authorization_reload_interval_ms,
+            api_keys_reload_interval_ms,
+            ..
+        } = Cli::try_parse_from([
+            "cogniviumd",
+            "serve",
+            "--signed-token-trust-file",
+            "/run/secrets/trust.json",
+            "--authorization-reload-interval-ms",
+            "257",
+        ])
+        .unwrap()
+        .command
+        else {
+            unreachable!()
+        };
+        assert_eq!(authorization_reload_interval_ms, Some(257));
+        assert_eq!(api_keys_reload_interval_ms, None);
     }
 
     #[test]
@@ -787,6 +1067,8 @@ impl From<CompressionMode> for PackCompression {
 #[derive(Debug, Clone, Args)]
 struct StorageTuning {
     #[command(flatten)]
+    hook_trust: hook_trust_options::HookTrustOptions,
+    #[command(flatten)]
     learned_sparse: learned_sparse_options::LearnedSparseOptions,
     #[command(flatten)]
     generation: GenerationOptions,
@@ -911,6 +1193,16 @@ struct StorageTuning {
         default_value_t = 1024_u64 * 1024 * 1024
     )]
     index_artifact_emergency_reserve_bytes: u64,
+    #[command(flatten)]
+    artifact_purge: artifact_purge_options::ArtifactPurgeOptions,
+    #[command(flatten)]
+    storage_reencryption: storage_reencryption_options::StorageReencryptionOptions,
+    #[command(flatten)]
+    index_reencryption: index_reencryption_options::IndexReencryptionOptions,
+    #[command(flatten)]
+    retention_catalog: retention_catalog_options::RetentionCatalogOptions,
+    #[command(flatten)]
+    retention_build: retention_build_options::RetentionBuildOptions,
     #[arg(
         long,
         env = "COGNIVIUM_INDEX_SCRUB_IO_BUDGET_BYTES",
@@ -1191,8 +1483,45 @@ enum Command {
         data_dir: PathBuf,
         #[arg(long, env = "COGNIVIUM_LISTEN", default_value = "127.0.0.1:8080")]
         listen: SocketAddr,
-        #[arg(long, env = "COGNIVIUM_API_KEYS", hide_env_values = true)]
-        api_keys: String,
+        #[command(flatten)]
+        tls: tls_options::TlsOptions,
+        #[arg(
+            long,
+            env = "COGNIVIUM_API_KEYS",
+            hide_env_values = true,
+            required_unless_present_any = ["api_keys_file", "signed_token_trust_file", "oidc_authorization_file"],
+            conflicts_with_all = ["api_keys_file", "signed_token_trust_file", "oidc_authorization_file"]
+        )]
+        api_keys: Option<String>,
+        #[arg(
+            long,
+            env = "COGNIVIUM_API_KEYS_FILE",
+            required_unless_present_any = ["api_keys", "signed_token_trust_file", "oidc_authorization_file"],
+            conflicts_with_all = ["api_keys", "signed_token_trust_file", "oidc_authorization_file"]
+        )]
+        api_keys_file: Option<PathBuf>,
+        #[arg(long, env = "COGNIVIUM_SIGNED_TOKEN_TRUST_FILE",
+            required_unless_present_any = ["api_keys", "api_keys_file", "oidc_authorization_file"],
+            conflicts_with_all = ["api_keys", "api_keys_file", "oidc_authorization_file"])]
+        signed_token_trust_file: Option<PathBuf>,
+        #[arg(long, env = "COGNIVIUM_OIDC_AUTHORIZATION_FILE",
+            required_unless_present_any = ["api_keys", "api_keys_file", "signed_token_trust_file"],
+            conflicts_with_all = ["api_keys", "api_keys_file", "signed_token_trust_file"])]
+        oidc_authorization_file: Option<PathBuf>,
+        /// Immutable private host configuration for independent security anchors.
+        #[arg(long, env = "COGNIVIUM_SECURITY_ANCHOR_CONTROL_FILE")]
+        security_anchor_control_file: Option<PathBuf>,
+        #[arg(
+            long,
+            env = "COGNIVIUM_API_KEYS_RELOAD_INTERVAL_MS",
+            conflicts_with = "authorization_reload_interval_ms",
+            value_parser = clap::value_parser!(u64).range(250..=300_000)
+        )]
+        api_keys_reload_interval_ms: Option<u64>,
+        #[arg(long, env = "COGNIVIUM_AUTHORIZATION_RELOAD_INTERVAL_MS",
+            conflicts_with = "api_keys_reload_interval_ms",
+            value_parser = clap::value_parser!(u64).range(250..=300_000))]
+        authorization_reload_interval_ms: Option<u64>,
         #[arg(long, env = "COGNIVIUM_MAX_BODY_BYTES", default_value_t = 2 * 1024 * 1024)]
         max_body_bytes: usize,
         #[arg(
@@ -1233,6 +1562,34 @@ enum Command {
         /// Interpret data-dir as a managed replica root with online generation refresh.
         #[arg(long, env = "COGNIVIUM_MANAGED_REPLICA", default_value_t = false)]
         managed_replica: bool,
+        #[command(flatten)]
+        storage: StorageTuning,
+    },
+    /// Serve only encrypted health and authenticated operational metrics.
+    ServeEncrypted(encrypted_options::EncryptedServeOptions),
+    /// Serve a bounded static catalog of isolated encrypted databases.
+    ServeEncryptedMulti(encrypted_multi_options::EncryptedMultiServeOptions),
+    /// Create or refresh one authenticated encrypted history checkpoint offline.
+    CheckpointEncrypted(encrypted_options::EncryptedCheckpointCommand),
+    /// Audit one encrypted database's authenticated local historical-key dependencies.
+    AuditEncryptedKeyDependencies(encrypted_options::EncryptedKeyAuditCommand),
+    /// Explicit local host policy/independent-anchor administration.
+    SecurityAnchor {
+        #[arg(long)]
+        data_dir: PathBuf,
+        #[arg(long)]
+        control_file: PathBuf,
+        #[command(subcommand)]
+        action: security_anchor_options::Action,
+        #[command(flatten)]
+        storage: StorageTuning,
+    },
+    /// Offline operator-owned Hook trust snapshot migration and rotation planning.
+    HookTrust {
+        #[arg(long)]
+        data_dir: PathBuf,
+        #[command(subcommand)]
+        operation: hook_trust_operations::HookTrustOperation,
         #[command(flatten)]
         storage: StorageTuning,
     },
@@ -1288,6 +1645,9 @@ enum Command {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if cognivium_process_allocator::emit_build_info_if_requested() {
+        return Ok(());
+    }
     tracing_subscriber::fmt()
         .json()
         .with_env_filter(
@@ -1300,7 +1660,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Command::Serve {
             data_dir,
             listen,
+            tls,
             api_keys,
+            api_keys_file,
+            signed_token_trust_file,
+            oidc_authorization_file,
+            security_anchor_control_file,
+            api_keys_reload_interval_ms,
+            authorization_reload_interval_ms,
             max_body_bytes,
             index_maintenance_interval_ms,
             replica_refresh_interval_ms,
@@ -1310,10 +1677,27 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             managed_replica,
             storage,
         } => {
-            let parsed_api_keys = ApiKeys::parse(&api_keys)?;
-            let legacy_owner_entries = parsed_api_keys.legacy_owner_entries();
-            let authorization_policy_generation = parsed_api_keys.policy_generation();
-            drop(api_keys);
+            let prepared_tls = tls.prepare(listen)?;
+            let transport_controller = prepared_tls
+                .as_ref()
+                .map(tls_source::PreparedTls::controller);
+            let tls_mode = prepared_tls.as_ref().map(tls_source::PreparedTls::mode);
+            let authorization_reload_interval_ms = authorization_reload_interval_ms
+                .or(api_keys_reload_interval_ms)
+                .unwrap_or(1_000);
+            let mut authorization = authorization_runtime::PreparedAuthorization::prepare(
+                api_keys,
+                api_keys_file,
+                signed_token_trust_file,
+                oidc_authorization_file,
+                std::time::Duration::from_millis(authorization_reload_interval_ms),
+            )
+            .await?;
+            let legacy_owner_entries = authorization.legacy_owner_entries();
+            let authorization_policy_generation = authorization.policy_generation();
+            let authorization_reload_enabled = authorization.reload_enabled();
+            let oidc_startup = authorization.oidc_startup();
+            let authorizer = authorization.authorizer();
             if legacy_owner_entries > 0 {
                 warn!(
                     legacy_owner_entries,
@@ -1329,6 +1713,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 return Err("--replica-scrub requires --managed-replica".into());
             }
             let replica_scrub_config = config.replication_scrub;
+            let lifecycle_root = config.data_dir.clone();
             let replica_service = if managed_replica {
                 Some(Arc::new(ManagedReplicaService::open(config.clone())?))
             } else {
@@ -1337,6 +1722,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let database = match &replica_service {
                 Some(service) => service.acquire()?.database().clone(),
                 None => Arc::new(Database::open(config)?),
+            };
+            let object_security = match security_anchor_control_file {
+                Some(path) => Some(
+                    security_anchor_runtime::prepare(database.clone(), path, Some(lifecycle_root))
+                        .await?,
+                ),
+                None => None,
             };
             let listener = tokio::net::TcpListener::bind(listen).await?;
             let maintenance = (index_maintenance_interval_ms > 0
@@ -1367,17 +1759,26 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 })
             });
             let replica_readiness = Arc::new(AtomicBool::new(true));
-            let hot_router = HotRouter::new(api::router_with_readiness(
+            let runtime_security = api::RouterRuntimeSecurity {
+                readiness: Some(replica_readiness.clone()),
+                transport: transport_controller.clone(),
+                object_security: object_security.clone(),
+            };
+            let router = api::router_with_runtime_security(
                 database.clone(),
-                parsed_api_keys.clone(),
+                authorizer.clone(),
                 max_body_bytes,
-                replica_readiness.clone(),
-            ));
+                runtime_security.clone(),
+            );
+            let hot_router = HotRouter::new(router);
+            let security_task = object_security.map(|control| {
+                security_anchor_runtime::Task::spawn(&database, replica_service.clone(), control)
+            });
             let replica_refresh = replica_service.map(|service| {
                 managed_replica::spawn(
                     service,
                     hot_router.clone(),
-                    parsed_api_keys.clone(),
+                    authorizer.clone(),
                     replica_readiness.clone(),
                     managed_replica::ManagedReplicaTaskConfig {
                         refresh_interval: std::time::Duration::from_millis(
@@ -1387,9 +1788,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             .then(|| std::time::Duration::from_millis(replica_reclaim_interval_ms)),
                         reclaim_max_generations: replica_reclaim_max_generations,
                         max_body_bytes,
+                        runtime_security,
                     },
                 )
             });
+            let authorization_reload = authorization.spawn_reload();
+            let tls_reload = prepared_tls
+                .as_ref()
+                .map(tls_source::PreparedTls::spawn_reload);
             info!(
                 address = %listen,
                 architecture = std::env::consts::ARCH,
@@ -1445,22 +1851,82 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 device_io_max_request_bytes = storage.device_io_max_request_bytes,
                 device_io_queued_operations = storage.device_io_queued_operations,
                 authorization_policy_generation,
+                authorization_reload_enabled,
+                authorization_reload_interval_ms,
+                oidc_issuer_count = oidc_startup.as_ref().map(|value| value.0),
+                oidc_startup_from_cache = oidc_startup.as_ref().map(|value| value.1),
+                oidc_fetch_attempts = oidc_startup.as_ref().map(|value| {
+                    let metrics = value.2.snapshot();
+                    metrics.discovery_attempts.saturating_add(metrics.jwks_attempts)
+                }),
                 legacy_owner_entries,
-                "CogniviumDB is ready"
+                tls_enabled = transport_controller.is_some(),
+                tls_mode = ?tls_mode,
+                "CogniviumDB is listening"
             );
             // The active Router (and writable maintenance task when present)
             // own the serving reference. Do not pin generation zero forever.
             drop(database);
-            let result = axum::serve(listener, tower::make::Shared::new(hot_router))
-                .with_graceful_shutdown(shutdown_signal())
-                .await;
+            let result = match transport_controller {
+                Some(controller) => {
+                    tls_server::serve(listener, hot_router, controller, shutdown_signal()).await
+                }
+                None => {
+                    axum::serve(listener, tower::make::Shared::new(hot_router))
+                        .with_graceful_shutdown(shutdown_signal())
+                        .await
+                }
+            };
+            if let Some(task) = security_task {
+                task.shutdown().await;
+            }
             if let Some(maintenance) = maintenance {
                 maintenance.abort();
             }
             if let Some(replica_refresh) = replica_refresh {
                 replica_refresh.abort();
             }
+            if let Some(authorization_reload) = authorization_reload {
+                authorization_reload.abort();
+            }
+            if let Some(tls_reload) = tls_reload {
+                tls_reload.abort();
+            }
             result?;
+        }
+        Command::ServeEncrypted(options) => encrypted_options::serve(options, crc32).await?,
+        Command::ServeEncryptedMulti(options) => {
+            encrypted_multi_options::serve(options, crc32).await?
+        }
+        Command::CheckpointEncrypted(options) => encrypted_options::checkpoint(options).await?,
+        Command::AuditEncryptedKeyDependencies(options) => {
+            encrypted_options::audit_key_dependencies(options).await?
+        }
+        Command::SecurityAnchor {
+            data_dir,
+            control_file,
+            action,
+            storage,
+        } => {
+            let database = Arc::new(Database::open(database_config(data_dir, &storage)?)?);
+            security_anchor_runtime::run_operator(database, control_file, action).await?;
+        }
+        Command::HookTrust {
+            data_dir,
+            operation,
+            storage,
+        } => {
+            let receipt =
+                hook_trust_operations::execute(&storage.hook_trust, operation, |candidate| {
+                    let database = Database::open(database_config_with_hook_trust(
+                        data_dir.clone(),
+                        &storage,
+                        candidate,
+                    )?)?;
+                    database.verify()?;
+                    Ok::<_, Box<dyn std::error::Error>>(())
+                })?;
+            println!("{}", serde_json::to_string_pretty(&receipt)?);
         }
         Command::VerifyBackup { directory } => {
             let report = cognivium_backup_local::verify(&directory, &Default::default())?;
@@ -1519,7 +1985,17 @@ fn database_config(
     data_dir: PathBuf,
     tuning: &StorageTuning,
 ) -> cognivium_common::Result<DatabaseConfig> {
+    let hook_trust = tuning.hook_trust.load()?;
+    database_config_with_hook_trust(data_dir, tuning, &hook_trust)
+}
+
+fn database_config_with_hook_trust(
+    data_dir: PathBuf,
+    tuning: &StorageTuning,
+    hook_trust: &hook_trust_options::ParsedHookTrust,
+) -> cognivium_common::Result<DatabaseConfig> {
     let mut config = DatabaseConfig::new(data_dir);
+    hook_trust.apply_to(&mut config);
     tuning.generation.apply(&mut config);
     tuning.replication_scrub.apply(&mut config);
     config.observation_quarantine.review_ttl =
@@ -1546,6 +2022,13 @@ fn database_config(
     config.index_artifact_max_file_bytes = tuning.index_artifact_max_file_bytes;
     config.index_artifact_max_generation_bytes = tuning.index_artifact_max_generation_bytes;
     config.index_artifact_emergency_reserve_bytes = tuning.index_artifact_emergency_reserve_bytes;
+    config.artifact_purge = tuning.artifact_purge.config()?;
+    config.storage_reencryption = tuning.storage_reencryption.config();
+    config.index_reencryption = tuning.index_reencryption.config();
+    config.retention_catalog_limits = tuning.retention_catalog.config()?;
+    config.retention_runtime.build_sync_participants = tuning.retention_build.participants()?;
+    config.retention_runtime.build_recomputable_sort_runs =
+        tuning.retention_build.recomputable_sort_runs();
     config.index_scrub_io_budget_bytes = tuning.index_scrub_io_budget_bytes;
     config.index_scrub_timeout_millis = tuning.index_scrub_timeout_millis;
     config.backup_capacity_emergency_reserve_bytes = tuning.backup_capacity_emergency_reserve_bytes;

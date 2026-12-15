@@ -254,7 +254,7 @@ impl PartitionBaseQueryKernel {
         &self,
         tenant: &TenantId,
         query: &[f32],
-        candidates: &[ResourceId],
+        candidates: Vec<ResourceId>,
         result_limit: usize,
         budget: &mut ResourceBudget,
     ) -> Result<PartitionBaseQueryResult> {
@@ -264,12 +264,8 @@ impl PartitionBaseQueryKernel {
         {
             return Err(contract("partition rerank shape or limit is invalid"));
         }
-        self.rerank_memory(candidates.len())?;
-        let approximate = candidates
-            .iter()
-            .cloned()
-            .map(|id| ScoredId { id, score: 0.0 })
-            .collect::<Vec<_>>();
+        let count = candidates.len();
+        self.rerank_memory(count)?;
         let reranked = rerank::rerank(
             self.fp32_source.clone(),
             &self.fp32_plan,
@@ -278,7 +274,7 @@ impl PartitionBaseQueryKernel {
             self.metric,
             tenant,
             query,
-            &approximate,
+            candidates,
             result_limit,
             budget,
         )?;
@@ -290,7 +286,7 @@ impl PartitionBaseQueryKernel {
             scanned_quantized_pages: 0,
             scanned_quantized_extents: 0,
             scanned_quantized_bytes: 0,
-            approximate_candidates: u32::try_from(candidates.len())
+            approximate_candidates: u32::try_from(count)
                 .map_err(|_| limit("partition rerank candidate count exceeds u32"))?,
             fp32_page_reads: reranked.page_reads,
             fp32_page_bytes: reranked.page_bytes,
@@ -343,6 +339,7 @@ impl PartitionBaseQueryKernel {
             candidate_limit,
             budget,
         )?;
+        let approximate_candidates = candidate_scan.values.len() as u32;
         let reranked = rerank::rerank(
             self.fp32_source.clone(),
             &self.fp32_plan,
@@ -351,7 +348,10 @@ impl PartitionBaseQueryKernel {
             self.metric,
             tenant,
             query,
-            &candidate_scan.values,
+            candidate_scan
+                .values
+                .into_iter()
+                .map(|candidate| candidate.id),
             result_limit,
             budget,
         )?;
@@ -363,7 +363,7 @@ impl PartitionBaseQueryKernel {
             scanned_quantized_pages: candidate_scan.scanned_pages,
             scanned_quantized_extents: candidate_scan.scanned_extents,
             scanned_quantized_bytes: candidate_scan.scanned_bytes,
-            approximate_candidates: candidate_scan.values.len() as u32,
+            approximate_candidates,
             fp32_page_reads: reranked.page_reads,
             fp32_page_bytes: reranked.page_bytes,
         })

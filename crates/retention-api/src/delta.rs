@@ -10,7 +10,7 @@ mod tests;
 
 pub use limits::RetentionDeltaLimits;
 pub use lineage::RetentionDeltaLineage;
-pub use mutable::{RetentionDeltaTarget, RetentionMutableProvider};
+pub use mutable::{RetentionDeltaPublication, RetentionDeltaTarget, RetentionMutableProvider};
 pub use prepare::{
     PreparedMutation, PreparedRetentionDeltaBatch, retention_delta_preparation_bytes,
     validate_record,

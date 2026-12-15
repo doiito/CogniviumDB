@@ -1,0 +1,5 @@
+{
+  "grpcio-tools": "1.80.0",
+  "protobuf": "6.32.1",
+  "protoc": "31.1"
+}

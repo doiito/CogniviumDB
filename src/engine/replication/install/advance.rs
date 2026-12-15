@@ -6,7 +6,10 @@ use cognivium_replication_local::{
 use cognivium_resource_governor::ResourceGovernor;
 
 use super::super::*;
-use super::generation::{ManagedGenerationBuildSummary, ManagedGenerationRuntime};
+use super::generation::{
+    ManagedGenerationBuildSummary, ManagedGenerationPublication, ManagedGenerationRuntime,
+    validate_generation_context_mode,
+};
 use super::plan::{ReplicationInstallPlanSummary, freeze};
 use super::verify::{freeze_generation_files, verify_generation_database_inventory};
 use super::wal_apply::{WalApplyOptions, apply_frozen_plan};
@@ -87,6 +90,8 @@ impl Database {
         let current = store.current().map_err(replication_error)?.ok_or_else(|| {
             Error::IncompatibleFormat("managed replica has no current generation".into())
         })?;
+        let validation_context_digest =
+            validate_generation_context_mode(&config, &current.manifest)?;
         verify_current_database(&config, &runtime, &current)?;
         let reopened = store.current().map_err(replication_error)?.ok_or_else(|| {
             corrupt_message("managed replica current disappeared during install verification")
@@ -219,9 +224,12 @@ impl Database {
         let (installed, generation) = generation_runtime.publish(
             &mut store,
             staging,
-            Some(current.manifest.generation_digest.clone()),
-            plan.final_receiver.clone(),
-            files,
+            ManagedGenerationPublication::new(
+                Some(current.manifest.generation_digest.clone()),
+                plan.final_receiver.clone(),
+                validation_context_digest,
+                files,
+            ),
             &root_io,
         )?;
         install_receipt(
@@ -234,7 +242,7 @@ impl Database {
     }
 }
 
-fn minimum_generation_growth(
+pub(super) fn minimum_generation_growth(
     plan: &ReplicationInstallPlanSummary,
     wal: &cognivium_wal::WalConfig,
 ) -> Result<u64> {

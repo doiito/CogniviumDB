@@ -3,12 +3,27 @@
 mod checkpoint;
 mod checkpoint_writer;
 mod config;
+mod encrypted_runtime;
+mod encrypted_source;
+mod historical_keys;
+pub use encrypted_runtime::backup_snapshot::{
+    AuthenticatedEncryptedStorageBackupSnapshot, EncryptedStorageBackupFile,
+    EncryptedStorageBackupFiles, EncryptedStorageBackupName, EncryptedStorageBackupSnapshot,
+};
+// The v7 payload is staged until the authenticated Control publisher owns it.
+#[allow(dead_code)]
+mod encrypted_manifest;
+pub use encrypted_manifest::root::TrustedEncryptedRoot as TrustedEncryptedStorageRoot;
+pub use encrypted_source::{EncryptedSourceExpectation, EncryptedStorageByteSource};
 mod file_source;
 mod history;
 mod lifecycle;
 mod maintenance;
 mod manifest;
 mod metadata_io;
+mod operational_metrics;
+mod physical_metrics;
+pub use operational_metrics::EncryptedStorageOperationalSnapshot;
 mod output_capacity;
 mod publication;
 mod publication_faults;
@@ -18,11 +33,15 @@ pub use publication_faults::{FaultAction, FaultController, FaultPoint};
 mod range_checkpoint;
 mod read_view;
 mod resources;
+mod root_format;
 mod run_writer;
 mod snapshot;
 mod source_policy;
 pub use source_policy::RangeSourceMetrics;
 mod transaction;
+pub use transaction::{
+    DetachedPreparedWrite, EncryptedPrepare, EncryptedPreparePressure, EncryptedPublishedCommit,
+};
 mod typed_scan;
 
 #[cfg(test)]
@@ -34,7 +53,7 @@ mod point_bench;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard};
 
 use cognivium_common::{Deadline, ExclusiveGate, Result, SharedMemoryBudget, StableError};
@@ -134,6 +153,21 @@ pub struct StorageMaintenanceSnapshot {
     pub row_group_cache_groups: usize,
     pub row_group_cache_estimated_bytes: usize,
     pub row_group_cache_pinned_groups: usize,
+    pub row_group_cache_authority_metadata_entries: usize,
+    pub row_group_cache_authority_metadata_bytes: usize,
+    pub row_group_cache_authority_metadata_pinned_entries: usize,
+    pub row_group_cache_authority_metadata_hits: u64,
+    pub row_group_cache_authority_metadata_misses: u64,
+    pub row_group_cache_authority_metadata_insertions: u64,
+    pub row_group_cache_authority_metadata_evictions: u64,
+    pub row_group_cache_authority_metadata_oversized_bypasses: u64,
+    pub row_group_cache_authority_metadata_capacity_bypasses: u64,
+    pub row_group_cache_authority_metadata_duplicate_loads: u64,
+    pub row_group_cache_authority_metadata_pinned_eviction_skips: u64,
+    pub row_group_cache_authority_metadata_resident_loads: u64,
+    pub row_group_cache_authority_metadata_transient_loads: u64,
+    pub row_group_cache_authority_metadata_loader_failures: u64,
+    pub row_group_cache_authority_metadata_memory_rejections: u64,
     pub row_group_cache_hits: u64,
     pub row_group_cache_misses: u64,
     pub row_group_cache_insertions: u64,
@@ -238,16 +272,47 @@ pub struct StorageReclaimReport {
     pub orphan_reconciled: usize,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+pub struct StorageReencryptionProgress {
+    pub generation: u64,
+    pub manifest_advanced: bool,
+    pub file_reencrypted: bool,
+    pub remaining_historical_files: usize,
+    pub retirement_ready: bool,
+}
+
+/// Low-cardinality historical-key dependencies of the authenticated active
+/// Storage view. Key identities and paths are intentionally omitted.
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+pub struct StorageKeyDependencySnapshot {
+    pub generation: u64,
+    pub historical_files: usize,
+    pub control_uses_historical_key: bool,
+    /// Original physical sources/Control versions, including retained readers.
+    pub historical_version_owners: usize,
+    /// Detects acquire/drop ABA during a two-capture dependency audit.
+    pub version_owner_epoch: u64,
+}
+
+impl StorageKeyDependencySnapshot {
+    pub const fn retirement_ready(self) -> bool {
+        self.historical_files == 0
+            && !self.control_uses_historical_key
+            && self.historical_version_owners == 0
+    }
+}
+
 #[derive(Debug)]
 pub struct StorageBackupLease<'a> {
     _maintenance: MutexGuard<'a, ()>,
     files: BackupFiles,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct BackupFiles {
     files: Vec<PathBuf>,
     integrity: std::collections::BTreeMap<PathBuf, cognivium_common::stream_io::FileIntegrity>,
+    _encrypted_control: Option<Arc<encrypted_manifest::files::ResidentControlVersion>>,
 }
 
 impl StorageBackupLease<'_> {
@@ -300,6 +365,12 @@ pub struct LocalStorage {
     directory: PathBuf,
     config: LocalStorageConfig,
     read_only: bool,
+    encrypted: bool,
+    encrypted_backup: Option<BackupFiles>,
+    encrypted_key_dependencies: Option<StorageKeyDependencySnapshot>,
+    encrypted_runtime: Option<Mutex<encrypted_runtime::EncryptedRuntime>>,
+    encrypted_physical: Option<Arc<physical_metrics::PhysicalMetrics>>,
+    recovery_ready: AtomicBool,
     state: RwLock<State>,
     maintenance: Mutex<()>,
     prepared_gate: ExclusiveGate,
@@ -314,6 +385,24 @@ pub struct LocalStorage {
     output_capacity_counters: Arc<output_capacity::OutputCapacityCounters>,
     publication_fence: cognivium_common::publication::RecoveryFence,
     publication_hooks: publication_faults::PublicationHooks,
+}
+
+struct OpenedLocalStorage {
+    directory: PathBuf,
+    config: LocalStorageConfig,
+    read_only: bool,
+    encrypted: bool,
+    encrypted_backup: Option<BackupFiles>,
+    encrypted_key_dependencies: Option<StorageKeyDependencySnapshot>,
+    encrypted_runtime: Option<encrypted_runtime::EncryptedRuntime>,
+    encrypted_physical: Option<Arc<physical_metrics::PhysicalMetrics>>,
+    resources: StorageResources,
+    hooks: publication_faults::PublicationHooks,
+    metadata_memory: metadata_io::MetadataMemoryPool,
+    row_group_cache: RowGroupCachePool,
+    column_codecs: Arc<cognivium_storage_columnar::ColumnCodecRegistry>,
+    file_view: Arc<FileReadView>,
+    startup: StorageReclaimReport,
 }
 
 impl LocalStorage {
@@ -352,6 +441,173 @@ impl LocalStorage {
             publication_faults::PublicationHooks::default(),
             true,
         )
+    }
+
+    /// The caller holds the database root lock and supplies an independently
+    /// trusted encryption identity. This read-only entry does not enable the
+    /// Engine encryption profile or plaintext Storage maintenance paths.
+    pub fn open_existing_encrypted_read_only_with_resources(
+        database_dir: &Path,
+        config: LocalStorageConfig,
+        resources: StorageResources,
+        provider: &dyn cognivium_envelope_crypto::KeyProvider,
+        root: TrustedEncryptedStorageRoot<'_>,
+    ) -> Result<Self> {
+        config.validate()?;
+        resources.validate(&config)?;
+        let io_context = cognivium_resource_governor::IoContext::commit_recovery();
+        let _io_context = io_context.enter()?;
+        let row_group_cache = RowGroupCachePool::from_limits_with_memory(
+            &config.columnar,
+            resources.columnar_read_memory().clone(),
+        )?;
+        let column_codecs = resources.column_codecs().clone();
+        let (owner, opened) = encrypted_manifest::files::EncryptedManifestFiles::reopen_with_view(
+            database_dir,
+            &config,
+            encrypted_manifest::files::SemanticReaders {
+                cache: &row_group_cache,
+                codecs: &column_codecs,
+            },
+            resources.device_io(),
+            resources.metadata_memory(),
+            provider,
+            root,
+        )?;
+        let encrypted_key_dependencies = owner.key_dependency_snapshot(&opened.manifest)?;
+        let encrypted_backup =
+            owner.backup_inventory_from_proof(&opened.manifest, opened.head_proof)?;
+        let encrypted_physical = Some(owner.physical_metrics());
+        drop(owner);
+        let metadata_memory =
+            metadata_io::MetadataMemoryPool::new(resources.metadata_memory().clone());
+        Self::assemble(OpenedLocalStorage {
+            directory: database_dir.join("base"),
+            config,
+            read_only: true,
+            encrypted: true,
+            encrypted_backup: Some(encrypted_backup),
+            encrypted_key_dependencies: Some(encrypted_key_dependencies),
+            encrypted_runtime: None,
+            encrypted_physical,
+            resources,
+            hooks: publication_faults::PublicationHooks::default(),
+            metadata_memory,
+            row_group_cache,
+            column_codecs,
+            file_view: opened.file_view,
+            startup: StorageReclaimReport::default(),
+        })
+    }
+
+    /// The caller holds the database root lock for this instance's lifetime
+    /// and replays WAL-proven commits before accepting new writes.
+    pub fn initialize_empty_encrypted_writable_with_resources(
+        database_dir: &Path,
+        config: LocalStorageConfig,
+        resources: StorageResources,
+        provider: Arc<dyn cognivium_envelope_crypto::KeyProvider>,
+        root: TrustedEncryptedStorageRoot<'_>,
+    ) -> Result<Self> {
+        config.validate()?;
+        resources.validate(&config)?;
+        {
+            let io_context = cognivium_resource_governor::IoContext::commit_recovery();
+            let _io_context = io_context.enter()?;
+            let row_group_cache = RowGroupCachePool::from_limits_with_memory(
+                &config.columnar,
+                resources.columnar_read_memory().clone(),
+            )?;
+            let column_codecs = resources.column_codecs().clone();
+            let (owner, _) = encrypted_manifest::files::EncryptedManifestFiles::initialize(
+                database_dir,
+                &config,
+                encrypted_manifest::files::SemanticReaders {
+                    cache: &row_group_cache,
+                    codecs: &column_codecs,
+                },
+                resources.device_io(),
+                resources.metadata_memory(),
+                provider.as_ref(),
+                root,
+            )?;
+            drop(owner);
+        }
+        Self::open_existing_encrypted_writable_with_resources(
+            database_dir,
+            config,
+            resources,
+            provider,
+            root,
+        )
+    }
+
+    /// The caller holds the database root lock for this instance's lifetime
+    /// and replays WAL-proven commits before accepting new writes.
+    pub fn open_existing_encrypted_writable_with_resources(
+        database_dir: &Path,
+        config: LocalStorageConfig,
+        resources: StorageResources,
+        provider: Arc<dyn cognivium_envelope_crypto::KeyProvider>,
+        root: TrustedEncryptedStorageRoot<'_>,
+    ) -> Result<Self> {
+        config.validate()?;
+        resources.validate(&config)?;
+        let io_context = cognivium_resource_governor::IoContext::commit_recovery();
+        let _io_context = io_context.enter()?;
+        let row_group_cache = RowGroupCachePool::from_limits_with_memory(
+            &config.columnar,
+            resources.columnar_read_memory().clone(),
+        )?;
+        let column_codecs = resources.column_codecs().clone();
+        let (mut owner, opened) =
+            encrypted_manifest::files::EncryptedManifestFiles::reopen_with_view(
+                database_dir,
+                &config,
+                encrypted_manifest::files::SemanticReaders {
+                    cache: &row_group_cache,
+                    codecs: &column_codecs,
+                },
+                resources.device_io(),
+                resources.metadata_memory(),
+                provider.as_ref(),
+                root,
+            )?;
+        let reclaimed = owner.reclaim_orphans(&opened.manifest)?;
+        let backup = owner.backup_inventory_from_proof(&opened.manifest, opened.head_proof)?;
+        let encrypted_physical = Some(owner.physical_metrics());
+        let detached = owner.detach()?;
+        let runtime = encrypted_runtime::EncryptedRuntime::new(
+            database_dir.to_owned(),
+            root,
+            provider,
+            resources.metadata_memory().clone(),
+            detached,
+            opened.manifest,
+            backup,
+        )?;
+        let metadata_memory =
+            metadata_io::MetadataMemoryPool::new(resources.metadata_memory().clone());
+        Self::assemble(OpenedLocalStorage {
+            directory: database_dir.join("base"),
+            config,
+            read_only: false,
+            encrypted: true,
+            encrypted_backup: None,
+            encrypted_key_dependencies: None,
+            encrypted_runtime: Some(runtime),
+            encrypted_physical,
+            resources,
+            hooks: publication_faults::PublicationHooks::default(),
+            metadata_memory,
+            row_group_cache,
+            column_codecs,
+            file_view: opened.file_view,
+            startup: StorageReclaimReport {
+                orphan_reconciled: reclaimed.removed_files,
+                ..StorageReclaimReport::default()
+            },
+        })
     }
 
     #[cfg(any(test, feature = "fault-injection"))]
@@ -393,6 +649,7 @@ impl LocalStorage {
             metadata_io::MetadataMemoryPool::new(resources.metadata_memory().clone());
         let io_context = cognivium_resource_governor::IoContext::commit_recovery();
         let _io_context = io_context.enter()?;
+        root_format::require_plaintext_root(database_dir, resources.device_io())?;
         let directory = database_dir.join("base");
         if !read_only {
             metadata_io::create_dir_all(&directory, resources.device_io(), io_context)?;
@@ -448,6 +705,43 @@ impl LocalStorage {
                 &metadata_memory,
             )?
         };
+        Self::assemble(OpenedLocalStorage {
+            directory,
+            config,
+            read_only,
+            encrypted: false,
+            encrypted_backup: None,
+            encrypted_key_dependencies: None,
+            encrypted_runtime: None,
+            encrypted_physical: None,
+            resources,
+            hooks,
+            metadata_memory,
+            row_group_cache,
+            column_codecs,
+            file_view,
+            startup,
+        })
+    }
+
+    fn assemble(opened: OpenedLocalStorage) -> Result<Self> {
+        let OpenedLocalStorage {
+            directory,
+            config,
+            read_only,
+            encrypted,
+            encrypted_backup,
+            encrypted_key_dependencies,
+            encrypted_runtime,
+            encrypted_physical,
+            resources,
+            hooks,
+            metadata_memory,
+            row_group_cache,
+            column_codecs,
+            file_view,
+            startup,
+        } = opened;
         let head = file_view.manifest.durable_delta_watermark;
         let delta_budget = resources.retained_memory().clone();
         let delta = DeltaMemTable::with_budget(config.delta_limits(), delta_budget.clone())?;
@@ -455,6 +749,12 @@ impl LocalStorage {
             directory,
             config,
             read_only,
+            encrypted,
+            encrypted_backup,
+            encrypted_key_dependencies,
+            encrypted_runtime: encrypted_runtime.map(Mutex::new),
+            encrypted_physical,
+            recovery_ready: AtomicBool::new(read_only || !encrypted),
             state: RwLock::new(State {
                 head,
                 file_view,
@@ -510,11 +810,34 @@ impl LocalStorage {
     }
 
     fn require_writable(&self) -> Result<()> {
+        self.require_writable_mode()?;
+        self.require_recovery_ready()
+    }
+
+    fn require_writable_mode(&self) -> Result<()> {
         if self.read_only {
             return Err(StableError::new(
                 "STORAGE_READ_ONLY",
                 "read-only storage cannot publish or maintain files",
             ));
+        }
+        Ok(())
+    }
+
+    fn require_recovery_ready(&self) -> Result<()> {
+        if !self.recovery_ready.load(Ordering::Acquire) {
+            return Err(StableError {
+                code: "STORAGE_RECOVERY_PENDING".into(),
+                message: "encrypted Storage awaits verified WAL replay".into(),
+                retryable: true,
+            });
+        }
+        Ok(())
+    }
+
+    fn require_plaintext_maintenance(&self) -> Result<()> {
+        if self.encrypted {
+            return Err(encrypted_runtime::incomplete());
         }
         Ok(())
     }
@@ -539,12 +862,91 @@ impl LocalStorage {
         self.publish_replay_candidate(prepared, receipt)
     }
 
+    /// Backup verification may replay a WAL-proven suffix into this owner's
+    /// in-memory Delta, but must never acquire an encrypted file publisher.
+    pub fn require_encrypted_read_only_replay(&self) -> Result<()> {
+        if !self.encrypted
+            || !self.read_only
+            || self.encrypted_runtime.is_some()
+            || !self.recovery_ready.load(Ordering::Acquire)
+        {
+            return Err(StableError::new(
+                "STORAGE_REPLAY_MODE",
+                "encrypted read-only replay owner is unavailable",
+            ));
+        }
+        self.ensure_write_healthy()
+    }
+
+    /// Fail closed unless this is a healthy encrypted writer awaiting verified
+    /// WAL replay; merely having an encrypted file view is insufficient.
+    pub fn require_encrypted_writable_replay_pending(&self) -> Result<()> {
+        if !self.encrypted
+            || self.read_only
+            || self.encrypted_runtime.is_none()
+            || self.recovery_ready.load(Ordering::Acquire)
+        {
+            return Err(StableError::new(
+                "STORAGE_REPLAY_MODE",
+                "encrypted writable replay is not pending",
+            ));
+        }
+        self.ensure_write_healthy()
+    }
+
+    /// The caller has independently authenticated and resolved this WAL
+    /// commit. Replay never freezes files and must finish before new writes.
+    pub fn replay_encrypted_writable_verified(
+        &self,
+        batch: &MutationBatch,
+        receipt: CommitReceipt,
+    ) -> Result<()> {
+        self.require_encrypted_writable_replay_pending()?;
+        if receipt.commit_seq.0 == 0 || receipt.durable_lsn != receipt.commit_seq.0 {
+            return Err(corrupt("encrypted writable replay receipt is not exact"));
+        }
+        let prepared = self.prepare_replay_candidate(batch)?;
+        self.publish_replay_candidate(prepared, receipt)
+    }
+
+    /// `wal_head` comes from the independently verified WAL recovery owner.
+    pub fn finish_encrypted_writable_replay_verified(&self, wal_head: CommitSeq) -> Result<()> {
+        if !self.encrypted || self.read_only || self.encrypted_runtime.is_none() {
+            return Err(StableError::new(
+                "STORAGE_REPLAY_MODE",
+                "encrypted writable replay is unavailable",
+            ));
+        }
+        let _maintenance = self.lock_maintenance()?;
+        if self.recovery_ready.load(Ordering::Acquire) {
+            return Err(StableError::new(
+                "STORAGE_REPLAY_MODE",
+                "encrypted writable replay already completed",
+            ));
+        }
+        if self.read_state()?.head != wal_head {
+            return Err(StableError::new(
+                "COMMIT_SEQUENCE_GAP",
+                "replayed Storage head differs from verified WAL head",
+            ));
+        }
+        self.recovery_ready.store(true, Ordering::Release);
+        Ok(())
+    }
+
     pub fn backup_files(&self) -> Result<Vec<PathBuf>> {
         Ok(self.backup_view()?.files.files)
     }
 
     pub fn backup_view(&self) -> Result<StorageBackupLease<'_>> {
         let maintenance = self.lock_maintenance()?;
+        self.require_recovery_ready()?;
+        if self.encrypted {
+            return Ok(StorageBackupLease {
+                _maintenance: maintenance,
+                files: self.encrypted_backup_files()?,
+            });
+        }
         let _io_context = cognivium_resource_governor::IoContext::bulk().enter()?;
         let files = manifest::active_files(
             &self.directory,
@@ -594,7 +996,17 @@ impl LocalStorage {
     pub fn maintenance_snapshot(&self) -> Result<StorageMaintenanceSnapshot> {
         let _maintenance = self.lock_maintenance_raw()?;
         let _io_context = cognivium_resource_governor::IoContext::maintenance().enter()?;
-        let managed_bytes = if self.read_only
+        let (managed_bytes, encrypted_active_bytes) = if self.encrypted {
+            let inventory = self.encrypted_backup_files()?;
+            let usage = encrypted_manifest::files::usage::directory_usage(
+                &self.directory,
+                &self.config,
+                &self.device_io,
+                &self.metadata_memory,
+                &inventory,
+            )?;
+            (usage.managed_bytes, Some(usage.active_bytes))
+        } else if self.read_only
             && metadata_io::optional_symlink_metadata(
                 &self.directory,
                 &self.device_io,
@@ -602,16 +1014,24 @@ impl LocalStorage {
             )?
             .is_none()
         {
-            0
+            (0, None)
         } else {
-            lifecycle::managed_directory_bytes(
-                &self.directory,
-                &self.config,
-                &self.device_io,
-                &self.metadata_memory,
-            )?
+            (
+                lifecycle::managed_directory_bytes(
+                    &self.directory,
+                    &self.config,
+                    &self.device_io,
+                    &self.metadata_memory,
+                )?,
+                None,
+            )
         };
         let state = self.read_state()?;
+        let observed = self
+            .encrypted_physical
+            .as_ref()
+            .map(|metrics| metrics.observed())
+            .transpose()?;
         let mut levels = BTreeMap::<u8, (usize, usize)>::new();
         for (binding, run) in state
             .file_view
@@ -630,8 +1050,11 @@ impl LocalStorage {
                 .checked_add(run.encoded_len())
                 .ok_or_else(|| limit("run metric byte count overflow"))?;
         }
-        let active_bytes =
-            lifecycle::active_bytes(&self.directory, &state.file_view.manifest, &self.device_io)?;
+        let active_bytes = if let Some(bytes) = encrypted_active_bytes {
+            bytes
+        } else {
+            lifecycle::active_bytes(&self.directory, &state.file_view.manifest, &self.device_io)?
+        };
         let base_segments = state.file_view.manifest.bases.len();
         let base_rows = state
             .file_view
@@ -893,6 +1316,32 @@ impl LocalStorage {
             row_group_cache_groups: row_group_cache.groups,
             row_group_cache_estimated_bytes: row_group_cache.estimated_bytes,
             row_group_cache_pinned_groups: row_group_cache.pinned_groups,
+            row_group_cache_authority_metadata_entries: row_group_cache.authority_metadata_entries,
+            row_group_cache_authority_metadata_bytes: row_group_cache.authority_metadata_bytes,
+            row_group_cache_authority_metadata_pinned_entries: row_group_cache
+                .authority_metadata_pinned_entries,
+            row_group_cache_authority_metadata_hits: row_group_cache.authority_metadata_hits,
+            row_group_cache_authority_metadata_misses: row_group_cache.authority_metadata_misses,
+            row_group_cache_authority_metadata_insertions: row_group_cache
+                .authority_metadata_insertions,
+            row_group_cache_authority_metadata_evictions: row_group_cache
+                .authority_metadata_evictions,
+            row_group_cache_authority_metadata_oversized_bypasses: row_group_cache
+                .authority_metadata_oversized_bypasses,
+            row_group_cache_authority_metadata_capacity_bypasses: row_group_cache
+                .authority_metadata_capacity_bypasses,
+            row_group_cache_authority_metadata_duplicate_loads: row_group_cache
+                .authority_metadata_duplicate_loads,
+            row_group_cache_authority_metadata_pinned_eviction_skips: row_group_cache
+                .authority_metadata_pinned_eviction_skips,
+            row_group_cache_authority_metadata_resident_loads: row_group_cache
+                .authority_metadata_resident_loads,
+            row_group_cache_authority_metadata_transient_loads: row_group_cache
+                .authority_metadata_transient_loads,
+            row_group_cache_authority_metadata_loader_failures: row_group_cache
+                .authority_metadata_loader_failures,
+            row_group_cache_authority_metadata_memory_rejections: row_group_cache
+                .authority_metadata_memory_rejections,
             row_group_cache_hits: row_group_cache.hits,
             row_group_cache_misses: row_group_cache.misses,
             row_group_cache_insertions: row_group_cache.insertions,
@@ -981,12 +1430,20 @@ impl LocalStorage {
             compaction_max_buffered_rows: state.compaction_max_buffered_rows,
             compaction_max_buffered_bytes: state.compaction_max_buffered_bytes,
             last_error_code: state.last_error_code.clone(),
-            retired_pending: state.retired.len(),
-            lease_skips_total: state.lease_skips_total,
-            quarantined_files_total: state.quarantined_files_total,
-            quarantined_bytes_total: state.quarantined_bytes_total,
-            purged_files_total: state.purged_files_total,
-            purged_bytes_total: state.purged_bytes_total,
+            retired_pending: observed
+                .map_or_else(|| state.retired.len(), |facts| facts.retired_pending),
+            lease_skips_total: observed
+                .map_or(state.lease_skips_total, |facts| facts.lease_skips_total),
+            quarantined_files_total: observed.map_or(state.quarantined_files_total, |facts| {
+                facts.quarantined_files_total
+            }),
+            quarantined_bytes_total: observed.map_or(state.quarantined_bytes_total, |facts| {
+                facts.quarantined_bytes_total
+            }),
+            purged_files_total: observed
+                .map_or(state.purged_files_total, |facts| facts.purged_files_total),
+            purged_bytes_total: observed
+                .map_or(state.purged_bytes_total, |facts| facts.purged_bytes_total),
             orphan_reconciled_total: state.orphan_reconciled_total,
             active_bytes,
             managed_bytes,
@@ -999,22 +1456,38 @@ impl LocalStorage {
         let _maintenance = self.lock_maintenance()?;
         let _io_context = cognivium_resource_governor::IoContext::maintenance().enter()?;
         let flushed = self.freeze_locked()?;
-        self.compact_until_stable_locked()?;
+        if !self.encrypted {
+            self.compact_until_stable_locked()?;
+        }
         Ok(flushed)
     }
 
     pub fn compact_delta(&self) -> Result<usize> {
         self.require_writable()?;
+        if !self.encrypted {
+            self.require_plaintext_maintenance()?;
+        }
         let _maintenance = self.lock_maintenance()?;
         let _io_context = cognivium_resource_governor::IoContext::maintenance().enter()?;
-        self.compact_until_stable_locked()
+        if self.encrypted {
+            self.compact_encrypted_locked()
+        } else {
+            self.compact_until_stable_locked()
+        }
     }
 
     pub fn reclaim_storage(&self) -> Result<StorageReclaimReport> {
         self.require_writable()?;
+        if !self.encrypted {
+            self.require_plaintext_maintenance()?;
+        }
         let _maintenance = self.lock_maintenance()?;
         let _io_context = cognivium_resource_governor::IoContext::maintenance().enter()?;
-        self.reclaim_locked()
+        if self.encrypted {
+            self.reclaim_encrypted_locked()
+        } else {
+            self.reclaim_locked()
+        }
     }
 
     pub(crate) fn read_state(&self) -> Result<RwLockReadGuard<'_, State>> {
@@ -1034,6 +1507,12 @@ impl LocalStorage {
     }
 
     fn lock_maintenance_raw(&self) -> Result<MutexGuard<'_, ()>> {
+        if self.encrypted {
+            return self
+                .maintenance
+                .try_lock()
+                .map_err(transaction::maintenance_lock_error);
+        }
         self.maintenance
             .lock()
             .map_err(|_| StableError::new("LOCK_POISONED", "storage maintenance lock poisoned"))
@@ -1107,6 +1586,7 @@ impl StorageEngine for LocalStorage {
 
     fn checkpoint(&self, target: CommitSeq) -> Result<Checkpoint> {
         self.require_writable()?;
+        self.require_plaintext_maintenance()?;
         let _maintenance = self.lock_maintenance()?;
         let _io_context = cognivium_resource_governor::IoContext::maintenance().enter()?;
         let checkpoint = self.checkpoint_locked(target)?;
@@ -1120,6 +1600,7 @@ impl StorageEngine for LocalStorage {
         target: CommitSeq,
     ) -> Result<RangeCheckpoint> {
         self.require_writable()?;
+        self.require_plaintext_maintenance()?;
         self.checkpoint_range_impl(range, target)
     }
 }
@@ -1145,5 +1626,7 @@ pub(crate) fn usize_to_u64(value: usize) -> Result<u64> {
 
 #[cfg(test)]
 mod read_only_tests;
+#[cfg(test)]
+mod test_load_admission;
 #[cfg(test)]
 mod tests;

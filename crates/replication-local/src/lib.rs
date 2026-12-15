@@ -7,6 +7,9 @@ mod codec;
 mod control;
 mod download;
 mod export;
+mod export_sink;
+#[cfg(test)]
+mod export_sink_tests;
 mod faults;
 mod format;
 mod generation_integrity;
@@ -37,6 +40,7 @@ pub use export::{
     RawExportPlan, RawExportReceipt, RawPackageExporter, ReplicationExportCodecStats,
     ReplicationExportEncoding,
 };
+pub use export_sink::{PackageExportSink, PackageExportSinkFactory, PackageExportSinkLimits};
 #[cfg(any(test, feature = "fault-injection"))]
 pub use faults::{
     DownloadFaultController, DownloadFaultPoint, FaultAction, FaultController, FaultPoint,
@@ -54,10 +58,10 @@ pub use generation_integrity::{
     GenerationIntegrityRuntime,
 };
 pub use generation_manifest::{
-    DATABASE_PREFIX, GENERATION_FORMAT_V1, GENERATION_FORMAT_V2, GENERATION_FORMAT_VERSION,
-    GenerationFile, GenerationFileIntegrityRef, INTEGRITY_PREFIX, MAX_GENERATION_FILES,
-    MAX_GENERATION_PATH_BYTES, RECEIVER_CONTROL_PATH, ReplicaGenerationManifest,
-    integrity_sidecar_path,
+    DATABASE_PREFIX, GENERATION_FORMAT_V1, GENERATION_FORMAT_V2, GENERATION_FORMAT_V3,
+    GENERATION_FORMAT_V4, GENERATION_FORMAT_VERSION, GenerationFile, GenerationFileIntegrityRef,
+    INTEGRITY_PREFIX, MAX_GENERATION_FILES, MAX_GENERATION_PATH_BYTES, RECEIVER_CONTROL_PATH,
+    ReplicaGenerationManifest, integrity_sidecar_path,
 };
 pub use generation_repair::{
     GENERATION_REPAIR_PLAN_VERSION, GenerationRepairDifference, GenerationRepairFileAction,

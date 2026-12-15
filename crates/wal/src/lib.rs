@@ -13,12 +13,67 @@ use std::{
 
 mod capacity;
 mod config;
+mod deadline_io;
+#[allow(dead_code, reason = "encrypted WAL segment owner is not wired yet")]
+mod encrypted_io;
+#[allow(dead_code, reason = "encrypted WAL manifest owner is not wired yet")]
+mod encrypted_manifest;
+#[allow(dead_code, reason = "v4 WAL root and segment owner are not wired yet")]
+mod encrypted_manifest_files;
+#[allow(dead_code, reason = "encrypted WAL head publication is not wired yet")]
+mod encrypted_manifest_head;
+#[allow(
+    dead_code,
+    reason = "encrypted WAL manifest file owner is not wired yet"
+)]
+mod encrypted_manifest_stream;
+// The new format is staged until the WAL owner gains a KMS-backed writer and
+// recovery path. Keep its checked codec in production builds for that wiring.
+#[allow(
+    dead_code,
+    reason = "encrypted WAL writer and recovery are not wired yet"
+)]
+mod encrypted_record;
+#[allow(
+    dead_code,
+    reason = "encrypted WAL recovery is not wired to Engine yet"
+)]
+mod encrypted_recovery;
+#[allow(
+    dead_code,
+    reason = "encrypted WAL root policy is not wired to Engine yet"
+)]
+mod encrypted_root_policy;
+#[allow(dead_code, reason = "encrypted WAL runtime is not wired to Engine yet")]
+mod encrypted_runtime;
+pub use encrypted_manifest::UnresolvedCommitRange as EncryptedWalUnresolvedCommitRange;
+pub use encrypted_runtime::{
+    AuthenticatedEncryptedWalBackupSnapshot, AuthenticatedEncryptedWalControlVersion,
+    AuthenticatedEncryptedWalFreeze, EncryptedWalBackupFile, EncryptedWalBackupFileName,
+    EncryptedWalBackupSnapshot, EncryptedWalBackupView, EncryptedWalControlVersion,
+    EncryptedWalFreezeRequest, EncryptedWalHistoryLease, EncryptedWalKeyDependencySnapshot,
+    EncryptedWalRangeInspection, EncryptedWalReadOnly, EncryptedWalRecoveryCoverage,
+    EncryptedWalResources, EncryptedWalRetentionPlan, EncryptedWalRetentionPlanMode,
+    EncryptedWalRetentionPublicationRequest, EncryptedWalRetirement, EncryptedWalRuntime,
+    EncryptedWalSettlementProof, OwnedEncryptedRoot, PreparedEncryptedWalFreeze,
+    PreparedEncryptedWalRetentionPublication, RotatedEncryptedWalAppend,
+};
+#[allow(dead_code, reason = "encrypted WAL segment owner is not wired yet")]
+mod encrypted_segment;
+#[allow(dead_code, reason = "v4 segment owner is not wired to Engine yet")]
+mod encrypted_segment_files;
+pub use encrypted_segment_files::{
+    AuthenticatedEncryptedWalCurrentPrefix, EncryptedWalCurrentPrefix,
+};
+#[allow(dead_code, reason = "v4 commit witness file owner is not wired yet")]
+mod encrypted_witness;
 mod faults;
 mod files;
 mod frame;
 mod manifest;
 mod model;
 mod namespace;
+mod publication_error;
 mod range_visit;
 mod reclaim;
 mod recovery;
@@ -36,7 +91,7 @@ pub use model::{
     RecoveredFrame, SegmentDescriptor, WalHealth, WalInspection, WalManifest, WalReclaimReport,
     WalRetentionAnchor, WalRetentionPublication,
 };
-pub use namespace::WalNamespaceSnapshot;
+pub use namespace::{EncryptedReclaimReport, WalNamespaceSnapshot};
 pub use range_visit::{
     WalCommitRange, WalRangeInspection, visit_range, visit_range_with_governor,
     visit_range_with_governor_and_context, visit_range_with_resources_and_context,

@@ -2,7 +2,7 @@
 
 mod build;
 mod options;
-pub use build::PagedRetentionBuildServices;
+pub use build::{PagedRetentionBuildServices, RetentionBuildSourceRecovery};
 pub use options::{
     PagedRetentionOptions, RetentionDataOptions, RetentionLocatorOptions, RetentionTreeOptions,
     RetentionVerificationOptions,
@@ -40,10 +40,20 @@ pub struct PagedRetentionFactory {
     provider_id: ProviderId,
     resources: PagedRetentionResources,
     build: Option<PagedRetentionBuildServices>,
+    scratch_encryption: Option<cognivium_external_sort::ScratchEncryption>,
     _reservation: MemoryReservation,
 }
 
 impl PagedRetentionFactory {
+    /// Each build derives its own generation under this trusted key context.
+    pub fn with_scratch_encryption(
+        mut self,
+        encryption: cognivium_external_sort::ScratchEncryption,
+    ) -> Self {
+        self.scratch_encryption = Some(encryption);
+        self
+    }
+
     pub fn with_build_services(mut self, services: PagedRetentionBuildServices) -> Result<Self> {
         services.validate()?;
         self.build = Some(services);
@@ -57,12 +67,43 @@ impl PagedRetentionFactory {
             provider_id: ProviderId::parse(PAGED_RETENTION_PROVIDER_ID)?,
             resources,
             build: None,
+            scratch_encryption: None,
             _reservation: reservation,
         })
     }
 }
 
 impl RetentionGenerationFactory for PagedRetentionFactory {
+    fn canonicalize_options(
+        &self,
+        bytes: &[u8],
+        deadline: cognivium_common::Deadline,
+    ) -> Result<Vec<u8>> {
+        deadline.check()?;
+        if bytes.is_empty() || bytes.len() > MAX_RETENTION_CONFIG_BYTES {
+            return Err(StableError::new(
+                "PAGED_RETENTION_OPTIONS",
+                "retention options length is invalid",
+            ));
+        }
+        let options: PagedRetentionOptions = serde_json::from_slice(bytes).map_err(|_| {
+            StableError::new("PAGED_RETENTION_OPTIONS", "retention options are invalid")
+        })?;
+        if options.version != 1 {
+            return Err(StableError::new(
+                "PAGED_RETENTION_OPTIONS",
+                "retention options version is unsupported",
+            ));
+        }
+        let canonical = serde_json::to_vec(&options).map_err(|_| {
+            StableError::new(
+                "PAGED_RETENTION_OPTIONS",
+                "retention options encoding failed",
+            )
+        })?;
+        deadline.check()?;
+        Ok(canonical)
+    }
     fn prepare_build(
         &self,
         request: &cognivium_retention_runtime::RetentionBuildRequest<'_>,
@@ -73,7 +114,12 @@ impl RetentionGenerationFactory for PagedRetentionFactory {
                 "retention build services are not installed",
             )
         })?;
-        build::prepare(&self.resources, services, request)
+        build::prepare(
+            &self.resources,
+            services,
+            request,
+            self.scratch_encryption.as_ref(),
+        )
     }
     fn provider_id(&self) -> &ProviderId {
         &self.provider_id
@@ -148,9 +194,18 @@ impl RetentionGenerationFactory for PagedRetentionFactory {
                 .max(delta.verify_scratch_bytes()?),
         )
         .map_err(|_| overflow())?;
+        let coordinator = u64::try_from(delta.coordinator_bytes()).map_err(|_| overflow())?;
         let memory = RetentionOpenMemoryPlan {
-            retained_base_bytes: physical.memory.retained_bytes,
-            open_peak_bytes: physical.memory.open_peak_bytes,
+            retained_base_bytes: physical
+                .memory
+                .retained_bytes
+                .checked_add(coordinator)
+                .ok_or_else(overflow)?,
+            open_peak_bytes: physical
+                .memory
+                .open_peak_bytes
+                .checked_add(coordinator)
+                .ok_or_else(overflow)?,
             operation_peak_bytes: physical
                 .memory
                 .operation_peak_bytes

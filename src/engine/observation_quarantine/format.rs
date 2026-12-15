@@ -47,10 +47,11 @@ pub(in crate::engine) fn append_schedule_transition(
     Ok(())
 }
 
-pub(super) fn verify_schedule_binding(
+pub(super) fn verify_schedule_binding<'a>(
     decoded: &DecodedScheduleEntry,
-    observation: &Observation,
+    observation: impl Into<super::ObservationLifecycle<'a>>,
 ) -> Result<()> {
+    let observation = observation.into();
     let quarantine = observation.quarantine.as_ref().ok_or_else(|| {
         corrupt_message("observation expiry schedule points to an unscheduled observation")
     })?;
@@ -155,13 +156,16 @@ fn delete_mutation(observation: &Observation) -> Result<Mutation> {
     })
 }
 
-pub(super) fn schedule_key(observation: &Observation) -> Result<ResourceId> {
+pub(super) fn schedule_key<'a>(
+    observation: impl Into<super::ObservationLifecycle<'a>>,
+) -> Result<ResourceId> {
+    let observation = observation.into();
     let expires_at = observation
         .quarantine
         .as_ref()
         .ok_or_else(|| corrupt_message("unscheduled observation has no expiry key"))?
         .expires_at;
-    schedule_key_parts(&observation.tenant_id, &observation.id, expires_at)
+    schedule_key_parts(observation.tenant_id, observation.id, expires_at)
 }
 
 fn schedule_key_parts(

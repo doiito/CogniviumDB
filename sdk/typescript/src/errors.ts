@@ -1,3 +1,6 @@
+import { parseBuildProgress } from "./retention-progress.js";
+import type { RetentionBuildProgress } from "./retention-write-models.js";
+
 export class CogniviumError extends Error {
   override readonly name: string;
 
@@ -31,7 +34,39 @@ export class RequestCancelledError extends TransportError {}
 
 export class ProtocolError extends CogniviumError {}
 
+export type GrpcStatus =
+  | "CANCELLED"
+  | "UNKNOWN"
+  | "INVALID_ARGUMENT"
+  | "DEADLINE_EXCEEDED"
+  | "NOT_FOUND"
+  | "ALREADY_EXISTS"
+  | "PERMISSION_DENIED"
+  | "RESOURCE_EXHAUSTED"
+  | "FAILED_PRECONDITION"
+  | "ABORTED"
+  | "OUT_OF_RANGE"
+  | "UNIMPLEMENTED"
+  | "INTERNAL"
+  | "UNAVAILABLE"
+  | "DATA_LOSS"
+  | "UNAUTHENTICATED";
+
+export class GrpcServerError extends CogniviumError {
+  constructor(
+    readonly status: GrpcStatus,
+    readonly retryable: boolean,
+    readonly resourceCode: string | null = null,
+  ) {
+    super(`CogniviumDB gRPC ${status}${resourceCode === null ? "" : ` (${resourceCode})`}`);
+  }
+}
+
 export class ServerError extends CogniviumError {
+  retentionBuildProgress(): RetentionBuildProgress | null {
+    const raw = this.details.retention_build_progress_v1;
+    return raw === undefined ? null : parseBuildProgress(raw);
+  }
   constructor(
     readonly status: number,
     readonly code: string,

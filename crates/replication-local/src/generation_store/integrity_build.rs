@@ -48,6 +48,44 @@ impl LocalGenerationStore {
         files: Vec<GenerationBuildFile>,
         policy: GenerationIntegrityPolicy,
     ) -> Result<(ReplicaGenerationManifest, GenerationIntegrityBuildReceipt)> {
+        self.prepare_integrity_manifest(
+            staging,
+            parent_generation_digest,
+            receiver,
+            files,
+            None,
+            policy,
+        )
+    }
+
+    pub fn prepare_v4_manifest(
+        &self,
+        staging: &mut GenerationStaging,
+        parent_generation_digest: Option<Digest>,
+        receiver: ReplicationReceiverState,
+        files: Vec<GenerationBuildFile>,
+        validation_context_digest: Digest,
+        policy: GenerationIntegrityPolicy,
+    ) -> Result<(ReplicaGenerationManifest, GenerationIntegrityBuildReceipt)> {
+        self.prepare_integrity_manifest(
+            staging,
+            parent_generation_digest,
+            receiver,
+            files,
+            Some(validation_context_digest),
+            policy,
+        )
+    }
+
+    fn prepare_integrity_manifest(
+        &self,
+        staging: &mut GenerationStaging,
+        parent_generation_digest: Option<Digest>,
+        receiver: ReplicationReceiverState,
+        files: Vec<GenerationBuildFile>,
+        validation_context_digest: Option<Digest>,
+        policy: GenerationIntegrityPolicy,
+    ) -> Result<(ReplicaGenerationManifest, GenerationIntegrityBuildReceipt)> {
         self.require_healthy()?;
         staging.require_owner(&self.staging)?;
         if staging.integrity.is_some() {
@@ -88,8 +126,15 @@ impl LocalGenerationStore {
             };
             built.push(member);
         }
-        let manifest =
-            ReplicaGenerationManifest::new_v2(parent_generation_digest, receiver, built)?;
+        let manifest = match validation_context_digest {
+            Some(context) => ReplicaGenerationManifest::new_v4(
+                parent_generation_digest,
+                receiver,
+                built,
+                context,
+            )?,
+            None => ReplicaGenerationManifest::new_v2(parent_generation_digest, receiver, built)?,
+        };
         if manifest.file_count != plan.payload_file_count
             || manifest.total_bytes != plan.payload_total_bytes
             || manifest.integrity_file_count != plan.integrity_file_count

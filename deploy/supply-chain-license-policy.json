@@ -1,0 +1,54 @@
+{
+  "allowed_license_exceptions": [
+    "LLVM-exception"
+  ],
+  "allowed_license_ids": [
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "CC0-1.0",
+    "ISC",
+    "MIT",
+    "MIT-0",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib"
+  ],
+  "expression_normalizations": {
+    "Apache-2.0 / MIT": "Apache-2.0 OR MIT",
+    "Apache-2.0/MIT": "Apache-2.0 OR MIT",
+    "MIT/Apache-2.0": "MIT OR Apache-2.0"
+  },
+  "missing_text_exceptions": [
+    {
+      "checksum": "7b18050c2cd6fe86c3a76584ef5e0baf286d038cda203eb6223df2cc413565f7",
+      "license": "MIT/Apache-2.0",
+      "name": "asn1-rs-impl",
+      "reason": "The locked crates.io package does not contain a top-level license text.",
+      "version": "0.2.0"
+    },
+    {
+      "checksum": "339abbe78e73178762e23bea9dfd08e697eb3f3301cd4be981c0f78ba5859195",
+      "license": "MIT",
+      "name": "base64-simd",
+      "reason": "The locked crates.io package does not contain a top-level license text.",
+      "version": "0.8.0"
+    },
+    {
+      "checksum": "5b6317cd8c13e3ec9033cf2aa5aa92cd743f0f4f8a93cddc42ea0ae6ce3b8898",
+      "license": "Apache-2.0",
+      "name": "rmcp",
+      "reason": "The locked crates.io package does not contain a top-level license text.",
+      "version": "3.4.1"
+    },
+    {
+      "checksum": "5c3082ca00d5a5ef149bb8b555a72ae84c9c59f7250f013ac822ac2e49b19c64",
+      "license": "MIT",
+      "name": "vsimd",
+      "reason": "The locked crates.io package does not contain a top-level license text.",
+      "version": "0.8.0"
+    }
+  ],
+  "schema": "cognivium.supply-chain-license-policy.v1"
+}

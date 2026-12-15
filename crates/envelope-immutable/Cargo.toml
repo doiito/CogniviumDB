@@ -1,0 +1,25 @@
+[package]
+name = "cognivium-envelope-immutable"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98.1"
+license = "Apache-2.0"
+
+[features]
+default = []
+metadata-tail-validation = ["cognivium-storage-columnar/metadata-tail"]
+
+[dependencies]
+blake3 = "1.8.5"
+cognivium-common = { path = "../common" }
+cognivium-envelope-crypto = { path = "../envelope-crypto" }
+zeroize = "1.8.2"
+
+[dev-dependencies]
+cognivium-storage-columnar = { path = "../storage-columnar" }
+cognivium-storage-delta = { path = "../storage-delta" }
+cognivium-types = { path = "../types" }
+tempfile = "3.27.0"
+
+[lints]
+workspace = true

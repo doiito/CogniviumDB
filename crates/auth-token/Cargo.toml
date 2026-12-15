@@ -1,0 +1,21 @@
+[package]
+name = "cognivium-auth-token"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98.1"
+license = "Apache-2.0"
+description = "Bounded signed capability token verification for CogniviumDB"
+
+[features]
+default = []
+
+[dependencies]
+cognivium-credentials = { path = "../credentials" }
+cognivium-strict-json = { path = "../strict-json" }
+base64 = "0.22.1"
+blake3 = "1.8.5"
+ring = "0.17.14"
+serde_json.workspace = true
+
+[lints]
+workspace = true

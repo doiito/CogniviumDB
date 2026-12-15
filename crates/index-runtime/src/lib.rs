@@ -17,6 +17,7 @@ use cognivium_index_api::{
 };
 use serde::Serialize;
 
+pub use external_build::ExternalBuildPublication;
 pub use external_metrics::ExternalBuildMetricsSnapshot;
 pub use governed::{GovernedBuildOutput, PublishedBuild};
 
@@ -106,6 +107,13 @@ impl IndexMemoryRuntime {
         }
     }
 
+    /// The original account, including its parent chain, for source objects
+    /// whose lifetime is separate from a provider's profile/build estimate.
+    /// Cloning this handle neither creates a pool nor increases its limit.
+    pub fn source_memory_budget(&self) -> &SharedMemoryBudget {
+        &self.counters.budget
+    }
+
     pub fn build(
         &self,
         provider: &dyn IndexProvider,
@@ -113,9 +121,14 @@ impl IndexMemoryRuntime {
         normalized_config: &[u8],
         deltas: &[IndexDelta],
     ) -> Result<GovernedBuildOutput> {
+        let planning = provider
+            .build_planning_memory(&descriptor, normalized_config, deltas)?
+            .map(|plan| self.reserve(plan))
+            .transpose()?;
         let plan = provider
             .build_memory(&descriptor, normalized_config, deltas)?
             .validate()?;
+        drop(planning);
         let reservation = self.reserve(plan)?;
         let mut builder = provider.create(descriptor, normalized_config)?;
         builder.ingest(deltas)?;

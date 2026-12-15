@@ -42,6 +42,10 @@ pub struct LocalStorageConfig {
     pub max_storage_directory_bytes: u64,
     pub max_directory_entries: usize,
     pub quarantine_grace_seconds: u64,
+    /// Per-call quarantine work, including resuming durable MoveIntent records.
+    pub max_quarantine_files: usize,
+    /// Authenticated physical ciphertext bytes admitted for quarantine per call.
+    pub max_quarantine_bytes: u64,
     pub max_purge_files: usize,
     pub max_purge_bytes: u64,
 }
@@ -88,6 +92,8 @@ impl Default for LocalStorageConfig {
             max_storage_directory_bytes: 64 * 1024 * 1024 * 1024,
             max_directory_entries: 100_000,
             quarantine_grace_seconds: 0,
+            max_quarantine_files: 256,
+            max_quarantine_bytes: 32 * 1024 * 1024 * 1024,
             max_purge_files: 256,
             max_purge_bytes: 32 * 1024 * 1024 * 1024,
         }
@@ -152,6 +158,8 @@ impl LocalStorageConfig {
             || self.max_base_segment_bytes > self.columnar.max_segment_bytes
             || self.max_manifest_bytes == 0
             || self.max_storage_directory_bytes == 0
+            || self.max_quarantine_files == 0
+            || self.max_quarantine_bytes == 0
             || self.max_purge_files == 0
             || self.max_purge_files > self.max_directory_entries
             || self.max_purge_bytes == 0
@@ -239,6 +247,35 @@ impl LocalStorageConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quarantine_work_quotas_are_positive_and_independent_of_total_directory_bounds() {
+        let defaults = LocalStorageConfig::default();
+        assert_eq!(
+            (defaults.max_quarantine_files, defaults.max_quarantine_bytes),
+            (256, 32 * 1024 * 1024 * 1024)
+        );
+        for files in [true, false] {
+            let mut config = defaults.clone();
+            if files {
+                config.max_quarantine_files = 0;
+            } else {
+                config.max_quarantine_bytes = 0;
+            }
+            assert_eq!(
+                config.validate().unwrap_err().code,
+                "INVALID_STORAGE_CONFIG"
+            );
+        }
+        // A larger per-call quota does not waive the independently enforced
+        // total directory bound, or invalidate previously legal small roots.
+        let config = LocalStorageConfig {
+            max_quarantine_files: usize::MAX,
+            max_quarantine_bytes: u64::MAX,
+            ..defaults
+        };
+        config.validate().unwrap();
+    }
 
     #[test]
     fn metadata_memory_limit_covers_collection_and_streaming_quantum() {

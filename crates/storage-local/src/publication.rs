@@ -8,17 +8,56 @@ use cognivium_common::{
     publication::{PublicationAttempt, RecoveryStatus},
 };
 use std::path::Path;
+use std::sync::atomic::Ordering;
 
 impl LocalStorage {
-    pub fn publication_status(&self) -> RecoveryStatus {
-        self.publication_fence.status()
-    }
-    pub fn is_write_healthy(&self) -> bool {
-        self.publication_fence.is_healthy()
+    /// Constant-work admission for an already authenticated live encrypted
+    /// writer. Does not audit files, copy inventory or borrow the format owner.
+    pub fn encrypted_write_ready_head(&self) -> Result<cognivium_types::CommitSeq> {
+        if !self.encrypted || self.read_only || self.encrypted_runtime.is_none() {
+            return Err(StableError::new(
+                "STORAGE_ENCRYPTED_WRITER_REQUIRED",
+                "an original encrypted writable Storage owner is required",
+            ));
+        }
+        self.require_writable()?;
+        self.ensure_write_healthy()?;
+        if self.prepared_gate.is_held() {
+            return Err(crate::transaction::pending());
+        }
+        self.head()
     }
 
+    pub fn publication_status(&self) -> RecoveryStatus {
+        let local = self.publication_fence.status();
+        if local.recovery_required {
+            return local;
+        }
+        // The format owner can be borrowed across provider and filesystem work.
+        // Its ledger retains the very same fence plus a sticky lost-owner bit;
+        // observing health must not wait for that owner's mutex or allocate.
+        if let Some(runtime) = &self.encrypted_runtime
+            && (runtime.is_poisoned() || self.encrypted_physical.is_none())
+        {
+            return RecoveryStatus {
+                recovery_required: true,
+                first_failed_phase: Some(
+                    cognivium_common::publication::PublicationPhase::MemoryInstall,
+                ),
+            };
+        }
+        self.encrypted_physical
+            .as_ref()
+            .map_or(local, |physical| physical.publication_status())
+    }
+    pub fn is_write_healthy(&self) -> bool {
+        self.recovery_ready.load(Ordering::Acquire) && !self.publication_status().recovery_required
+    }
+
+    /// Internal publication fence check. Verified startup replay must remain
+    /// possible while the externally visible writable state is pending.
     pub fn ensure_write_healthy(&self) -> Result<()> {
-        if self.is_write_healthy() {
+        if !self.publication_status().recovery_required {
             Ok(())
         } else {
             Err(recovery_required(
@@ -28,6 +67,7 @@ impl LocalStorage {
     }
 
     pub(crate) fn publish_manifest(&self, bytes: &[u8]) -> Result<PublicationAttempt<'_>> {
+        self.require_plaintext_maintenance()?;
         self.ensure_write_healthy()?;
         publisher::publish_manifest(
             &self.directory,

@@ -44,6 +44,8 @@ impl RecoveryConfig {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct RecoveryStats {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub security_history_backfill: Option<authority::SecurityHistoryBackfillReport>,
     pub wal_records: u64,
     pub retained_wal_records: u64,
     pub recovery_pack_records: u64,
@@ -66,6 +68,8 @@ pub struct RecoveryStats {
     pub proof_memory_peak_bytes: usize,
     pub proof_memory_limit_bytes: usize,
     pub proof_memory_allocation_admissions: u64,
+    pub identity_prefix_scan_passes: u64,
+    pub identity_prefix_migrated_head: Option<u64>,
 }
 
 pub(in crate::engine) struct RecoveryProof {
@@ -82,6 +86,7 @@ pub(in crate::engine) struct RecoveryProof {
     _canonical_reservation: MemoryReservation,
     observed_table_allocations: u64,
     completed: bool,
+    contains_labels: bool,
 }
 
 impl RecoveryProof {
@@ -124,6 +129,7 @@ impl RecoveryProof {
             _canonical_reservation: canonical_reservation,
             observed_table_allocations: 0,
             completed: false,
+            contains_labels: false,
         })
     }
 
@@ -153,7 +159,7 @@ impl RecoveryProof {
         }
     }
 
-    pub(super) fn complete_verification(&mut self) {
+    pub(in crate::engine) fn complete_verification(&mut self) {
         if !self.completed {
             self.observe_table_allocations();
             self.memory.complete();
@@ -162,7 +168,8 @@ impl RecoveryProof {
     }
 
     pub(super) fn fingerprint(&mut self, record: &DurableRecord) -> Result<[u8; 32]> {
-        if record.format_version() != 1 {
+        self.contains_labels |= matches!(record,DurableRecord::Integration(r) if matches!(r.operation,IntegrationOperation::UpdateObjectLabels{..} | IntegrationOperation::CreateLabeledResource{..}));
+        if !record.supported_format_pair() {
             return Err(Error::IncompatibleFormat(format!(
                 "durable record version {}",
                 record.format_version()
@@ -183,7 +190,14 @@ impl RecoveryProof {
     }
 
     pub fn append(&mut self, record: DurableRecord) -> Result<()> {
-        let digest = self.fingerprint(&record)?;
+        self.append_with_digest(&record).map(|_| ())
+    }
+
+    pub(in crate::engine) fn append_with_digest(
+        &mut self,
+        record: &DurableRecord,
+    ) -> Result<[u8; 32]> {
+        let digest = self.fingerprint(record)?;
         if self.tail.is_none() {
             self.tail = Some(
                 OrdinalProofTable::with_first_and_memory(
@@ -202,7 +216,7 @@ impl RecoveryProof {
             .append(record.commit_seq(), digest)
             .map_err(|error| observed_proof_error(&self.memory, error));
         self.observe_table_allocations();
-        result
+        result.map(|()| digest)
     }
 
     pub fn attach_anchor(
@@ -212,7 +226,8 @@ impl RecoveryProof {
         anchor: Option<&cognivium_wal::WalRetentionAnchor>,
         device_io: &DeviceIoGovernor,
         context: IoContext,
-    ) -> Result<()> {
+    ) -> Result<authority::AuthorityProjectionSourceDigest> {
+        let mut projection_source = authority::AuthorityProjectionSourceDigest::empty();
         let Some(anchor) = anchor else {
             if self
                 .tail
@@ -221,7 +236,7 @@ impl RecoveryProof {
             {
                 return Err(corrupt_message("unanchored WAL does not start at commit 1"));
             }
-            return Ok(());
+            return Ok(projection_source);
         };
         let descriptor = recovery_pack::descriptor_from_anchor(anchor)?;
         let expected_tail = anchor
@@ -264,8 +279,11 @@ impl RecoveryProof {
             &descriptor,
             resources,
             |physical_seq, payload| {
-                let record = decode_pack_record(physical_seq, payload)?;
+                let record = decode_pack_record(physical_seq, payload, |bytes| {
+                    self.memory.budget().reserve(bytes)
+                })?;
                 let digest = self.fingerprint(&record)?;
+                projection_source.append_digest(physical_seq, digest)?;
                 let result = prefix
                     .append(physical_seq, digest)
                     .map_err(|error| observed_proof_error(&proof_memory, error));
@@ -289,7 +307,7 @@ impl RecoveryProof {
         self.prefix = Some(prefix);
         self.observed_table_allocations = self.table_accounting().0;
         self.pack = Some(descriptor);
-        Ok(())
+        Ok(projection_source)
     }
 
     fn anchor(&self) -> u64 {
@@ -365,10 +383,8 @@ impl RecoveryProof {
     }
 
     fn checkpoint_row(&mut self, row: &SnapshotRow, head: u64) -> Result<()> {
-        let record: DurableRecord = serde_json::from_slice(&row.payload).map_err(|error| {
-            corrupt_message(format!(
-                "checkpoint contains an invalid durable record: {error}"
-            ))
+        let record = crate::security_wire::decode_with(&row.payload, |bytes| {
+            self.memory.budget().reserve(bytes)
         })?;
         let seq = record.commit_seq();
         if seq == 0
@@ -390,7 +406,11 @@ impl RecoveryProof {
         })
     }
 
-    pub(super) fn checkpoint(&mut self, snapshot: &dyn SnapshotReader, head: u64) -> Result<()> {
+    pub(in crate::engine) fn checkpoint(
+        &mut self,
+        snapshot: &dyn SnapshotReader,
+        head: u64,
+    ) -> Result<()> {
         let validated_head = self.validated_head()?;
         if head < self.anchor() || head > validated_head {
             return Err(corrupt_message(
@@ -423,8 +443,10 @@ impl RecoveryProof {
         storage: &LocalStorage,
         migration_runtime: Option<&ProjectionMigrationRuntime>,
         consolidation_replay_memory: &memory_consolidation_memory::MemoryConsolidationMemory,
+        catalog_memory: &cognivium_common::SharedMemoryBudget,
     ) -> Result<(State, RecoveryStats)> {
         let head = storage.head().map_err(storage_error)?.0;
+        let history_deadline = migration_runtime.map(ProjectionMigrationRuntime::deadline);
         self.checkpoint(
             storage
                 .snapshot(CommitSeq(head))
@@ -432,8 +454,46 @@ impl RecoveryProof {
                 .as_ref(),
             head,
         )?;
-        let migrate = authority::needs_migration(storage, head)?;
-        let mut state = State::default();
+        let mut migrate = authority::needs_migration(storage, head)?;
+        let mut review_events = if let Some(deadline) = history_deadline
+            && config.access_mode.writable()
+            && head != 0
+            && (migrate || authority::review_directory_needs_backfill(storage, head, deadline)?)
+        {
+            Some(authority::ReviewDirectoryEventShape::default())
+        } else {
+            None
+        };
+        let prefix_migrated = migrate && self.contains_labels;
+        if prefix_migrated {
+            let runtime = migration_runtime.ok_or_else(|| {
+                corrupt_message("identity prefix migration runtime is unavailable")
+            })?;
+            super::identity_prefix::migrate(
+                config,
+                wal,
+                storage,
+                head,
+                runtime,
+                consolidation_replay_memory,
+                catalog_memory,
+                super::HistoryResources {
+                    device_io: wal.device_io(),
+                    recovery_memory: wal.recovery_memory(),
+                    context: IoContext::maintenance(),
+                    page_codecs: &self.page_codecs,
+                    namespace_counters: self.namespace_counters.as_deref(),
+                },
+            )?;
+            migrate = false;
+        }
+        let mut state = State::for_retention_recovery(
+            catalog_memory,
+            config.retention_catalog_limits,
+            config.history_directory_limit(),
+            config.hook_trust_roots.clone(),
+            config.hook_trust_snapshot.clone(),
+        )?;
         let mut projection_source = authority::AuthorityProjectionSourceDigest::empty();
         let mut projection_events = authority::MigrationEventShape::default();
         if let Some(descriptor) = self.pack.clone() {
@@ -453,12 +513,23 @@ impl RecoveryProof {
                 &descriptor,
                 resources,
                 |physical_seq, payload| {
-                    let record = decode_pack_record(physical_seq, payload)?;
+                    let record = decode_pack_record(physical_seq, payload, |bytes| {
+                        wal.recovery_memory().reserve_adapter_decode(bytes)
+                    })?;
                     let digest = self.fingerprint(&record)?;
                     self.matches(physical_seq, &digest)?;
+                    object_labels::validate_target_history(
+                        storage,
+                        &record,
+                        projection_source.digest(),
+                        Deadline::after(Duration::from_secs(30)),
+                    )?;
                     projection_source.append_digest(physical_seq, digest)?;
                     if migrate {
                         projection_events.observe(&record)?;
+                    }
+                    if let Some(shape) = &mut review_events {
+                        shape.observe(&record)?;
                     }
                     apply_durable_record_with_replay_memory(
                         &mut state,
@@ -480,23 +551,55 @@ impl RecoveryProof {
                 let seq = record.commit_seq();
                 let digest = self.fingerprint(&record)?;
                 self.matches(seq, &digest)?;
+                object_labels::validate_target_history(
+                    storage,
+                    &record,
+                    projection_source.digest(),
+                    Deadline::after(Duration::from_secs(30)),
+                )?;
                 projection_source.append_digest(seq, digest)?;
                 if migrate {
                     projection_events.observe(&record)?;
                 }
+                if let Some(shape) = &mut review_events {
+                    shape.observe(&record)?;
+                }
+                // Validate semantic/security transitions before allowing any
+                // derived Storage publication. State is private until open ends.
+                let _security_record_owner =
+                    security_record_memory::reserve(&record, catalog_memory)?;
+                let previous = match &record {
+                    DurableRecord::Integration(r) if r.operation.is_security_transaction() => {
+                        state.object_policies.security_state(&r.tenant_id)?
+                    }
+                    _ => None,
+                };
+                apply_durable_record_with_replay_memory(
+                    &mut state,
+                    record.clone(),
+                    Some(consolidation_replay_memory),
+                )?;
                 if seq > head {
-                    publish_storage_record(
+                    let history_link = match &record {
+                        DurableRecord::Integration(r) if r.operation.is_security_transaction() => {
+                            Some(state.object_policies.history_link(
+                                &r.tenant_id,
+                                previous,
+                                digest,
+                            )?)
+                        }
+                        _ => None,
+                    };
+                    publish_storage_record_with_memory(
                         storage,
                         &record,
                         !migrate,
                         !config.access_mode.writable(),
+                        catalog_memory,
+                        history_link,
                     )?;
                 }
-                apply_durable_record_with_replay_memory(
-                    &mut state,
-                    record,
-                    Some(consolidation_replay_memory),
-                )
+                Ok(())
             },
         )?;
         check_inspection(&inspection, &wal.snapshot())?;
@@ -506,31 +609,30 @@ impl RecoveryProof {
                 "replay state or projection digest did not reach the validated WAL head",
             ));
         }
+        state.finish_retention_recovery(config.retention_catalog_limits)?;
         memory_ttl::verify_expiration_projection(&state)?;
+        let expected = wal.snapshot();
+        let mut visit = |visitor: &mut dyn FnMut(DurableRecord) -> Result<()>| {
+            super::visit_validated_records(
+                config,
+                &expected,
+                super::HistoryResources {
+                    device_io: wal.device_io(),
+                    recovery_memory: wal.recovery_memory(),
+                    context: IoContext::maintenance(),
+                    page_codecs: &self.page_codecs,
+                    namespace_counters: self.namespace_counters.as_deref(),
+                },
+                visitor,
+            )
+        };
         if migrate {
             let migration_runtime = migration_runtime.ok_or_else(|| {
                 corrupt_message("projection migration runtime is unavailable during recovery")
             })?;
-            let expected = wal.snapshot();
-            let page_codecs = self.page_codecs.clone();
-            let namespace_counters = self.namespace_counters.clone();
-            let mut visit = |visitor: &mut dyn FnMut(DurableRecord) -> Result<()>| {
-                super::visit_validated_records(
-                    config,
-                    &expected,
-                    super::HistoryResources {
-                        device_io: wal.device_io(),
-                        recovery_memory: wal.recovery_memory(),
-                        context: IoContext::maintenance(),
-                        page_codecs: &page_codecs,
-                        namespace_counters: namespace_counters.as_deref(),
-                    },
-                    visitor,
-                )
-            };
             authority::migrate(
                 storage,
-                &state,
+                state.commit_seq,
                 migration_runtime,
                 projection_events.source_shape(),
                 projection_source.digest(),
@@ -538,9 +640,37 @@ impl RecoveryProof {
             )?;
         }
         authority::validate_coverage(storage, validated_head, projection_source.digest())?;
+        let security_history_backfill = if let Some(runtime) = migration_runtime {
+            authority::ensure_security_history(
+                storage,
+                &state.object_policies,
+                runtime,
+                catalog_memory,
+                projection_source.digest(),
+                self.canonical_bytes,
+                history_deadline
+                    .ok_or_else(|| corrupt_message("security history deadline is unavailable"))?,
+            )?
+        } else {
+            None
+        };
+        if let (Some(shape), Some(runtime), Some(deadline)) =
+            (&review_events, migration_runtime, history_deadline)
+            && authority::review_directory_needs_backfill(storage, validated_head, deadline)?
+        {
+            authority::backfill_review_directory(
+                storage,
+                runtime,
+                shape,
+                projection_source,
+                &mut visit,
+                deadline,
+            )?;
+        }
         self.complete_verification();
         let proof_memory = self.memory.snapshot();
         let stats = RecoveryStats {
+            security_history_backfill,
             wal_records: validated_head,
             retained_wal_records: self.tail.as_ref().map_or(0, OrdinalProofTable::len),
             recovery_pack_records: self.anchor(),
@@ -566,18 +696,20 @@ impl RecoveryProof {
             proof_memory_peak_bytes: proof_memory.memory.peak,
             proof_memory_limit_bytes: proof_memory.memory.limit,
             proof_memory_allocation_admissions: proof_memory.allocation_admissions_total,
+            identity_prefix_scan_passes: if prefix_migrated { 3 } else { 0 },
+            identity_prefix_migrated_head: prefix_migrated.then_some(head),
         };
         Ok((state, stats))
     }
 }
 
-pub(super) fn decode_pack_record(physical_seq: u64, payload: &[u8]) -> Result<DurableRecord> {
-    let record: DurableRecord = serde_json::from_slice(payload).map_err(|error| {
-        corrupt_message(format!(
-            "recovery pack contains an invalid durable record: {error}"
-        ))
-    })?;
-    if record.commit_seq() != physical_seq || record.format_version() != 1 {
+pub(super) fn decode_pack_record(
+    physical_seq: u64,
+    payload: &[u8],
+    reserve: impl FnOnce(usize) -> cognivium_common::Result<MemoryReservation>,
+) -> Result<DurableRecord> {
+    let record = crate::security_wire::decode_with(payload, reserve)?;
+    if record.commit_seq() != physical_seq || !record.supported_format_pair() {
         return Err(corrupt_message(
             "recovery pack physical and durable record sequences disagree",
         ));

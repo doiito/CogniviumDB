@@ -434,6 +434,10 @@ impl ArtifactSeekableFileEmitter for MergeRunEmitter {
         self.expected.file_bytes
     }
 
+    fn maximum_rewrite_lag_bytes(&self) -> Option<u64> {
+        Some(0)
+    }
+
     fn emit(&mut self, output: &mut dyn ArtifactReadWriteSeek) -> Result<()> {
         let mut source = self.source.take().ok_or_else(|| {
             self.errors.contract(

@@ -7,6 +7,13 @@ use cognivium_resource_governor::{
 
 use crate::{corrupt, io};
 
+/// Constant-space guard for reusing an attempt-local content proof.
+///
+/// This is deliberately not a content identity. It detects path replacement,
+/// length changes and metadata-visible writes. A same-length in-place write
+/// can retain identical timestamps inside one filesystem clock quantum, so
+/// payload authenticity must continue to come from the content proof and the
+/// repair namespace must remain under its exclusive store owner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct FileIdentity {
     bytes: u64,

@@ -35,6 +35,10 @@ impl Endpoint {
         )
     }
 
+    pub fn metrics() -> Self {
+        Self::fixed(HttpMethod::Get, "/metrics", false, BodyPolicy::Forbidden)
+    }
+
     pub fn ingest() -> Self {
         Self::fixed(
             HttpMethod::Post,
@@ -51,6 +55,63 @@ impl Endpoint {
             false,
             BodyPolicy::Required,
         )
+    }
+
+    pub fn build_index_generation() -> Self {
+        Self::fixed(
+            HttpMethod::Post,
+            "/v1/indexes/generations",
+            true,
+            BodyPolicy::Required,
+        )
+    }
+
+    pub fn active_index_generation(index_id: &str) -> Result<Self, ClientError> {
+        Ok(Self::fixed(
+            HttpMethod::Get,
+            format!(
+                "/v1/indexes/{}/active-generation",
+                encode_path_segment(index_id)?
+            ),
+            false,
+            BodyPolicy::Forbidden,
+        ))
+    }
+
+    pub fn index_generation(index_id: &str, generation: u64) -> Result<Self, ClientError> {
+        if generation == 0 {
+            return Err(ClientError::request("index generation must be nonzero"));
+        }
+        Ok(Self::fixed(
+            HttpMethod::Get,
+            format!(
+                "/v1/indexes/{}/generations/{generation}",
+                encode_path_segment(index_id)?
+            ),
+            false,
+            BodyPolicy::Forbidden,
+        ))
+    }
+
+    pub fn activate_index_generation(index_id: &str) -> Result<Self, ClientError> {
+        Self::index_mutation(index_id, "activate")
+    }
+
+    pub fn rollback_index_generation(index_id: &str) -> Result<Self, ClientError> {
+        Self::index_mutation(index_id, "rollback")
+    }
+
+    pub fn reclaim_index_generations(index_id: &str) -> Result<Self, ClientError> {
+        Self::index_mutation(index_id, "reclaim")
+    }
+
+    fn index_mutation(index_id: &str, operation: &str) -> Result<Self, ClientError> {
+        Ok(Self::fixed(
+            HttpMethod::Post,
+            format!("/v1/indexes/{}/{operation}", encode_path_segment(index_id)?),
+            true,
+            BodyPolicy::Required,
+        ))
     }
 
     pub fn verify_answer() -> Self {
@@ -144,6 +205,120 @@ impl Endpoint {
             false,
             BodyPolicy::Required,
         )
+    }
+
+    pub fn schema_page(
+        kind: crate::SchemaCatalogKind,
+        request: &crate::SchemaPageRequest,
+    ) -> Result<Self, ClientError> {
+        request.validate()?;
+        let mut query = vec![
+            format!("limit={}", request.limit),
+            format!("maximum_output_bytes={}", request.maximum_output_bytes),
+            format!("deadline_ms={}", request.deadline_ms),
+        ];
+        if let Some(continuation) = request.continuation.as_deref() {
+            query.push(format!(
+                "continuation={}",
+                encode_query_value(continuation)?
+            ));
+        }
+        Ok(Self::with_query(
+            HttpMethod::Get,
+            kind.path(),
+            query,
+            false,
+            BodyPolicy::Forbidden,
+        ))
+    }
+
+    pub fn semantic_derived_page(
+        document_id: &str,
+        request: &crate::SemanticDerivedPageRequest,
+    ) -> Result<Self, ClientError> {
+        request.validate()?;
+        let mut query = Vec::new();
+        if let Some(snapshot) = request.snapshot_seq {
+            query.push(format!("snapshot_seq={snapshot}"));
+        }
+        query.extend([
+            format!("limit={}", request.limit),
+            format!("maximum_examined={}", request.maximum_examined),
+            format!("maximum_output_bytes={}", request.maximum_output_bytes),
+            format!("deadline_ms={}", request.deadline_ms),
+        ]);
+        if let Some(continuation) = request.continuation.as_deref() {
+            query.push(format!(
+                "continuation={}",
+                encode_query_value(continuation)?
+            ));
+        }
+        Ok(Self::with_query(
+            HttpMethod::Get,
+            &format!(
+                "/v1/semantic/documents/{}/derived/pages",
+                encode_path_segment(document_id)?
+            ),
+            query,
+            false,
+            BodyPolicy::Forbidden,
+        ))
+    }
+
+    pub fn projection_rows_page(
+        projection_set_id: &str,
+        request: &crate::ProjectionRowsPageRequest,
+    ) -> Result<Self, ClientError> {
+        request.validate()?;
+        let mut query = Vec::new();
+        if let Some(generation) = request.generation {
+            query.push(format!("generation={generation}"));
+        }
+        query.extend([
+            format!("limit={}", request.limit),
+            format!("maximum_examined={}", request.maximum_examined),
+            format!("maximum_output_bytes={}", request.maximum_output_bytes),
+            format!("deadline_ms={}", request.deadline_ms),
+        ]);
+        if let Some(continuation) = request.continuation.as_deref() {
+            query.push(format!(
+                "continuation={}",
+                encode_query_value(continuation)?
+            ));
+        }
+        Ok(Self::with_query(
+            HttpMethod::Get,
+            &format!(
+                "/v1/projections/{}/rows/pages",
+                encode_path_segment(projection_set_id)?
+            ),
+            query,
+            false,
+            BodyPolicy::Forbidden,
+        ))
+    }
+
+    pub fn query_audit_history(
+        request: &crate::QueryAuditReadRequest,
+    ) -> Result<Self, ClientError> {
+        request.validate()?;
+        let mut path = format!(
+            "/v1/audit/query-pages?after_seq={}&max_rows={}&max_materialized_bytes={}&deadline_ms={}",
+            request.after_seq,
+            request.max_rows,
+            request.max_materialized_bytes,
+            request.deadline_ms
+        );
+        if let Some(through_seq) = request.through_seq {
+            path.push_str("&through_seq=");
+            path.push_str(&through_seq.to_string());
+        }
+        Ok(Self::fixed(
+            HttpMethod::Get,
+            path,
+            false,
+            BodyPolicy::Forbidden,
+        ))
     }
 
     pub fn upsert_resource() -> Self {
@@ -268,6 +443,42 @@ impl Endpoint {
         ))
     }
 
+    pub fn adjudicate_memory_feedback(id: &str) -> Result<Self, ClientError> {
+        Ok(Self::fixed(
+            HttpMethod::Post,
+            format!(
+                "/v1/memory-feedback/{}/adjudications",
+                encode_path_segment(id)?
+            ),
+            true,
+            BodyPolicy::Required,
+        ))
+    }
+
+    pub fn get_memory_feedback_adjudication(id: &str) -> Result<Self, ClientError> {
+        Ok(Self::fixed(
+            HttpMethod::Get,
+            format!(
+                "/v1/memory-feedback/{}/adjudication",
+                encode_path_segment(id)?
+            ),
+            false,
+            BodyPolicy::Forbidden,
+        ))
+    }
+
+    pub fn search_memory_feedback_adjudications(id: &str) -> Result<Self, ClientError> {
+        Ok(Self::fixed(
+            HttpMethod::Post,
+            format!(
+                "/v1/memory-feedback/{}/adjudications/search",
+                encode_path_segment(id)?
+            ),
+            false,
+            BodyPolicy::Required,
+        ))
+    }
+
     pub fn consolidate_memory() -> Self {
         Self::fixed(
             HttpMethod::Post,
@@ -281,6 +492,42 @@ impl Endpoint {
         Ok(Self::fixed(
             HttpMethod::Get,
             format!("/v1/memory-consolidations/{}", encode_path_segment(id)?),
+            false,
+            BodyPolicy::Forbidden,
+        ))
+    }
+
+    pub fn register_provenance() -> Self {
+        Self::fixed(
+            HttpMethod::Post,
+            "/v1/provenance/refs",
+            true,
+            BodyPolicy::Required,
+        )
+    }
+
+    pub fn get_provenance(id: &str) -> Result<Self, ClientError> {
+        Ok(Self::fixed(
+            HttpMethod::Get,
+            format!("/v1/provenance/refs/{}", encode_path_segment(id)?),
+            false,
+            BodyPolicy::Forbidden,
+        ))
+    }
+
+    pub fn record_execution() -> Self {
+        Self::fixed(
+            HttpMethod::Post,
+            "/v1/execution-receipts",
+            true,
+            BodyPolicy::Required,
+        )
+    }
+
+    pub fn get_execution(id: &str) -> Result<Self, ClientError> {
+        Ok(Self::fixed(
+            HttpMethod::Get,
+            format!("/v1/execution-receipts/{}", encode_path_segment(id)?),
             false,
             BodyPolicy::Forbidden,
         ))
@@ -423,7 +670,7 @@ impl Endpoint {
                 && status == 503)
     }
 
-    fn fixed(
+    pub(crate) fn fixed(
         method: HttpMethod,
         path: impl Into<String>,
         requires_idempotency: bool,
@@ -468,7 +715,7 @@ fn encode_path_segment(value: &str) -> Result<String, ClientError> {
     encode_component(value, MAX_PATH_SEGMENT_BYTES, "path segment")
 }
 
-fn encode_query_value(value: &str) -> Result<String, ClientError> {
+pub(crate) fn encode_query_value(value: &str) -> Result<String, ClientError> {
     encode_component(value, MAX_QUERY_VALUE_BYTES, "query value")
 }
 
@@ -476,6 +723,11 @@ fn encode_component(value: &str, max_bytes: usize, name: &str) -> Result<String,
     if value.is_empty() || value.len() > max_bytes {
         return Err(ClientError::request(format!(
             "{name} length must be within 1..={max_bytes} bytes"
+        )));
+    }
+    if value.bytes().any(|byte| byte < 0x20 || byte == 0x7f) {
+        return Err(ClientError::request(format!(
+            "{name} must not contain control characters"
         )));
     }
     let mut encoded = String::with_capacity(value.len());
@@ -534,6 +786,24 @@ mod tests {
         );
         assert!(Endpoint::semantic_export("document", "rdf_xml", None, 1, 1).is_err());
         assert!(Endpoint::semantic_export("document", "n_quads", None, 0, 1).is_err());
+        assert_eq!(
+            Endpoint::adjudicate_memory_feedback("feedback/a?b")
+                .unwrap()
+                .path_and_query(),
+            "/v1/memory-feedback/feedback%2Fa%3Fb/adjudications"
+        );
+        assert_eq!(
+            Endpoint::get_memory_feedback_adjudication("feedback/a?b")
+                .unwrap()
+                .path_and_query(),
+            "/v1/memory-feedback/feedback%2Fa%3Fb/adjudication"
+        );
+        assert_eq!(
+            Endpoint::search_memory_feedback_adjudications("feedback/a?b")
+                .unwrap()
+                .path_and_query(),
+            "/v1/memory-feedback/feedback%2Fa%3Fb/adjudications/search"
+        );
     }
 
     #[test]
@@ -553,8 +823,27 @@ mod tests {
             "/v1/knowledge/claims/batch-transitions"
         );
         assert!(!Endpoint::query().requires_idempotency());
+        assert_eq!(Endpoint::metrics().method(), HttpMethod::Get);
+        assert_eq!(Endpoint::metrics().path_and_query(), "/metrics");
+        assert_eq!(Endpoint::metrics().body_policy, BodyPolicy::Forbidden);
+        assert!(!Endpoint::metrics().requires_idempotency());
         assert_eq!(Endpoint::query_page().path_and_query(), "/v1/query/pages");
         assert!(!Endpoint::query_page().requires_idempotency());
+        let audit = Endpoint::query_audit_history(&crate::QueryAuditReadRequest {
+            through_seq: Some(42),
+            after_seq: 11,
+            max_rows: 16,
+            max_materialized_bytes: 65536,
+            deadline_ms: 30000,
+        })
+        .unwrap();
+        assert_eq!(audit.method(), HttpMethod::Get);
+        assert_eq!(audit.body_policy, BodyPolicy::Forbidden);
+        assert!(!audit.requires_idempotency());
+        assert_eq!(
+            audit.path_and_query(),
+            "/v1/audit/query-pages?after_seq=11&max_rows=16&max_materialized_bytes=65536&deadline_ms=30000&through_seq=42"
+        );
         assert!(
             !Endpoint::get_resource("id", None)
                 .unwrap()
@@ -576,7 +865,114 @@ mod tests {
             "/v1/memories/maintenance/reap-expired"
         );
         assert!(Endpoint::reap_expired_memories().requires_idempotency());
+        assert!(Endpoint::register_provenance().requires_idempotency());
+        assert!(Endpoint::record_execution().requires_idempotency());
+        assert!(
+            Endpoint::adjudicate_memory_feedback("feedback-1")
+                .unwrap()
+                .requires_idempotency()
+        );
+        assert!(
+            !Endpoint::get_memory_feedback_adjudication("feedback-1")
+                .unwrap()
+                .requires_idempotency()
+        );
+        assert!(
+            !Endpoint::search_memory_feedback_adjudications("feedback-1")
+                .unwrap()
+                .requires_idempotency()
+        );
+        assert_eq!(
+            Endpoint::get_provenance("provenance/a?b")
+                .unwrap()
+                .path_and_query(),
+            "/v1/provenance/refs/provenance%2Fa%3Fb"
+        );
+        assert_eq!(
+            Endpoint::get_execution("receipt/a?b")
+                .unwrap()
+                .path_and_query(),
+            "/v1/execution-receipts/receipt%2Fa%3Fb"
+        );
+        assert!(
+            !Endpoint::get_provenance("id")
+                .unwrap()
+                .requires_idempotency()
+        );
+        assert!(
+            !Endpoint::get_execution("id")
+                .unwrap()
+                .requires_idempotency()
+        );
         assert!(!Endpoint::reap_retained_artifacts().requires_idempotency());
+        assert!(Endpoint::build_index_generation().requires_idempotency());
+        assert_eq!(
+            Endpoint::active_index_generation("claim/fulltext")
+                .unwrap()
+                .path_and_query(),
+            "/v1/indexes/claim%2Ffulltext/active-generation"
+        );
+        assert_eq!(
+            Endpoint::index_generation("claim-fulltext", u64::MAX)
+                .unwrap()
+                .path_and_query(),
+            "/v1/indexes/claim-fulltext/generations/18446744073709551615"
+        );
+        assert!(Endpoint::index_generation("claim-fulltext", 0).is_err());
+        assert!(Endpoint::active_index_generation("bad\nindex").is_err());
+        for endpoint in [
+            Endpoint::activate_index_generation("claim-fulltext").unwrap(),
+            Endpoint::rollback_index_generation("claim-fulltext").unwrap(),
+            Endpoint::reclaim_index_generations("claim-fulltext").unwrap(),
+        ] {
+            assert!(endpoint.requires_idempotency());
+            assert_eq!(endpoint.method(), HttpMethod::Post);
+        }
+    }
+
+    #[test]
+    fn query_audit_read_rejects_invalid_local_bounds() {
+        let valid = crate::QueryAuditReadRequest {
+            through_seq: None,
+            after_seq: 0,
+            max_rows: 256,
+            max_materialized_bytes: 16 * 1024 * 1024,
+            deadline_ms: 30_000,
+        };
+        assert!(Endpoint::query_audit_history(&valid).is_ok());
+        for invalid in [
+            crate::QueryAuditReadRequest {
+                max_rows: 0,
+                ..valid
+            },
+            crate::QueryAuditReadRequest {
+                max_rows: 257,
+                ..valid
+            },
+            crate::QueryAuditReadRequest {
+                max_materialized_bytes: 0,
+                ..valid
+            },
+            crate::QueryAuditReadRequest {
+                max_materialized_bytes: 16 * 1024 * 1024 + 1,
+                ..valid
+            },
+            crate::QueryAuditReadRequest {
+                deadline_ms: 0,
+                ..valid
+            },
+            crate::QueryAuditReadRequest {
+                deadline_ms: 30_001,
+                ..valid
+            },
+            crate::QueryAuditReadRequest {
+                through_seq: Some(2),
+                after_seq: 3,
+                ..valid
+            },
+        ] {
+            assert!(Endpoint::query_audit_history(&invalid).is_err());
+        }
     }
 
     #[test]

@@ -53,7 +53,7 @@ pub(super) fn search(
     budget.consume_candidates(candidates.len())?;
 
     let input_candidates = candidates.len();
-    let unique = candidates.iter().cloned().collect::<BTreeSet<_>>();
+    let unique = candidates.iter().collect::<BTreeSet<_>>();
     let unique_candidates = unique.len();
     let overlay = index.overlay()?;
     index
@@ -69,26 +69,23 @@ pub(super) fn search(
         match overlay.changes.get(&key) {
             Some(Some(record)) => {
                 top.insert(
-                    resource,
+                    resource.clone(),
                     score_vector(&index.config, &query, &record.vector)?,
                 );
                 matched = matched.saturating_add(1);
             }
             Some(None) => {}
-            None => base_candidates.push(resource),
+            None => base_candidates.push(resource.clone()),
         }
     }
 
     let mut distinct_pages = 0_usize;
     let mut target_page_bytes = 0_u64;
     if !base_candidates.is_empty() {
-        let result = base.kernel.rerank_candidates(
-            tenant,
-            &query,
-            &base_candidates,
-            limit.min(base_candidates.len()),
-            budget,
-        )?;
+        let base_limit = limit.min(base_candidates.len());
+        let result =
+            base.kernel
+                .rerank_candidates(tenant, &query, base_candidates, base_limit, budget)?;
         distinct_pages = result.fp32_page_reads as usize;
         target_page_bytes = result.fp32_page_bytes;
         matched = matched.saturating_add(result.values.len());

@@ -50,6 +50,7 @@ impl EngineRepairSemanticVerifier {
             .validate()
             .map_err(resource_error)?;
         source_manifest.validate().map_err(replication_error)?;
+        super::install::validate_generation_context_mode(&database_config, source_manifest)?;
         config.limits.validate().map_err(replication_error)?;
         config.io_limits.validate().map_err(resource_error)?;
         config.query_limits.validate()?;

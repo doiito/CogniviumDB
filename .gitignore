@@ -1,4 +1,6 @@
 /target/
+/.tmp*/
+/sdk/typescript/node_modules
 /.legacy-writer/
 /.idea/
 /.vscode/
@@ -6,6 +8,8 @@
 *.tmp
 *.swp
 .DS_Store
+__pycache__/
+*.py[cod]
 /data/
 /backups/
 /artifacts/

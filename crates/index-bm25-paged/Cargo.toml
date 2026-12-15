@@ -16,7 +16,7 @@ cognivium-index-bm25-core = { path = "../index-bm25-core" }
 cognivium-page-codec = { path = "../page-codec" }
 cognivium-types = { path = "../types" }
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.151"
+serde_json.workspace = true
 
 [dev-dependencies]
 cognivium-analyzer-unicode = { path = "../analyzer-unicode" }

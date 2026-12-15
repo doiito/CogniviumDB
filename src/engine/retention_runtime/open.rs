@@ -1,7 +1,8 @@
 use std::sync::Arc;
 
-use cognivium_common::{Deadline, ResourceBudget, StableError};
+use cognivium_common::{Deadline, MemoryReservation, ResourceBudget, StableError};
 use cognivium_index_api::ArtifactStore;
+use cognivium_index_artifact_local::EncryptedLocalArtifactStore;
 use cognivium_retention_api::RetentionVerificationReport;
 use cognivium_retention_api::delta::RetentionMutableProvider;
 use cognivium_retention_catalog::{RetentionGenerationRecord, RetentionOpenState};
@@ -12,7 +13,7 @@ use cognivium_types::CommitSeq;
 
 use crate::engine::authority::AuthorityRepository;
 use crate::engine::retention_projection::catch_up::{
-    RetentionCatchUpReport, catch_up_retention_delta,
+    RetentionCatchUpReport, VerifiedRetentionPrefix,
 };
 use crate::{Error, Result};
 
@@ -21,12 +22,49 @@ use super::config::RetentionRuntimeConfig;
 pub(in crate::engine) use cognivium_retention_runtime::RETENTION_ARTIFACT_INDEX_ID;
 
 #[derive(Debug)]
-pub(super) struct OpenedRetentionCandidate {
+pub(in crate::engine) struct OpenedRetentionCandidate {
     pub catalog_record: RetentionGenerationRecord,
     pub durable_head: CommitSeq,
     pub provider: Arc<dyn RetentionMutableProvider>,
     pub verification: RetentionVerificationReport,
     pub catch_up: RetentionCatchUpReport,
+    pub(super) prefix: Option<VerifiedRetentionPrefix>,
+    // Free the owned record/provider before refunding its original sponsor.
+    pub(super) catalog_memory: MemoryReservation,
+}
+
+#[derive(Clone, Copy)]
+enum ArtifactSource<'a> {
+    Plain(&'a dyn ArtifactStore),
+    Encrypted(&'a EncryptedLocalArtifactStore),
+}
+
+pub(super) fn open_encrypted_active_candidate(
+    record: &RetentionGenerationRecord,
+    durable_head: CommitSeq,
+    store: &EncryptedLocalArtifactStore,
+    repository: &dyn AuthorityRepository,
+    registry: &RetentionFactoryRegistry,
+    config: RetentionRuntimeConfig,
+    deadline: Deadline,
+) -> Result<OpenedRetentionCandidate> {
+    let mut budget = ResourceBudget::new(
+        config.open_candidate_budget,
+        config.open_io_budget_bytes,
+        deadline,
+    );
+    open_candidate_from_source(
+        RetentionCandidateRequest {
+            record,
+            expected: RetentionOpenState::Active,
+            durable_head,
+            config,
+        },
+        ArtifactSource::Encrypted(store),
+        repository,
+        registry,
+        &mut budget,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -59,7 +97,7 @@ pub(super) fn open_active_candidate(
     )
 }
 
-pub(super) struct RetentionCandidateRequest<'a> {
+pub(in crate::engine) struct RetentionCandidateRequest<'a> {
     pub record: &'a RetentionGenerationRecord,
     pub expected: RetentionOpenState,
     pub durable_head: CommitSeq,
@@ -68,9 +106,41 @@ pub(super) struct RetentionCandidateRequest<'a> {
 
 /// Opens an isolated candidate; never installs it or changes durable lifecycle.
 /// All phases debit the caller's original ledger and absolute deadline.
-pub(super) fn open_candidate(
+pub(in crate::engine) fn open_candidate(
     request: RetentionCandidateRequest<'_>,
     artifact_store: &dyn ArtifactStore,
+    repository: &dyn AuthorityRepository,
+    registry: &RetentionFactoryRegistry,
+    budget: &mut ResourceBudget,
+) -> Result<OpenedRetentionCandidate> {
+    open_candidate_from_source(
+        request,
+        ArtifactSource::Plain(artifact_store),
+        repository,
+        registry,
+        budget,
+    )
+}
+
+pub(in crate::engine) fn open_encrypted_candidate(
+    request: RetentionCandidateRequest<'_>,
+    artifact_store: &EncryptedLocalArtifactStore,
+    repository: &dyn AuthorityRepository,
+    registry: &RetentionFactoryRegistry,
+    budget: &mut ResourceBudget,
+) -> Result<OpenedRetentionCandidate> {
+    open_candidate_from_source(
+        request,
+        ArtifactSource::Encrypted(artifact_store),
+        repository,
+        registry,
+        budget,
+    )
+}
+
+fn open_candidate_from_source(
+    request: RetentionCandidateRequest<'_>,
+    source: ArtifactSource<'_>,
     repository: &dyn AuthorityRepository,
     registry: &RetentionFactoryRegistry,
     budget: &mut ResourceBudget,
@@ -85,6 +155,21 @@ pub(super) fn open_candidate(
     record
         .validate_for_open(expected, durable_head)
         .map_err(runtime_error)?;
+    let artifact_binding = record
+        .artifact
+        .as_ref()
+        .ok_or_else(|| corrupt("retention candidate has no artifact binding"))?;
+    match source {
+        ArtifactSource::Plain(_) => artifact_binding
+            .require_plaintext()
+            .map_err(runtime_error)?,
+        ArtifactSource::Encrypted(_) => artifact_binding
+            .encryption
+            .as_ref()
+            .ok_or_else(|| corrupt("encrypted retention has no authenticated physical binding"))?
+            .validate()
+            .map_err(runtime_error)?,
+    }
     budget.check_deadline().map_err(runtime_error)?;
     let deadline = budget.deadline();
     if budget.remaining_candidates() > config.open_candidate_budget
@@ -95,6 +180,10 @@ pub(super) fn open_candidate(
             "retention candidate budget exceeds its configured limits".into(),
         ));
     }
+    let catalog_memory = registry
+        .memory()
+        .reserve(record.clone_admission_bytes().map_err(runtime_error)?)
+        .map_err(runtime_error)?;
     let prepared = registry
         .prepare_open(RetentionOpenRequest {
             descriptor: &record.descriptor,
@@ -104,31 +193,31 @@ pub(super) fn open_candidate(
             deadline,
         })
         .map_err(runtime_error)?;
-    let artifact_binding = record
-        .artifact
-        .as_ref()
-        .ok_or_else(|| corrupt("retention candidate has no artifact binding"))?;
-    let opened = prepared
-        .open(
-            artifact_store,
-            RetentionArtifactOpenBinding {
-                manifest_digest: &artifact_binding.manifest_digest,
-                total_bytes: artifact_binding.total_bytes,
-                authority: &artifact_binding.authority,
-                verification: &artifact_binding.verification,
-            },
-            budget,
-        )
-        .map_err(runtime_error)?;
+    let binding = RetentionArtifactOpenBinding {
+        manifest_digest: &artifact_binding.manifest_digest,
+        total_bytes: artifact_binding.total_bytes,
+        authority: &artifact_binding.authority,
+        verification: &artifact_binding.verification,
+    };
+    let opened = match source {
+        ArtifactSource::Plain(store) => prepared.open(store, binding, budget),
+        ArtifactSource::Encrypted(store) => {
+            let physical = super::encrypted_artifact_binding(artifact_binding, registry.memory())?;
+            prepared.open_with_range_loader(binding, budget, |key, _, work| {
+                store.open_range_bound_until(key, &physical, work.deadline())
+            })
+        }
+    }
+    .map_err(runtime_error)?;
     let provider = opened.provider;
-    let catch_up = catch_up_retention_delta(
+    let (catch_up, prefix) = VerifiedRetentionPrefix::verify(
         repository,
-        provider.delta_target(),
+        &provider,
         registry.memory(),
+        super::candidate::immutable_identity(record)?,
         &artifact_binding.authority,
         durable_head,
         config.catch_up(),
-        deadline,
         budget,
     )?;
     if provider.watermark().delta_seq != durable_head {
@@ -142,6 +231,8 @@ pub(super) fn open_candidate(
         provider,
         verification: opened.verification,
         catch_up,
+        prefix: Some(prefix),
+        catalog_memory,
     })
 }
 

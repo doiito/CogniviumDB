@@ -9,7 +9,9 @@ export interface Endpoint {
   readonly pathAndQuery: string;
   readonly body: BodyPolicy;
   readonly requiresIdempotency: boolean;
+  readonly requiresApproval: boolean;
   readonly response: ResponseKind;
+  readonly maxResponseBytes?: number;
 }
 
 function endpoint(
@@ -19,8 +21,17 @@ function endpoint(
   body: BodyPolicy,
   requiresIdempotency: boolean,
   response: ResponseKind = "json",
+  requiresApproval = false,
 ): Endpoint {
-  return Object.freeze({ name, method, pathAndQuery, body, requiresIdempotency, response });
+  return Object.freeze({
+    name,
+    method,
+    pathAndQuery,
+    body,
+    requiresIdempotency,
+    requiresApproval,
+    response,
+  });
 }
 
 export const INGEST = endpoint("ingest", "POST", "/v1/knowledge/external-observations", "required", true);
@@ -99,6 +110,36 @@ export function getMemoryFeedback(feedbackId: string): Endpoint {
   );
 }
 
+export function adjudicateMemoryFeedback(feedbackId: string): Endpoint {
+  return endpoint(
+    "adjudicate_memory_feedback",
+    "POST",
+    `/v1/memory-feedback/${component(feedbackId, 4096, "path segment")}/adjudications`,
+    "required",
+    true,
+  );
+}
+
+export function getMemoryFeedbackAdjudication(feedbackId: string): Endpoint {
+  return endpoint(
+    "get_memory_feedback_adjudication",
+    "GET",
+    `/v1/memory-feedback/${component(feedbackId, 4096, "path segment")}/adjudication`,
+    "forbidden",
+    false,
+  );
+}
+
+export function searchMemoryFeedbackAdjudications(feedbackId: string): Endpoint {
+  return endpoint(
+    "search_memory_feedback_adjudications",
+    "POST",
+    `/v1/memory-feedback/${component(feedbackId, 4096, "path segment")}/adjudications/search`,
+    "required",
+    false,
+  );
+}
+
 export function getMemoryConsolidation(consolidationId: string): Endpoint {
   return endpoint(
     "get_memory_consolidation",
@@ -163,6 +204,43 @@ export function semanticExport(documentId: string, options: SemanticExportQuery 
   );
 }
 
+export function getDeletionRecord(deletionId: string): Endpoint {
+  const id = component(deletionId, 4096, "deletion ID");
+  return endpoint(
+    "get_deletion_record",
+    "GET",
+    `/v1/resources/deletions/${id}`,
+    "forbidden",
+    false,
+  );
+}
+
+export function establishDeletionHold(deletionId: string): Endpoint {
+  const id = component(deletionId, 4096, "deletion ID");
+  return endpoint(
+    "establish_deletion_hold",
+    "POST",
+    `/v1/resources/deletions/${id}/hold/establish`,
+    "required",
+    false,
+    "json",
+    true,
+  );
+}
+
+export function releaseDeletionHold(deletionId: string): Endpoint {
+  const id = component(deletionId, 4096, "deletion ID");
+  return endpoint(
+    "release_deletion_hold",
+    "POST",
+    `/v1/resources/deletions/${id}/hold/release`,
+    "required",
+    false,
+    "json",
+    true,
+  );
+}
+
 function component(value: string, maximumBytes: number, label: string): string {
   const bytes = new TextEncoder().encode(value);
   if (bytes.length === 0 || bytes.length > maximumBytes) {
@@ -174,6 +252,10 @@ function component(value: string, maximumBytes: number, label: string): string {
   return encodeURIComponent(value).replace(/[!'()*]/gu, (character) =>
     `%${character.codePointAt(0)?.toString(16).toUpperCase() ?? ""}`,
   ).replace(/%3A/giu, ":");
+}
+
+export function encodePathSegment(value: string, maximumBytes = 4096): string {
+  return component(value, maximumBytes, "path segment");
 }
 
 function boundedInteger(name: string, value: number, minimum: number, maximum: number): void {

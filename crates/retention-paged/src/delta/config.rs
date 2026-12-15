@@ -28,7 +28,7 @@ impl RetentionDeltaConfig {
         if self.maximum_entries == 0
             || self.maximum_batch_mutations == 0
             || self.maximum_batch_mutations > self.maximum_entries
-            || self.maximum_overlay_bytes == 0
+            || self.maximum_overlay_bytes < self.coordinator_bytes()
         {
             return Err(limit("retention delta limits are invalid"));
         }
@@ -37,6 +37,12 @@ impl RetentionDeltaConfig {
         self.verify_scratch_bytes()?;
         self.read_scratch_bytes(2)?;
         Ok(())
+    }
+
+    /// Fixed shared publication state, including its Arc and allocation fee.
+    /// This is retained even for an empty overlay; entry/node charges are extra.
+    pub const fn coordinator_bytes(self) -> usize {
+        super::publication::coordinator_bytes()
     }
 
     pub fn cursor_stack_bytes(self) -> Result<usize> {

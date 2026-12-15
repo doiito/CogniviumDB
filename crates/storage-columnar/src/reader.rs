@@ -1,20 +1,38 @@
-use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+mod budget_cursor;
+#[cfg(test)]
+mod cursor_test_support;
+mod governed_cursor;
+#[cfg(feature = "metadata-tail")]
+mod metadata_tail;
+pub use governed_cursor::{GovernedLazyPhysicalRow, GovernedLazyRowCursor};
+#[cfg(test)]
+mod combined_bench;
 #[cfg(test)]
 mod deferred_tests;
 #[cfg(test)]
+mod directory_tests;
+#[cfg(test)]
+mod fence_tests;
+#[cfg(test)]
 mod filter_tests;
 mod point;
+#[cfg(test)]
+mod scan_tests;
+mod scan_window;
+mod source_open;
+mod visible_scan;
+pub use budget_cursor::BudgetedLazyRowCursor;
 
 use cognivium_common::{Digest, Result, StableError};
 use cognivium_types::{CommitSeq, ResourceId};
 
 use crate::cache::{
-    DecodedRowsIntoIter, RowGroupCacheKey, RowGroupCachePool, RowGroupCacheRegistration,
-    RowGroupCacheUsage, SharedDecodedRows, into_decoded_rows,
+    DecodedRows, DecodedRowsIntoIter, RowGroupCacheKey, RowGroupCachePool,
+    RowGroupCacheRegistration, RowGroupCacheUsage, SharedAuthorityMetadata, SharedDecodedRows,
 };
 use crate::codec::{decode_authority_headers, decode_group, encode, encode_sorted, parse_source};
 use crate::column_codec::ColumnCodecRegistry;
@@ -75,13 +93,66 @@ struct SegmentIntegrityCounters {
     source_schema_summary_retained_bytes: AtomicU64,
 }
 
+// Clones share these counters for exactly the lifetime of the reader. Lazy rows
+// can outlive every reader, so their counters retain an independent owner.
+#[derive(Debug)]
+struct ReaderCounters {
+    integrity: SegmentIntegrityCounters,
+    filters: crate::point_filter::FilterReadCounters,
+    runtime_codec: Mutex<crate::PayloadCodecUsage>,
+}
+
+impl ReaderCounters {
+    fn new(
+        groups: &[GroupMetadata],
+        integrity_state: SegmentIntegrityState,
+        deferred: format_v3::DeferredParseUsage,
+    ) -> Self {
+        // No reader can observe these counters until initialization completes.
+        let mut integrity = SegmentIntegrityCounters::default();
+        let mut filters = crate::point_filter::FilterReadCounters::default();
+        for group in groups {
+            filters.include_group(group);
+            let count = if group.source_schema_summary.is_available() {
+                integrity.source_schema_summary_available_groups.get_mut()
+            } else {
+                integrity.source_schema_summary_unavailable_groups.get_mut()
+            };
+            *count = count.wrapping_add(1);
+            let retained = integrity.source_schema_summary_retained_bytes.get_mut();
+            *retained = retained.wrapping_add(
+                u64::try_from(group.source_schema_summary.retained_bytes()).unwrap_or(u64::MAX),
+            );
+        }
+        match integrity_state {
+            SegmentIntegrityState::FullyVerified => {
+                *integrity.full_opens.get_mut() = 1;
+            }
+            SegmentIntegrityState::DeferredPayload => {
+                *integrity.deferred_opens.get_mut() = 1;
+                *integrity.deferred_open_payload_pages.get_mut() = deferred.payload_pages;
+                *integrity.deferred_open_payload_bytes.get_mut() = deferred.payload_bytes;
+                *integrity.deferred_open_coalesced_groups.get_mut() = deferred.coalesced_groups;
+                *integrity.deferred_open_legacy_groups.get_mut() = deferred.legacy_groups;
+                *integrity.deferred_open_metadata_bytes.get_mut() = deferred.metadata_bytes;
+            }
+        }
+        Self {
+            integrity,
+            filters,
+            runtime_codec: Mutex::default(),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct SegmentReader {
     pub(crate) source: Arc<dyn ByteSource>,
     pub(crate) region_start: u64,
     region_end: u64,
     pub(crate) limits: ColumnarLimits,
-    pub(crate) groups: Arc<[GroupMetadata]>,
+    // The original array and its admission share exactly the same lifetime.
+    pub(crate) groups: crate::directory_owner::SharedGroupDirectory,
     row_count: usize,
     min_commit: CommitSeq,
     max_commit: CommitSeq,
@@ -92,15 +163,21 @@ pub struct SegmentReader {
     _cache_registration: Arc<RowGroupCacheRegistration>,
     lazy_counters: Arc<LazyReadCounters>,
     pub(crate) codec_registry: Arc<ColumnCodecRegistry>,
-    pub(crate) filter_counters: Arc<crate::point_filter::FilterReadCounters>,
+    counters: Arc<ReaderCounters>,
     format_major: u16,
     opened_payload_codec_usage: crate::PayloadCodecUsage,
-    runtime_payload_codec_usage: Arc<Mutex<crate::PayloadCodecUsage>>,
     integrity_state: SegmentIntegrityState,
-    integrity_counters: Arc<SegmentIntegrityCounters>,
 }
 
 impl SegmentReader {
+    /// Only a whole backing region can represent one physical backup object.
+    pub fn physical_backup_input(&self) -> Option<crate::PhysicalBackupInput<'_>> {
+        if self.region_start != 0 || self.region_end != self.source.len() {
+            return None;
+        }
+        self.source.physical_backup_input()
+    }
+
     /// Returns the canonical projection-registry proof used by this reader.
     ///
     /// `None` means the runtime has no typed projection capability. The digest
@@ -186,63 +263,64 @@ impl SegmentReader {
         codec_registry: Arc<ColumnCodecRegistry>,
     ) -> Result<Self> {
         validate_source_region(source.as_ref(), &region).map_err(columnar_source_error)?;
-        let is_v3 = format_v3::source_is_v3(source.as_ref(), &region, cache.read_memory())?;
-        let parsed = if is_v3 {
-            format_v3::parse_source(
-                source.as_ref(),
-                region.clone(),
-                &limits,
-                codec_registry.as_ref(),
-                cache.read_memory(),
-            )?
-        } else {
-            parse_source(
-                source.as_ref(),
-                region.clone(),
-                &limits,
-                cache.read_memory(),
-            )?
-        };
-        Self::from_parsed(
-            source,
-            region,
-            limits,
-            cache,
-            codec_registry,
-            parsed,
-            if is_v3 { 3 } else { 2 },
-            SegmentIntegrityState::FullyVerified,
-            format_v3::DeferredParseUsage::default(),
-        )
-    }
-
-    fn open_source_region_with_cache_and_codecs_deferred_v3(
-        source: Arc<dyn ByteSource>,
-        region: Range<u64>,
-        limits: ColumnarLimits,
-        cache: RowGroupCachePool,
-        codec_registry: Arc<ColumnCodecRegistry>,
-        expected: ExpectedSegmentIntegrity,
-    ) -> Result<Self> {
-        let (parsed, deferred) = format_v3::parse_source_deferred(
+        let opened = Self::prepare_source_open(
             source.as_ref(),
-            region.clone(),
+            &region,
             &limits,
             codec_registry.as_ref(),
             cache.read_memory(),
-            &expected,
+            None,
         )?;
-        Self::from_parsed(
-            source,
-            region,
-            limits,
-            cache,
-            codec_registry,
-            parsed,
-            3,
-            SegmentIntegrityState::DeferredPayload,
-            deferred,
-        )
+        Self::from_source_open(source, region, limits, cache, codec_registry, opened)
+    }
+
+    fn source_format_major(
+        source: &dyn ByteSource,
+        region: &Range<u64>,
+        memory: &crate::read_memory::ReadMemoryPool,
+    ) -> Result<u16> {
+        #[cfg(not(feature = "metadata-tail"))]
+        {
+            format_v3::source_is_v3(source, region, memory).map(|v3| if v3 { 3 } else { 2 })
+        }
+        #[cfg(feature = "metadata-tail")]
+        {
+            validate_source_region(source, region).map_err(columnar_source_error)?;
+            if region.end - region.start < 8 {
+                return Ok(2);
+            }
+            let magic = read_source_bytes_governed(source, region.start, 8, memory)
+                .map_err(columnar_source_error)?;
+            match magic.as_ref() {
+                b"CVCLSG03" => Ok(3),
+                b"CVCLSG04" => Ok(4),
+                _ => Ok(2),
+            }
+        }
+    }
+
+    fn parse_selected_format(
+        source: &dyn ByteSource,
+        region: Range<u64>,
+        limits: &ColumnarLimits,
+        codec_registry: &ColumnCodecRegistry,
+        memory: &crate::read_memory::ReadMemoryPool,
+        major: u16,
+    ) -> Result<crate::codec::ParsedSegment> {
+        match major {
+            3 => format_v3::parse_source(source, region, limits, codec_registry, memory),
+            #[cfg(feature = "metadata-tail")]
+            4 => crate::metadata_tail::read::parse(
+                source,
+                region,
+                limits,
+                codec_registry,
+                memory,
+                None,
+            )
+            .map(|(parsed, _)| parsed),
+            _ => parse_source(source, region, limits, memory),
+        }
     }
 
     pub fn open_source_region_with_cache_and_codecs_manifest_bound(
@@ -254,33 +332,26 @@ impl SegmentReader {
         expected: ExpectedSegmentIntegrity,
     ) -> Result<Self> {
         validate_source_region(source.as_ref(), &region).map_err(columnar_source_error)?;
-        if format_v3::source_is_v3(source.as_ref(), &region, cache.read_memory())? {
-            Self::open_source_region_with_cache_and_codecs_deferred_v3(
-                source,
-                region,
-                limits,
-                cache,
-                codec_registry,
-                expected,
-            )
-        } else {
-            let reader = Self::open_source_region_with_cache_and_codecs(
-                source,
-                region,
-                limits,
-                cache,
-                codec_registry,
-            )?;
-            if reader.row_count != expected.row_count
+        let opened = Self::prepare_source_open(
+            source.as_ref(),
+            &region,
+            &limits,
+            codec_registry.as_ref(),
+            cache.read_memory(),
+            Some(&expected),
+        )?;
+        let full = opened.format_major != 3;
+        let reader = Self::from_source_open(source, region, limits, cache, codec_registry, opened)?;
+        if full
+            && (reader.row_count != expected.row_count
                 || reader.file_digest != expected.digest
-                || reader.file_crc32 != expected.crc32
-            {
-                return Err(corrupt(
-                    "fully opened segment does not match its manifest proof",
-                ));
-            }
-            Ok(reader)
+                || reader.file_crc32 != expected.crc32)
+        {
+            return Err(corrupt(
+                "fully opened segment does not match its manifest proof",
+            ));
         }
+        Ok(reader)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -300,58 +371,17 @@ impl SegmentReader {
             parsed.groups.len(),
             parsed.decoded_estimated_bytes,
         )?;
-        let filter_counters = Arc::new(crate::point_filter::FilterReadCounters::for_groups(
+        let counters = Arc::new(ReaderCounters::new(
             &parsed.groups,
+            integrity_state,
+            deferred,
         ));
-        let integrity_counters = Arc::new(SegmentIntegrityCounters::default());
-        for group in &parsed.groups {
-            if group.source_schema_summary.is_available() {
-                integrity_counters
-                    .source_schema_summary_available_groups
-                    .fetch_add(1, Ordering::Relaxed);
-            } else {
-                integrity_counters
-                    .source_schema_summary_unavailable_groups
-                    .fetch_add(1, Ordering::Relaxed);
-            }
-            integrity_counters
-                .source_schema_summary_retained_bytes
-                .fetch_add(
-                    u64::try_from(group.source_schema_summary.retained_bytes()).unwrap_or(u64::MAX),
-                    Ordering::Relaxed,
-                );
-        }
-        match integrity_state {
-            SegmentIntegrityState::FullyVerified => {
-                integrity_counters.full_opens.store(1, Ordering::Relaxed);
-            }
-            SegmentIntegrityState::DeferredPayload => {
-                integrity_counters
-                    .deferred_opens
-                    .store(1, Ordering::Relaxed);
-                integrity_counters
-                    .deferred_open_payload_pages
-                    .store(deferred.payload_pages, Ordering::Relaxed);
-                integrity_counters
-                    .deferred_open_payload_bytes
-                    .store(deferred.payload_bytes, Ordering::Relaxed);
-                integrity_counters
-                    .deferred_open_coalesced_groups
-                    .store(deferred.coalesced_groups, Ordering::Relaxed);
-                integrity_counters
-                    .deferred_open_legacy_groups
-                    .store(deferred.legacy_groups, Ordering::Relaxed);
-                integrity_counters
-                    .deferred_open_metadata_bytes
-                    .store(deferred.metadata_bytes, Ordering::Relaxed);
-            }
-        }
         Ok(Self {
             source,
             region_start: region.start,
             region_end: region.end,
             limits,
-            groups: Arc::from(parsed.groups),
+            groups: crate::directory_owner::SharedGroupDirectory::freeze(parsed.groups)?,
             row_count: parsed.row_count,
             min_commit: parsed.min_commit,
             max_commit: parsed.max_commit,
@@ -362,12 +392,10 @@ impl SegmentReader {
             _cache_registration: cache_registration,
             lazy_counters: Arc::new(LazyReadCounters::default()),
             codec_registry,
-            filter_counters,
+            counters,
             format_major,
             opened_payload_codec_usage: parsed.payload_codec_usage,
-            runtime_payload_codec_usage: Arc::new(Mutex::new(crate::PayloadCodecUsage::default())),
             integrity_state,
-            integrity_counters,
         })
     }
 
@@ -385,8 +413,16 @@ impl SegmentReader {
 
     pub fn resource_range(&self) -> Option<(&str, &str)> {
         Some((
-            self.groups.first()?.min_id.as_str(),
-            self.groups.last()?.max_id.as_str(),
+            self.groups
+                .first()?
+                .min_id()
+                .contiguous_str()
+                .expect("full minimum fence"),
+            self.groups
+                .last()?
+                .max_id()
+                .contiguous_str()
+                .expect("full maximum fence"),
         ))
     }
 
@@ -410,51 +446,41 @@ impl SegmentReader {
         self.integrity_state
     }
 
+    pub(crate) fn filter_counters(&self) -> &crate::point_filter::FilterReadCounters {
+        &self.counters.filters
+    }
+
     pub fn integrity_usage(&self) -> SegmentIntegrityUsage {
+        let integrity = &self.counters.integrity;
         SegmentIntegrityUsage {
-            full_opens: self.integrity_counters.full_opens.load(Ordering::Relaxed),
-            deferred_opens: self
-                .integrity_counters
-                .deferred_opens
-                .load(Ordering::Relaxed),
-            full_verifications: self
-                .integrity_counters
-                .full_verifications
-                .load(Ordering::Relaxed),
-            full_verification_failures: self
-                .integrity_counters
+            full_opens: integrity.full_opens.load(Ordering::Relaxed),
+            deferred_opens: integrity.deferred_opens.load(Ordering::Relaxed),
+            full_verifications: integrity.full_verifications.load(Ordering::Relaxed),
+            full_verification_failures: integrity
                 .full_verification_failures
                 .load(Ordering::Relaxed),
-            deferred_open_payload_pages: self
-                .integrity_counters
+            deferred_open_payload_pages: integrity
                 .deferred_open_payload_pages
                 .load(Ordering::Relaxed),
-            deferred_open_payload_bytes: self
-                .integrity_counters
+            deferred_open_payload_bytes: integrity
                 .deferred_open_payload_bytes
                 .load(Ordering::Relaxed),
-            deferred_open_coalesced_groups: self
-                .integrity_counters
+            deferred_open_coalesced_groups: integrity
                 .deferred_open_coalesced_groups
                 .load(Ordering::Relaxed),
-            deferred_open_legacy_groups: self
-                .integrity_counters
+            deferred_open_legacy_groups: integrity
                 .deferred_open_legacy_groups
                 .load(Ordering::Relaxed),
-            deferred_open_metadata_bytes: self
-                .integrity_counters
+            deferred_open_metadata_bytes: integrity
                 .deferred_open_metadata_bytes
                 .load(Ordering::Relaxed),
-            source_schema_summary_available_groups: self
-                .integrity_counters
+            source_schema_summary_available_groups: integrity
                 .source_schema_summary_available_groups
                 .load(Ordering::Relaxed),
-            source_schema_summary_unavailable_groups: self
-                .integrity_counters
+            source_schema_summary_unavailable_groups: integrity
                 .source_schema_summary_unavailable_groups
                 .load(Ordering::Relaxed),
-            source_schema_summary_retained_bytes: self
-                .integrity_counters
+            source_schema_summary_retained_bytes: integrity
                 .source_schema_summary_retained_bytes
                 .load(Ordering::Relaxed),
         }
@@ -468,7 +494,8 @@ impl SegmentReader {
         let mut usage = self.opened_payload_codec_usage;
         usage.saturating_merge(
             *self
-                .runtime_payload_codec_usage
+                .counters
+                .runtime_codec
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner()),
         );
@@ -494,39 +521,35 @@ impl SegmentReader {
     }
 
     pub fn verify(&self) -> Result<()> {
-        self.integrity_counters
+        self.counters
+            .integrity
             .full_verifications
             .fetch_add(1, Ordering::Relaxed);
         let region = self.region_start..self.region_end;
-        let result = (|| {
-            let parsed = if format_v3::source_is_v3(
-                self.source.as_ref(),
-                &region,
-                self.decoded_groups.read_memory(),
-            )? {
-                format_v3::parse_source(
-                    self.source.as_ref(),
+        let result = crate::read_scope::with_read_scope(
+            self.source.as_ref(),
+            self.decoded_groups.read_memory(),
+            |view| {
+                let major =
+                    Self::source_format_major(view, &region, self.decoded_groups.read_memory())?;
+                let parsed = Self::parse_selected_format(
+                    view,
                     region,
                     &self.limits,
                     self.codec_registry.as_ref(),
                     self.decoded_groups.read_memory(),
-                )?
-            } else {
-                parse_source(
-                    self.source.as_ref(),
-                    region,
-                    &self.limits,
-                    self.decoded_groups.read_memory(),
-                )?
-            };
-            if parsed.file_digest != self.file_digest || parsed.file_crc32 != self.file_crc32 {
-                return Err(corrupt("columnar segment changed after it was opened"));
-            }
-            self.record_runtime_payload_codec(parsed.payload_codec_usage);
-            Ok(())
-        })();
+                    major,
+                )?;
+                if parsed.file_digest != self.file_digest || parsed.file_crc32 != self.file_crc32 {
+                    return Err(corrupt("columnar segment changed after it was opened"));
+                }
+                self.record_runtime_payload_codec(parsed.payload_codec_usage);
+                Ok(())
+            },
+        );
         if result.is_err() {
-            self.integrity_counters
+            self.counters
+                .integrity
                 .full_verification_failures
                 .fetch_add(1, Ordering::Relaxed);
         }
@@ -534,14 +557,16 @@ impl SegmentReader {
     }
 
     pub fn all_rows(&self) -> Result<Vec<PhysicalRow>> {
+        if self.groups.is_empty() {
+            return Ok(Vec::new());
+        }
         let mut rows = Vec::with_capacity(self.row_count);
-        let cache_decoded_groups = self.cache_can_hold_all();
-        for group in self.groups.iter() {
-            if cache_decoded_groups {
+        if self.cache_can_hold_all() {
+            for group in self.groups.iter() {
                 rows.extend(self.decode(group)?.iter().cloned());
-            } else {
-                rows.extend(into_decoded_rows(self.decode_uncached_rows(group)?)?);
             }
+        } else {
+            self.append_uncached_scan(&mut rows)?;
         }
         Ok(rows)
     }
@@ -570,16 +595,7 @@ impl SegmentReader {
         &self,
         request: &crate::TypedPredicateScanRequest,
     ) -> Result<crate::TypedPredicateScanResult> {
-        crate::typed::scan_physical_predicate(
-            self.source.as_ref(),
-            self.region_start,
-            &self.groups,
-            &self.limits,
-            self.codec_registry.as_ref(),
-            self.decoded_groups.read_memory(),
-            request,
-            None,
-        )
+        crate::typed::scan_physical_predicate(self, request)
     }
 
     /// Maps a physical typed predicate scan to ResourceID candidates by
@@ -740,7 +756,7 @@ impl SegmentReader {
             cache_decoded_groups: None,
             group_index: self
                 .groups
-                .partition_point(|group| group.max_id.as_str() < lower.as_str()),
+                .partition_point(|group| group.max_id().cmp_str(lower.as_str()).is_lt()),
             rows: CursorRows::Empty,
             lower_bound: Some(lower.clone()),
         }
@@ -761,7 +777,7 @@ impl SegmentReader {
             reader: self.clone(),
             group_index: self
                 .groups
-                .partition_point(|group| group.max_id.as_str() < lower.as_str()),
+                .partition_point(|group| group.max_id().cmp_str(lower.as_str()).is_lt()),
             rows: Vec::new().into_iter(),
             lower_bound: Some(lower.clone()),
             operation: None,
@@ -777,7 +793,7 @@ impl SegmentReader {
             reader: self.clone(),
             group_index: self
                 .groups
-                .partition_point(|group| group.max_id.as_str() < lower.as_str()),
+                .partition_point(|group| group.max_id().cmp_str(lower.as_str()).is_lt()),
             rows: Vec::new().into_iter(),
             lower_bound: Some(lower.clone()),
             operation: Some(operation),
@@ -792,46 +808,7 @@ impl SegmentReader {
             && self
                 .groups
                 .windows(2)
-                .all(|pair| pair[0].max_id < pair[1].min_id)
-    }
-
-    pub fn visible_rows(&self, snapshot: CommitSeq) -> Result<Vec<PhysicalRow>> {
-        let mut visible = BTreeMap::<ResourceId, PhysicalRow>::new();
-        let cache_decoded_groups = self.cache_can_hold_all();
-        for group in self
-            .groups
-            .iter()
-            .filter(|group| group.min_commit <= snapshot)
-        {
-            if cache_decoded_groups {
-                for row in self
-                    .decode(group)?
-                    .iter()
-                    .filter(|row| row.commit_seq <= snapshot)
-                {
-                    visible.insert(row.resource_id.clone(), row.clone());
-                }
-            } else {
-                for row in into_decoded_rows(self.decode_uncached_rows(group)?)? {
-                    if row.commit_seq <= snapshot {
-                        visible.insert(row.resource_id.clone(), row);
-                    }
-                }
-            }
-        }
-        Ok(visible.into_values().collect())
-    }
-
-    pub fn visible_puts_of_type(
-        &self,
-        type_url: &str,
-        snapshot: CommitSeq,
-    ) -> Result<Vec<PhysicalRow>> {
-        Ok(self
-            .visible_rows(snapshot)?
-            .into_iter()
-            .filter(|row| row.operation == RowOperation::Put && row.type_url == type_url)
-            .collect())
+                .all(|pair| pair[0].max_id() < pair[1].min_id())
     }
 
     fn decode(&self, group: &GroupMetadata) -> Result<SharedDecodedRows> {
@@ -872,6 +849,10 @@ impl SegmentReader {
     }
 
     fn decode_uncached_rows(&self, group: &GroupMetadata) -> Result<SharedDecodedRows> {
+        self.decode_owned_rows(group).map(Arc::new)
+    }
+
+    fn decode_owned_rows(&self, group: &GroupMetadata) -> Result<DecodedRows> {
         self.decoded_groups
             .decode_transient(group.decoded_estimated_bytes, || {
                 let block = self.block(group)?;
@@ -889,20 +870,67 @@ impl SegmentReader {
                 let block = self.block_observed(group, observer)?;
                 self.decode_block(group, &block)
             })
+            .map(Arc::new)
     }
 
     fn cache_can_hold_all(&self) -> bool {
         self.decoded_groups.registered_set_fits()
     }
 
+    #[inline]
     fn candidate_groups(&self, id: &ResourceId) -> &[GroupMetadata] {
+        let groups = self.groups.as_ref();
+        if groups.is_empty() {
+            return &[];
+        }
         let target = id.as_str();
-        let start = self
-            .groups
-            .partition_point(|group| group.max_id.as_str() < target);
-        let remaining = &self.groups[start..];
-        let length = remaining.partition_point(|group| group.min_id.as_str() <= target);
-        &remaining[..length]
+        if groups.len() == 1 {
+            return if groups[0].fences.contains(target) {
+                groups
+            } else {
+                &[]
+            };
+        }
+        if groups.len() <= 4 {
+            for (start, group) in groups.iter().enumerate() {
+                let upper = group.max_id().cmp_str(target);
+                if upper.is_lt() {
+                    continue;
+                }
+                if upper.is_gt() {
+                    return if group.min_id().cmp_str(target).is_gt() {
+                        &[]
+                    } else {
+                        &groups[start..start + 1]
+                    };
+                }
+                let mut end = start + 1;
+                while end < groups.len() && !groups[end].min_id().cmp_str(target).is_gt() {
+                    end += 1;
+                }
+                return &groups[start..end];
+            }
+            return &[];
+        }
+        let start = groups.partition_point(|group| group.max_id().cmp_str(target).is_lt());
+        let remaining = &groups[start..];
+        let Some(first) = remaining.first() else {
+            return &[];
+        };
+        if first.min_id().cmp_str(target).is_gt() {
+            return &[];
+        }
+        // Most points touch one group. Search the tail only when the same ID
+        // crosses a boundary; strict (ID, commit) ordering was checked at open.
+        let tail = &remaining[1..];
+        if tail
+            .first()
+            .is_none_or(|group| group.min_id().cmp_str(target).is_gt())
+        {
+            return &remaining[..1];
+        }
+        let length = tail.partition_point(|group| !group.min_id().cmp_str(target).is_gt());
+        &remaining[..length + 1]
     }
 
     fn cache_key(&self, group: &GroupMetadata) -> RowGroupCacheKey {
@@ -913,7 +941,7 @@ impl SegmentReader {
     }
 
     fn block(&self, group: &GroupMetadata) -> Result<GovernedSourceBytes<'_>> {
-        self.block_inner(group, None)
+        self.block_inner(group.offset, group.length, None)
     }
 
     fn block_observed(
@@ -921,41 +949,42 @@ impl SegmentReader {
         group: &GroupMetadata,
         observer: &cognivium_common::read_observer::ReadOperationObserver,
     ) -> Result<GovernedSourceBytes<'_>> {
-        self.block_inner(group, Some(observer))
+        self.block_inner(group.offset, group.length, Some(observer))
     }
 
     fn block_inner(
         &self,
-        group: &GroupMetadata,
+        offset: usize,
+        length: usize,
         observer: Option<&cognivium_common::read_observer::ReadOperationObserver>,
     ) -> Result<GovernedSourceBytes<'_>> {
         let start = self
             .region_start
             .checked_add(
-                u64::try_from(group.offset)
+                u64::try_from(offset)
                     .map_err(|_| corrupt("row group offset exceeds byte address space"))?,
             )
             .ok_or_else(|| corrupt("row group source offset overflow"))?;
         let end = start
             .checked_add(
-                u64::try_from(group.length)
+                u64::try_from(length)
                     .map_err(|_| corrupt("row group length exceeds byte address space"))?,
             )
             .filter(|end| *end <= self.region_end)
             .ok_or_else(|| corrupt("row group source range is invalid"))?;
-        debug_assert_eq!(end - start, group.length as u64);
+        debug_assert_eq!(end - start, length as u64);
         match observer {
             Some(observer) => read_source_bytes_governed_observed(
                 self.source.as_ref(),
                 start,
-                group.length,
+                length,
                 self.decoded_groups.read_memory(),
                 observer,
             ),
             None => read_source_bytes_governed(
                 self.source.as_ref(),
                 start,
-                group.length,
+                length,
                 self.decoded_groups.read_memory(),
             ),
         }
@@ -964,17 +993,23 @@ impl SegmentReader {
 
     fn decode_block(&self, group: &GroupMetadata, block: &[u8]) -> Result<Vec<PhysicalRow>> {
         match &group.storage {
-            GroupStorage::V2 => decode_group(block, &self.limits, group.offset, group.first_row)
-                .map(|(_, rows)| rows),
-            GroupStorage::V3(_) => format_v3::decode_group(
+            GroupStorage::V2 => decode_group(
+                block,
+                &self.limits,
+                group.offset,
+                group.first_row,
+                crate::parse_memory::ParseAdmission::query(self.decoded_groups.read_memory()),
+            )
+            .map(|parsed| parsed.rows),
+            GroupStorage::V3(_) => format_v3::decode_rows(
                 block,
                 &self.limits,
                 self.codec_registry.as_ref(),
                 group.offset,
                 group.first_row,
-                Some(self.decoded_groups.read_memory()),
+                self.decoded_groups.read_memory(),
             )
-            .map(|(_, rows, usage)| {
+            .map(|(rows, usage)| {
                 self.record_runtime_payload_codec(usage);
                 rows
             }),
@@ -982,16 +1017,51 @@ impl SegmentReader {
     }
 
     fn record_runtime_payload_codec(&self, usage: crate::PayloadCodecUsage) {
-        self.runtime_payload_codec_usage
+        self.counters
+            .runtime_codec
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .saturating_merge(usage);
+    }
+
+    fn load_authority_metadata(
+        &self,
+        group: &GroupMetadata,
+        layout: &crate::model::V3GroupLayout,
+        operation: Option<&LazyReadOperationObserver>,
+    ) -> Result<SharedAuthorityMetadata> {
+        let metadata_bytes = format_v3::lazy_authority_metadata_range(layout, &self.limits)?.len();
+        self.decoded_groups
+            .get_or_load_authority(self.cache_key(group), metadata_bytes, || {
+                let columns = format_v3::read_lazy_metadata_columns(
+                    self.source.as_ref(),
+                    self.region_start,
+                    layout,
+                    &self.limits,
+                    self.decoded_groups.read_memory(),
+                    operation.map(LazyReadOperationObserver::source),
+                )?;
+                self.lazy_counters.record_metadata(1, metadata_bytes);
+                if let Some(operation) = operation {
+                    operation.counters().record_metadata(1, metadata_bytes);
+                }
+                Ok(columns.map(Vec::into_boxed_slice))
+            })
     }
 
     pub(crate) fn lazy_group(
         &self,
         group: &GroupMetadata,
         operation: Option<&LazyReadOperationObserver>,
+    ) -> Result<Vec<LazyPhysicalRow>> {
+        self.lazy_group_with_payload_memory(group, operation, self.decoded_groups.read_memory())
+    }
+
+    pub(super) fn lazy_group_with_payload_memory(
+        &self,
+        group: &GroupMetadata,
+        operation: Option<&LazyReadOperationObserver>,
+        payload_memory: &crate::read_memory::ReadMemoryPool,
     ) -> Result<Vec<LazyPhysicalRow>> {
         match &group.storage {
             GroupStorage::V2 => {
@@ -1006,33 +1076,15 @@ impl SegmentReader {
                     .collect())
             }
             GroupStorage::V3(layout) => {
-                let metadata_bytes = layout.columns[7]
-                    .range
-                    .end
-                    .checked_sub(layout.columns[0].range.start)
-                    .ok_or_else(|| corrupt("lazy metadata extent range is invalid"))?;
-                let _metadata = self
-                    .decoded_groups
-                    .read_memory()
-                    .reserve_lazy_decode(metadata_bytes)?;
-                let columns = format_v3::read_lazy_metadata_columns(
-                    self.source.as_ref(),
-                    self.region_start,
-                    layout,
-                    &self.limits,
-                    self.decoded_groups.read_memory(),
-                    operation.map(LazyReadOperationObserver::source),
-                )?;
-                self.lazy_counters.record_metadata(1, metadata_bytes);
+                let metadata = self.load_authority_metadata(group, layout, operation)?;
                 self.lazy_counters
                     .record_payload_available(layout.payload_logical_bytes);
                 if let Some(operation) = operation {
-                    operation.counters().record_metadata(1, metadata_bytes);
                     operation
                         .counters()
                         .record_payload_available(layout.payload_logical_bytes);
                 }
-                let refs = columns.each_ref().map(Vec::as_slice);
+                let refs = metadata.columns().each_ref().map(Box::as_ref);
                 let (headers, ranges) = decode_authority_headers(
                     refs,
                     layout.payload_logical_bytes,
@@ -1046,7 +1098,7 @@ impl SegmentReader {
                     &self.limits,
                     LazyReadScope::new(Arc::clone(&self.lazy_counters), operation.cloned()),
                     self.codec_registry.page_codec_runtime().clone(),
-                    self.decoded_groups.read_memory().clone(),
+                    payload_memory.clone(),
                 );
                 Ok(headers
                     .into_iter()
@@ -1129,7 +1181,7 @@ impl SegmentCursor {
                     index: 0,
                 }
             } else {
-                CursorRows::Owned(into_decoded_rows(self.reader.decode_uncached_rows(group)?)?)
+                CursorRows::Owned(self.reader.decode_owned_rows(group)?.into_iter())
             };
             self.group_index += 1;
         }

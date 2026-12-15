@@ -1,5 +1,5 @@
 use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Write};
+use std::io::{Read, Seek, Write};
 use std::path::Path;
 
 use cognivium_common::StableError;
@@ -18,6 +18,7 @@ pub(super) fn create_directory_all(
     metadata(governor, context, || fs::create_dir_all(path))
 }
 
+#[cfg(not(unix))]
 pub(super) fn open_lock_file(
     path: &Path,
     governor: &DeviceIoGovernor,
@@ -33,6 +34,7 @@ pub(super) fn open_lock_file(
     })
 }
 
+#[cfg(not(unix))]
 pub(super) fn open_existing_lock_file(
     path: &Path,
     governor: &DeviceIoGovernor,
@@ -53,8 +55,29 @@ pub(super) fn create_new(
     })
 }
 
-pub(super) fn truncate(file: &File, governor: &DeviceIoGovernor, context: IoContext) -> Result<()> {
-    metadata(governor, context, || file.set_len(0))
+/// Called with the stable inode exclusively locked and the fresh file cursor at zero.
+pub(super) fn refresh_lock_marker(
+    file: &mut File,
+    file_len: u64,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+) -> Result<()> {
+    let marker = format!("{}\n", std::process::id());
+    if file_len == marker.len() as u64 {
+        // std::process::id() is u32. Never allocate or read based on the old file length.
+        let mut buffer = [0_u8; b"4294967295\n".len()];
+        let observed = &mut buffer[..marker.len()];
+        GovernedReader::new(&mut *file, governor.clone(), context)
+            .read_exact(observed)
+            .map_err(stream_error)?;
+        if observed == marker.as_bytes() {
+            return sync_file(file, governor, context);
+        }
+        file.rewind()?;
+    }
+    metadata(governor, context, || file.set_len(0))?;
+    write_all(file, marker.as_bytes(), governor, context)?;
+    sync_file(file, governor, context)
 }
 
 pub(super) fn write_all(
@@ -138,7 +161,40 @@ pub(super) fn validate_exact_file(
     Ok(())
 }
 
-fn metadata<T>(
+/// Fixed wire metadata under the original I/O owner. Neither the allocation nor
+/// the read length is selected by disk bytes; reject links and inode changes.
+pub(super) fn read_fixed_file<const N: usize>(
+    path: &Path,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+) -> Result<[u8; N]> {
+    let named = metadata(governor, context, || fs::symlink_metadata(path))?;
+    if !named.file_type().is_file() || named.len() != N as u64 {
+        return Err(incompatible(path));
+    }
+    let file = metadata(governor, context, || File::open(path))?;
+    let opened = metadata(governor, context, || file.metadata())?;
+    if !opened.is_file() || opened.len() != N as u64 {
+        return Err(incompatible(path));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (named.dev(), named.ino()) != (opened.dev(), opened.ino()) {
+            return Err(incompatible(path));
+        }
+    }
+    let mut reader = GovernedReader::new(file, governor.clone(), context);
+    let mut bytes = [0; N];
+    reader.read_exact(&mut bytes).map_err(stream_error)?;
+    let mut trailing = [0];
+    if reader.read(&mut trailing).map_err(stream_error)? != 0 {
+        return Err(incompatible(path));
+    }
+    Ok(bytes)
+}
+
+pub(super) fn metadata<T>(
     governor: &DeviceIoGovernor,
     context: IoContext,
     operation: impl FnOnce() -> std::io::Result<T>,

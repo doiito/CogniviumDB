@@ -244,6 +244,18 @@ impl TypedProjectionSchema {
         Ok(())
     }
 
+    pub(super) fn validate_registration(&self) -> Result<()> {
+        // Public fields may have changed since construction. Once registered,
+        // the schema is shared immutably by the identity and source indexes.
+        self.validate()?;
+        if self.compute_digest() != self.digest {
+            return Err(invalid(
+                "typed projection schema changed after construction",
+            ));
+        }
+        Ok(())
+    }
+
     fn compute_digest(&self) -> [u8; 32] {
         let mut hasher = blake3::Hasher::new();
         hasher.update(b"cognivium.typed-projection-schema.v1\0");

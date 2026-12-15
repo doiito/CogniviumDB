@@ -16,7 +16,7 @@ cognivium-integrity-tree = { path = "../integrity-tree" }
 cognivium-page-codec = { path = "../page-codec" }
 cognivium-replication-api = { path = "../replication-api" }
 cognivium-resource-governor = { path = "../resource-governor" }
-serde_json = "1.0.151"
+serde_json.workspace = true
 rustix = { version = "1.1.4", features = ["fs"] }
 serde = { version = "1.0.229", features = ["derive"] }
 uuid = { version = "1.26.0", features = ["v7"] }

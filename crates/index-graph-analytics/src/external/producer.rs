@@ -11,6 +11,7 @@ use cognivium_index_api::{
 };
 use cognivium_integer_codec::IntegerCodecRegistry;
 use cognivium_page_codec::PageCodecRuntime;
+#[cfg(test)]
 use cognivium_types::Generation;
 
 use super::chunk::{SpillResult, SpillRun, spill_chunks};
@@ -61,10 +62,12 @@ impl PagedExternalBuilder {
 impl ExternalIndexBuilder for PagedExternalBuilder {
     fn build(
         self: Box<Self>,
+        watermark: IndexWatermark,
         source: &mut dyn IndexDeltaSource,
         workspace: &mut dyn ArtifactBuildWorkspace,
     ) -> Result<ExternalIndexBuildOutput> {
         let shape = source.shape().validate()?;
+        let watermark = shape.validate_watermark(watermark)?;
         let projection = source.projection().cloned();
         let plan = self.plan.validate(shape)?;
         let expected = expected_plan(
@@ -345,12 +348,7 @@ impl ExternalIndexBuilder for PagedExternalBuilder {
         };
         receipt.validate(shape, plan)?;
         Ok(ExternalIndexBuildOutput {
-            watermark: IndexWatermark {
-                base_seq: shape.snapshot,
-                delta_seq: shape.snapshot,
-                schema_generation: Generation(0),
-                policy_generation: Generation(0),
-            },
+            watermark,
             verification: IndexVerificationReport {
                 checked_files: usage.final_files,
                 checked_entries: checked_entries(&metadata)?,

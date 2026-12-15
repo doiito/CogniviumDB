@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod build_memory;
 mod codec;
 mod config;
 mod memory;
@@ -651,6 +652,16 @@ impl IndexProvider for Bm25IndexProvider {
         Ok(digest)
     }
 
+    fn build_planning_memory(
+        &self,
+        descriptor: &IndexDescriptor,
+        normalized_config: &[u8],
+        _deltas: &[IndexDelta],
+    ) -> Result<Option<IndexMemoryEstimate>> {
+        let (_, analyzer) = self.validated(descriptor, normalized_config)?;
+        build_memory::planning(analyzer.as_ref())
+    }
+
     fn build_memory(
         &self,
         descriptor: &IndexDescriptor,
@@ -950,6 +961,87 @@ mod tests {
         let mut builder = provider.create(descriptor, config).unwrap();
         builder.ingest(deltas).unwrap();
         builder.finish().unwrap()
+    }
+
+    #[test]
+    fn diverse_text_build_ownership_covers_retained_and_encoded_buffers() {
+        for count in [0, 1, 4, 32, 288, 1024] {
+            let diverse: String = (0..count)
+                .map(|i| char::from_u32(0x4e00 + i).unwrap())
+                .collect();
+            let (provider, descriptor, config) = setup(b"{}");
+            let deltas = vec![
+                delta(1, &"t".repeat(128), &"a".repeat(128), &diverse),
+                delta(2, "tenant-b", "second", &"公开样本".repeat(72)),
+                delta(3, "tenant-b", "third", &diverse),
+            ];
+            let plan = provider
+                .build_memory(&descriptor, &config, &deltas)
+                .unwrap();
+            let output = build(&provider, descriptor, &config, &deltas);
+            let actual = output.index.resident_memory_bytes().unwrap();
+            let artifacts = cognivium_index_api::memory::artifact_file_map_memory_bytes(
+                output
+                    .artifact_files
+                    .iter()
+                    .map(|(k, v)| (k.len(), v.capacity())),
+            )
+            .unwrap();
+            assert!(
+                actual <= plan.retained_bytes,
+                "{count}: {actual} > {}",
+                plan.retained_bytes
+            );
+            assert!(actual + artifacts <= plan.peak_bytes);
+            output.index.verify().unwrap();
+        }
+    }
+
+    #[test]
+    fn older_analyzer_memory_contract_still_covers_distinct_postings() {
+        #[derive(Debug)]
+        struct Legacy(UnicodeAnalyzer);
+        impl Analyzer for Legacy {
+            fn analyzer_id(&self) -> ProviderId {
+                self.0.analyzer_id()
+            }
+            fn version(&self) -> FormatVersion {
+                self.0.version()
+            }
+            fn config_digest(&self) -> Digest {
+                self.0.config_digest()
+            }
+            fn analyze(&self, text: &str) -> Result<Vec<cognivium_index_api::AnalyzedToken>> {
+                self.0.analyze(text)
+            }
+            fn analyze_memory(&self, text: &str) -> Result<IndexMemoryEstimate> {
+                self.0.analyze_memory(text)
+            }
+        }
+        let (mut provider, descriptor, config) = setup(b"{}");
+        let registry = Arc::new(AnalyzerRegistry::default());
+        registry
+            .register(Arc::new(Legacy(
+                UnicodeAnalyzer::standard(ProviderId::parse("builtin.analyzer.unicode").unwrap())
+                    .unwrap(),
+            )))
+            .unwrap();
+        provider.analyzers = registry;
+        assert!(
+            provider
+                .build_planning_memory(&descriptor, &config, &[])
+                .unwrap()
+                .is_none()
+        );
+        let text: String = (0..288)
+            .map(|i| char::from_u32(0x4e00 + i).unwrap())
+            .collect();
+        let values = [delta(1, "tenant-a", "doc", &text)];
+        let plan = provider
+            .build_memory(&descriptor, &config, &values)
+            .unwrap();
+        let output = build(&provider, descriptor, &config, &values);
+        assert!(output.index.resident_memory_bytes().unwrap() <= plan.retained_bytes);
     }
 
     fn budget() -> ResourceBudget {

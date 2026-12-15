@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 source ./scripts/lib/gates.sh
-require_gate_tools mkdir npm python3
+require_gate_tools mkdir npm python3 rm
 
 repo_root="$(pwd -P)"
 mkdir -p target/client-sdk/npm-cache
@@ -22,6 +22,7 @@ if [[ -e "${artifact}" ]]; then
 fi
 
 pushd sdk/typescript >/dev/null
+rm -rf dist
 npm run build
 npm pack --ignore-scripts --pack-destination "${output}" >/dev/null
 popd >/dev/null

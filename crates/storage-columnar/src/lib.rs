@@ -4,14 +4,22 @@ mod cache;
 mod codec;
 mod codec_usage;
 mod column_codec;
+mod cursor_memory;
 mod dictionary;
+mod directory_owner;
 mod encode_memory;
+mod fence_directory;
 mod format_v3;
 mod lazy;
+#[cfg(feature = "metadata-tail")]
+mod metadata_tail;
 mod model;
+mod page_directory;
+mod parse_memory;
 mod payload_codec;
 mod point_filter;
 mod read_memory;
+mod read_scope;
 mod reader;
 mod source;
 mod source_schema_summary;
@@ -31,17 +39,24 @@ pub use encode_memory::{EncodeMemoryPool, EncodeMemoryUsage};
 pub use lazy::{
     LazyPhysicalRow, LazyReadOperationObserver, LazyReadOperationReceipt, LazyReadUsage,
 };
+#[cfg(feature = "metadata-tail")]
+pub use metadata_tail::{
+    ExpectedMetadataTailIntegrity, MetadataSpool, MetadataSpoolReader, MetadataTailEncodeStats,
+    MetadataTailEncoder, MetadataTailProof, MetadataTailReadOptions,
+};
 pub use model::{
     ColumnarLimits, PayloadCompression, PhysicalRow, PointFilterPolicy, RowHeader, RowOperation,
 };
 pub use point_filter::{PointFilterUsage, PointLookup};
+pub use read_scope::SourceReadMemory;
 pub use reader::{
-    ExpectedSegmentIntegrity, LazyRowCursor, SegmentCursor, SegmentIntegrityState,
+    BudgetedLazyRowCursor, ExpectedSegmentIntegrity, GovernedLazyPhysicalRow,
+    GovernedLazyRowCursor, LazyRowCursor, SegmentCursor, SegmentIntegrityState,
     SegmentIntegrityUsage, SegmentReader,
 };
 pub use source::{
-    ByteSource, ByteSourceUsage, MemoryByteSource, SourceBytes, read_source_bytes,
-    validate_source_region,
+    ByteSource, ByteSourceUsage, MemoryByteSource, PhysicalBackupInput, SourceBytes,
+    read_source_bytes, validate_source_region,
 };
 pub use stream_encoder::{SegmentEncodeStats, SortedSegmentEncoder, maximum_encode_memory_bytes};
 pub use typed::{
@@ -365,11 +380,11 @@ mod tests {
         assert_eq!(row.header().resource_id.as_str(), "row-2");
         assert_eq!(row.materialize().unwrap().payload, vec![b'c'; 700]);
         let receipt = operation.receipt();
-        assert_eq!(receipt.lazy.metadata_read_calls, 1);
+        assert_eq!(receipt.lazy.metadata_read_calls, 0);
         assert_eq!(receipt.lazy.payload_materializations, 1);
         assert_eq!(receipt.lazy.payload_materialized_bytes, 700);
         assert!(receipt.lazy.payload_read_pages > 0);
-        assert_eq!(receipt.source.source_calls, 2);
+        assert_eq!(receipt.source.source_calls, 1);
         assert!(receipt.source.backend.is_none());
     }
 
@@ -843,7 +858,8 @@ mod tests {
             cache.clone(),
         )
         .unwrap();
-        let competing = parent.reserve(parent.usage().limit - 1).unwrap();
+        // Leave exactly one free byte after the live page directory's charge.
+        let competing = parent.reserve(parent.available_bytes() - 1).unwrap();
         let before = source.usage();
         let error = reader.all_rows().unwrap_err();
         assert_eq!(error.code, "COLUMNAR_CACHE_MEMORY");
@@ -884,7 +900,9 @@ mod tests {
         )
         .unwrap();
         let decoded = cache.usage().unwrap().registered_estimated_bytes;
-        let competing = parent.reserve(parent.usage().limit - decoded).unwrap();
+        // Preserve the original exact decoded-row headroom, while the existing
+        // directory allocation remains paid by this same parent.
+        let competing = parent.reserve(parent.available_bytes() - decoded).unwrap();
         let before = source.usage();
         let error = reader.all_rows().unwrap_err();
         assert_eq!(error.code, "COLUMNAR_READ_MEMORY");
@@ -907,6 +925,7 @@ mod tests {
         bounded.row_group_rows = 2;
         bounded.payload_page_bytes = 64;
         bounded.max_read_extent_bytes = 128;
+        bounded.max_cached_row_group_bytes = 1;
         let rows = vec![PhysicalRow {
             resource_id: ResourceId::parse("lazy-memory").unwrap(),
             commit_seq: CommitSeq(1),
@@ -929,7 +948,7 @@ mod tests {
         )
         .unwrap();
 
-        let held = parent.reserve(parent.usage().limit).unwrap();
+        let held = parent.reserve(parent.available_bytes()).unwrap();
         let before_metadata = source.usage();
         let error = reader
             .visible_lazy(&ResourceId::parse("lazy-memory").unwrap(), CommitSeq(1))
@@ -943,7 +962,7 @@ mod tests {
             .visible_lazy(&ResourceId::parse("lazy-memory").unwrap(), CommitSeq(1))
             .unwrap()
             .unwrap();
-        let held = parent.reserve(parent.usage().limit).unwrap();
+        let held = parent.reserve(parent.available_bytes()).unwrap();
         let before_payload = source.usage();
         let error = lazy.materialize().unwrap_err();
         assert_eq!(error.code, "COLUMNAR_READ_MEMORY");
@@ -959,6 +978,12 @@ mod tests {
         assert!(parent.usage().used >= usage.lazy_extent_memory.used);
         drop(lazy);
         assert_eq!(cache.usage().unwrap().lazy_extent_memory.used, 0);
+        assert_eq!(
+            parent.usage().used,
+            cache.usage().unwrap().directory_page_memory.used
+                + cache.usage().unwrap().directory_memory.used
+        );
+        drop(reader);
         assert_eq!(parent.usage().used, 0);
     }
 
@@ -1170,13 +1195,15 @@ mod tests {
         let point_usage = reader.cache_usage().unwrap();
         assert_eq!(point_usage.registered_segments, 1);
         assert_eq!(point_usage.registered_groups, 3);
-        assert_eq!(point_usage.groups, 0);
+        assert_eq!(point_usage.groups, 1);
+        assert_eq!(point_usage.authority_metadata_entries, 1);
         assert_eq!(point_usage.hits, 0);
         assert_eq!(point_usage.misses, 0);
 
         assert_eq!(reader.all_rows().unwrap(), rows);
         let populated = reader.cache_usage().unwrap();
-        assert_eq!(populated.groups, 0);
+        assert_eq!(populated.groups, 1);
+        assert_eq!(populated.authority_metadata_entries, 1);
         for snapshot in 0..=6 {
             for id in ids {
                 let parsed = ResourceId::parse(id).unwrap();

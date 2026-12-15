@@ -427,12 +427,13 @@ pub(super) fn prepare_generation<'a>(
         key,
         quarantine,
         manifest_digest: published.manifest.manifest_digest.clone(),
-        artifact: GenerationArtifact {
+        artifact: Box::new(GenerationArtifact {
             manifest_digest: published.manifest.manifest_digest,
+            encryption: None,
             watermark: published.output.watermark,
             total_bytes: published.manifest.body.total_bytes,
             verification: published.output.verification,
-        },
+        }),
     })
 }
 

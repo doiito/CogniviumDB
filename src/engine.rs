@@ -38,7 +38,7 @@ use cognivium_index_graph::GraphIndexProvider;
 use cognivium_index_memory::MemoryIndexProvider;
 use cognivium_index_ordered::{OrderedIdentityDirectory, OrderedIdentityProviderKey};
 use cognivium_index_runtime::{GovernedBuildOutput, IndexMemoryRuntime};
-use cognivium_index_scalar::ScalarIndexProvider;
+use cognivium_index_scalar::{PersistentScalarSnapshotProvider, ScalarIndexProvider};
 use cognivium_index_vector_paged::{
     PagedVectorIndexProvider, PagedVectorMetrics, PagedVectorMetricsSnapshot,
     PagedVectorQueryMemory, PagedVectorResources,
@@ -55,10 +55,9 @@ use cognivium_recovery_pack_local::{
 };
 use cognivium_resource_governor::{IoContext, ResourceGovernor, ResourceGovernorConfig};
 use cognivium_semantic::{
-    CompiledOntology, CompiledProjectionSet, CompiledShapeSet, SEMANTIC_EXPORT_PROFILE,
-    SemanticLimits, ShapeTarget, canonical_json, canonical_json_digest, compile_context,
-    compile_ontology, compile_projection, compile_shapes, execute_projection,
-    export_compacted_json_ld, export_nquads, infer_document, process_document, validate_node,
+    CompiledOntology, CompiledProjectionSet, CompiledShapeSet, ProcessingProfile, SemanticLimits,
+    ShapeTarget, canonical_json, canonical_json_digest, compile_registered_context,
+    execute_projection, export_compacted_json_ld, export_nquads, infer_document, validate_node,
 };
 use cognivium_storage_api::{
     CommitReceipt, Mutation, MutationBatch, MutationOperation, StorageEngine,
@@ -85,17 +84,100 @@ use crate::device_io::DatabaseRuntime;
 use crate::error::{Error, Result};
 use crate::model::*;
 use crate::retrieval;
+
+mod delivery_log;
+mod encrypted_commit_receipt;
+mod encrypted_memory;
+mod encrypted_resource_write;
+mod encrypted_semantic;
+mod governance_memory;
+#[cfg(feature = "fault-injection")]
+mod hook_commit_faults;
+mod hook_rules;
+mod hook_trust;
+mod memory_state_memory;
+mod object_labels;
+mod object_policy;
+mod outbox_page;
+mod provenance_execution;
+mod resource_catalog_memory;
+mod resource_hook_transform;
+mod security_record_memory;
+mod semantic_state_memory;
+mod semantic_write_memory;
 use crate::statistics::{
     StatisticsCatalog, StatisticsDocument, StatisticsDomain, ValidTimeInterval,
 };
 use crate::wal::{self, Wal};
+pub use encrypted_commit_receipt::{
+    EncryptedHookRuleCommitReceipt, EncryptedResourceCommitReceipt,
+};
+pub use encrypted_resource_write::EncryptedResourceWriteCapability;
+#[cfg(feature = "fault-injection")]
+pub use hook_commit_faults::{
+    HookCommitFaultController, HookCommitFaultPoint, HookRuleCommitFaultController,
+    HookTrustCommitFaultController, HookTrustCommitFaultPoint, HookedResourceCommitFaultController,
+};
+pub use object_labels::{
+    ObjectLabelCapabilities, ObjectLabelLease, ObjectLabelPrincipal, ObjectLabelRequestScope,
+};
+pub use object_policy::{
+    ActiveObjectPolicyLease, ActiveObjectSecurityLease, EncryptedActiveObjectSecurityLease,
+    EncryptedObjectPolicyLease, EncryptedObjectSecurityAnchorControl,
+    EncryptedObjectSecurityHistoryChunk, EncryptedPreparedObjectSecurityHistory,
+    EncryptedPreparedObjectSecuritySuccession, ObjectPolicyFilePublishOptions, ObjectPolicyLease,
+    ObjectPolicyPrincipal, ObjectPolicyRequestScope, ObjectSecurityAnchorAuthority,
+    ObjectSecurityAnchorBootstrapAuthority, ObjectSecurityAnchorControl,
+    ObjectSecurityAnchorControlReport, ObjectSecurityHistoryChunk,
+    ObjectSecurityHistoryMaintenanceAuthority, ObjectSecurityHistoryStats, ObjectSecurityState,
+    PreparedObjectSecurityHistory, PreparedObjectSecuritySuccession,
+};
 
 mod admission;
 #[cfg(all(test, not(feature = "fault-injection")))]
 mod admission_bench;
+mod artifact_debt;
+mod artifact_purge;
+mod context_registration_memory;
+mod index_reencryption;
+#[cfg(feature = "fault-injection")]
+mod index_reencryption_faults;
+#[cfg(feature = "fault-injection")]
+mod key_dependency_audit_faults;
+mod ontology_activation;
+mod ontology_activation_memory;
+mod ontology_registration;
+mod ontology_registration_memory;
+mod projection_set_activation;
+mod projection_set_activation_memory;
+mod projection_set_registration;
+mod projection_set_registration_memory;
+mod shape_set_activation;
+mod shape_set_activation_memory;
+mod shape_set_registration;
+mod shape_set_registration_memory;
+mod storage_reencryption;
+pub use artifact_purge::ArtifactPurgeConfig;
+pub use index_reencryption::{
+    DEFAULT_INDEX_REENCRYPTION_CATALOG_SCAN_CANDIDATES, DEFAULT_INDEX_REENCRYPTION_IO_BUDGET_BYTES,
+    DEFAULT_INDEX_REENCRYPTION_TIMEOUT_MILLIS, IndexReencryptionConfig, IndexReencryptionPhase,
+    MAX_INDEX_REENCRYPTION_IO_BUDGET_BYTES, MAX_INDEX_REENCRYPTION_TIMEOUT_MILLIS,
+};
+#[cfg(feature = "fault-injection")]
+pub use index_reencryption_faults::{
+    EncryptedIndexReencryptionFaults, IndexReencryptionCommitFaultController,
+    IndexReencryptionCommitFaultPoint,
+};
+#[cfg(feature = "fault-injection")]
+pub use key_dependency_audit_faults::{
+    EncryptedKeyDependencyAuditFaultController, EncryptedKeyDependencyAuditFaultPoint,
+    EncryptedKeyDependencyAuditPause,
+};
+pub use storage_reencryption::StorageReencryptionConfig;
 mod artifact_evidence;
 #[cfg(test)]
 mod artifact_evidence_tests;
+mod artifact_reclamation;
 mod artifact_retention;
 mod authority;
 mod backup;
@@ -112,6 +194,10 @@ mod contradiction;
 #[cfg(test)]
 mod contradiction_tests;
 mod deletion_ledger;
+mod encrypted_database;
+mod encrypted_database_registry;
+mod encrypted_replication;
+mod encryption_profile;
 pub use self::deletion_ledger::hold::{
     DeletionGovernanceApproval, DeletionHoldReleaseRequest, DeletionHoldRequest,
 };
@@ -122,11 +208,14 @@ pub use self::deletion_ledger::selector::{
 };
 pub use self::deletion_ledger::worker::{DeletionSweepReceipt, DeletionSweepRequest};
 pub use self::replication::{
-    EngineRepairSemanticConfig, EngineRepairSemanticVerifier, GenerationReclamationReceipt,
-    ManagedGenerationBuildSummary, ManagedReplicaInstallReceipt, ManagedReplicaInstallRequest,
-    ManagedReplicaPromotionReceipt, ManagedReplicaPromotionRequest, ManagedReplicaQueryLease,
-    ManagedReplicaRefreshReceipt, ManagedReplicaRepairConfig, ManagedReplicaRepairPublishedReceipt,
-    ManagedReplicaRepairReceipt, ManagedReplicaRepairRequest, ManagedReplicaRepairResourceReceipt,
+    EncryptedManagedReplicaInstallReceipt, EncryptedManagedReplicaInstallRequest,
+    EncryptedManagedReplicaQueryLease, EncryptedManagedReplicaSeedReceipt,
+    EncryptedManagedReplicaService, EncryptedPackageSource, EngineRepairSemanticConfig,
+    EngineRepairSemanticVerifier, GenerationReclamationReceipt, ManagedGenerationBuildSummary,
+    ManagedReplicaInstallReceipt, ManagedReplicaInstallRequest, ManagedReplicaPromotionReceipt,
+    ManagedReplicaPromotionRequest, ManagedReplicaQueryLease, ManagedReplicaRefreshReceipt,
+    ManagedReplicaRepairConfig, ManagedReplicaRepairPublishedReceipt, ManagedReplicaRepairReceipt,
+    ManagedReplicaRepairRequest, ManagedReplicaRepairResourceReceipt,
     ManagedReplicaRepairSemanticCertificationReceipt,
     ManagedReplicaRepairSemanticCertificationRequest,
     ManagedReplicaRepairSemanticCertificationResourceReceipt, ManagedReplicaRepairSourceReceipt,
@@ -138,12 +227,45 @@ pub use self::replication::{
     ReplicationInstallConfig, ReplicationInstallPlanSummary, ReplicationRetentionStatus,
     ReplicationScrubConfig, ReplicationSourceEnableRequest, ReplicationSourceStatus,
 };
+pub(crate) use encrypted_database::EncryptedSemanticWrite;
+pub use encrypted_database::{
+    EncryptedCheckpointDisposition, EncryptedCheckpointInterruption, EncryptedCheckpointMode,
+    EncryptedCheckpointOptions, EncryptedCheckpointRetirementReport,
+    EncryptedCheckpointRetirementState, EncryptedClaimGovernanceSnapshot, EncryptedDatabase,
+    EncryptedDatabaseMetricsSnapshot, EncryptedDeviceIoMetricsSnapshot,
+    EncryptedHistoryCheckpointReport, EncryptedIndexGenerationSnapshot,
+    EncryptedKeyDependencySnapshot, EncryptedMaintenanceProgress,
+    EncryptedRetentionCaughtUpGeneration, EncryptedStorageMetricsSnapshot,
+};
+pub use encrypted_database_registry::{
+    DatabaseName, EncryptedDatabaseRegistration, EncryptedDatabaseRegistry,
+    MAX_ENCRYPTED_DATABASE_REGISTRY_ENTRIES,
+};
+pub use encrypted_replication::{
+    DEFAULT_ENCRYPTED_REPLICATION_BACKUP_MEMORY_HARD_BYTES,
+    DEFAULT_ENCRYPTED_REPLICATION_CONTROL_MEMORY_HARD_BYTES,
+    DEFAULT_ENCRYPTED_REPLICATION_EXPORT_MEMORY_HARD_BYTES,
+    DEFAULT_ENCRYPTED_REPLICATION_OPERATION_IO_BYTES,
+    DEFAULT_ENCRYPTED_REPLICATION_OPERATION_METADATA,
+    DEFAULT_ENCRYPTED_REPLICATION_OWNER_TIMEOUT_MILLIS, EncryptedReplicationRuntimeConfig,
+    MAX_ENCRYPTED_REPLICATION_OWNER_TIMEOUT_MILLIS,
+    MINIMUM_ENCRYPTED_REPLICATION_EXPORT_MEMORY_HARD_BYTES,
+    minimum_encrypted_replication_backup_memory_hard_bytes,
+    minimum_encrypted_replication_control_memory_hard_bytes,
+};
+pub use encryption_profile::{DatabaseEncryptionConfig, MAX_DATABASE_HISTORICAL_KEY_IDS};
+#[allow(dead_code)] // Later public encrypted operations share this transaction core.
+mod encrypted_index_commit;
 #[cfg(test)]
 mod graph_analytics_tests;
 #[cfg(test)]
 mod graph_tests;
 #[cfg(test)]
+mod idempotency_replay_tests;
+#[cfg(test)]
 mod index_artifact_memory_tests;
+#[cfg(test)]
+mod index_artifact_rebinding_tests;
 #[cfg(test)]
 mod index_idempotency_tests;
 #[cfg(test)]
@@ -156,6 +278,7 @@ mod initialization_tests;
 mod knowledge;
 mod learned_sparse;
 mod memory;
+mod memory_authority;
 #[cfg(all(test, not(feature = "fault-injection")))]
 mod memory_bench;
 mod memory_consolidation;
@@ -173,6 +296,11 @@ mod memory_consolidation_tests;
 mod memory_feedback;
 pub use memory_feedback::MemoryFeedbackPrincipal;
 #[cfg(test)]
+mod evidence_authority_tests;
+mod memory_feedback_adjudication;
+#[cfg(test)]
+mod memory_feedback_adjudication_tests;
+#[cfg(test)]
 mod memory_feedback_tests;
 #[cfg(test)]
 mod memory_tests;
@@ -188,7 +316,17 @@ mod operations;
 mod ordered_identity_provider_tests;
 #[cfg(test)]
 mod test_clock;
+#[cfg(test)]
+mod test_native_admission;
+#[cfg(test)]
+mod test_native_phase;
+#[cfg(test)]
+mod test_native_wait;
+#[cfg(test)]
+mod test_tempdir;
 pub use observation_quarantine::ObservationQuarantineConfig;
+mod instance;
+mod integration_participant;
 #[cfg(test)]
 mod paged_fulltext_tests;
 #[cfg(test)]
@@ -199,7 +337,22 @@ mod projection_sync;
 #[cfg(all(test, feature = "fault-injection"))]
 mod publication_tests;
 mod query;
+mod query_audit;
+mod query_batch;
+mod query_context;
+mod query_egress;
+mod retrieval_authority;
 pub use query::{QUERY_FAILURE_RECEIPT_VERSION, QueryFailure};
+pub(crate) use query_context::AuthorizedQueryPageWire;
+pub(crate) use query_context::AuthorizedQueryPageWitness;
+pub use query_context::{
+    AuthorizedContradictionRelation, AuthorizedObservation, AuthorizedQueryObject,
+    AuthorizedQueryRelationship, AuthorizedQueryResponse, AuthorizedResource,
+    QueryIdentityAuthority, QueryIdentityGrant, QueryIdentityVerifier,
+    QueryObjectAuthorizationDecision, QueryRelationshipAuthorizationDecision,
+    QueryRelationshipDecision, SecurityQueryContext, SecurityQueryOptions, SecurityQueryPrincipal,
+};
+pub(crate) use query_context::{AuthorizedPointWire, AuthorizedQueryWire};
 #[cfg(all(test, feature = "fault-injection"))]
 mod query_page_maintenance_tests;
 #[cfg(test)]
@@ -218,8 +371,19 @@ mod resource_governor_tests;
 mod resource_observation;
 #[cfg(feature = "hdd-benchmark")]
 pub use resource_observation::DatabaseResourceObserver;
+#[cfg(test)]
+mod commit_test_hooks;
 mod resources;
+pub(crate) use resources::AuthenticatedWriteIdentity;
 mod retention_catalog;
+mod retention_catalog_admission;
+pub(crate) mod retention_control;
+pub use retention_control::{
+    RetentionBuildFailure, RetentionBuildProgress, RetentionBuildReceipt, RetentionCatchUpReceipt,
+    RetentionCaughtUpGeneration, RetentionGenerationsPage, RetentionManageScope,
+    RetentionReadScope, RetentionReclamationPlanPage, RetentionScrubReceipt,
+    RetentionTerminalProgress, RetentionTerminalReceipt, RetentionWriteReceipt,
+};
 #[cfg(test)]
 mod retention_catalog_tests;
 #[allow(dead_code)] // wired into the retention provider publication stage
@@ -228,8 +392,28 @@ mod retention_runtime;
 pub use self::learned_sparse::{
     LearnedSparseInferenceSnapshot, LearnedSparseOnnxRuntimeConfig, LearnedSparseRuntimeConfig,
 };
+pub use authority::SecurityHistoryBackfillReport;
 pub use recovery::{RecoveryConfig, RecoveryStats};
+mod history_admission;
+mod schema_list;
+pub(crate) use schema_list::SCHEMA_LIST_DEADLINE;
+pub(crate) use schema_page::SchemaKind;
+mod schema_page;
+pub use schema_page::SchemaReadScope;
 mod semantic;
+pub(crate) use semantic::export::validate as validate_semantic_export;
+pub(crate) use semantic::{MAX_SEMANTIC_DEADLINE_MS, validate_semantic_deadline};
+mod semantic_page;
+mod semantic_process;
+pub use semantic_page::SemanticReadScope;
+mod semantic_projection_build;
+mod semantic_read;
+use semantic_projection_build::{
+    ProjectionBuildApplyProof, ProjectionBuildRecordInput, prepare_projection_build_apply_proof,
+    project_snapshot, projection_result_digest_bounded, projection_set_build_record,
+    reserve_projection_durable_payload, typed_projection_rows_retained_bytes,
+};
+pub(crate) use semantic_read::SEMANTIC_READ_DEADLINE;
 #[cfg(test)]
 mod semantic_export_tests;
 mod state;
@@ -250,8 +434,9 @@ use self::projection_migration::ProjectionMigrationRuntime;
 pub use self::projection_migration::{
     ProjectionMigrationConfig, ProjectionMigrationStats, ProjectionSortPlanStats,
 };
-pub use self::query::QueryPageConfig;
 use self::query::*;
+pub use self::query::{AuthorizedQueryPageResponse, QueryPageConfig};
+pub use self::query_batch::{AuthorizedQueryBatch, GovernedQueryBatchCursor, QueryBatchSchema};
 use self::resources::*;
 pub use self::retention_runtime::{
     RetentionRuntimeConfig, RetentionRuntimePhase, RetentionRuntimeSnapshot,
@@ -286,15 +471,34 @@ impl DatabaseAccessMode {
 #[derive(Debug, Clone)]
 pub struct DatabaseConfig {
     pub data_dir: PathBuf,
+    /// Optional envelope-encrypted persistence profile. Key material and KMS
+    /// credentials are supplied only through `DatabaseRuntime`.
+    pub encryption: Option<DatabaseEncryptionConfig>,
+    /// Operator-controlled Hook verification keys; never sourced from a rule body.
+    pub hook_trust_roots: cognivium_hook_ir::TrustedKeys,
+    /// Rotation-aware operator snapshot. This is mutually exclusive with the
+    /// legacy roots field and is loaded once from the operator-owned private file.
+    pub hook_trust_snapshot: Option<cognivium_hook_ir::HookTrustSnapshotV2>,
     pub access_mode: DatabaseAccessMode,
     pub storage: LocalStorageConfig,
     pub wal: cognivium_wal::WalConfig,
     pub recovery: RecoveryConfig,
     pub resources: ResourceGovernorConfig,
+    /// Optional cap for WAL-derived Claim and contradiction history directories.
+    /// `None` borrows from the complete retained-memory allowance.
+    pub history_directory_memory_hard_bytes: Option<usize>,
     pub query_pages: QueryPageConfig,
     pub ordered_identity_provider: OrderedIdentityProviderKey,
     pub projection_migration: ProjectionMigrationConfig,
     pub retention_runtime: RetentionRuntimeConfig,
+    pub retention_catalog_limits: cognivium_retention_catalog::RetentionCatalogLimits,
+    pub artifact_purge: ArtifactPurgeConfig,
+    pub storage_reencryption: StorageReencryptionConfig,
+    pub index_reencryption: IndexReencryptionConfig,
+    #[cfg(feature = "fault-injection")]
+    pub index_reencryption_faults: Option<EncryptedIndexReencryptionFaults>,
+    #[cfg(feature = "fault-injection")]
+    pub key_dependency_audit_faults: Option<EncryptedKeyDependencyAuditFaultController>,
     pub index_artifact_max_file_bytes: u64,
     pub index_artifact_max_generation_bytes: u64,
     pub index_artifact_emergency_reserve_bytes: u64,
@@ -311,10 +515,17 @@ pub struct DatabaseConfig {
     pub replication_install: ReplicationInstallConfig,
     pub replication_generation: ReplicationGenerationConfig,
     pub replication_scrub: ReplicationScrubConfig,
+    pub encrypted_replication: EncryptedReplicationRuntimeConfig,
     #[cfg(feature = "fault-injection")]
     pub wal_faults: Option<cognivium_wal::FaultController>,
     #[cfg(feature = "fault-injection")]
     pub recovery_pack_faults: Option<cognivium_recovery_pack_local::FaultController>,
+    #[cfg(feature = "fault-injection")]
+    pub hook_trust_commit_faults: Option<HookTrustCommitFaultController>,
+    #[cfg(feature = "fault-injection")]
+    pub hook_rule_commit_faults: Option<HookRuleCommitFaultController>,
+    #[cfg(feature = "fault-injection")]
+    pub hooked_resource_commit_faults: Option<HookedResourceCommitFaultController>,
     pub max_text_bytes: usize,
     pub max_embedding_dimensions: usize,
     pub auto_promote_confidence: f32,
@@ -329,15 +540,28 @@ impl DatabaseConfig {
     pub fn new(data_dir: impl Into<PathBuf>) -> Self {
         Self {
             data_dir: data_dir.into(),
+            encryption: None,
+            hook_trust_roots: cognivium_hook_ir::TrustedKeys::default(),
+            hook_trust_snapshot: None,
             access_mode: DatabaseAccessMode::ReadWrite,
             storage: LocalStorageConfig::default(),
             wal: cognivium_wal::WalConfig::default(),
             recovery: RecoveryConfig::default(),
             resources: ResourceGovernorConfig::default(),
+            history_directory_memory_hard_bytes: None,
             query_pages: QueryPageConfig::default(),
             ordered_identity_provider: OrderedIdentityProviderKey::builtin(),
             projection_migration: ProjectionMigrationConfig::default(),
             retention_runtime: RetentionRuntimeConfig::default(),
+            retention_catalog_limits: cognivium_retention_catalog::RetentionCatalogLimits::default(
+            ),
+            artifact_purge: ArtifactPurgeConfig::default(),
+            storage_reencryption: StorageReencryptionConfig::default(),
+            index_reencryption: IndexReencryptionConfig::default(),
+            #[cfg(feature = "fault-injection")]
+            index_reencryption_faults: None,
+            #[cfg(feature = "fault-injection")]
+            key_dependency_audit_faults: None,
             index_artifact_max_file_bytes: DEFAULT_MAX_ARTIFACT_FILE_BYTES,
             index_artifact_max_generation_bytes: DEFAULT_MAX_ARTIFACT_GENERATION_BYTES,
             index_artifact_emergency_reserve_bytes: DEFAULT_ARTIFACT_EMERGENCY_RESERVE_BYTES,
@@ -353,10 +577,17 @@ impl DatabaseConfig {
             replication_install: ReplicationInstallConfig::default(),
             replication_generation: ReplicationGenerationConfig::default(),
             replication_scrub: ReplicationScrubConfig::default(),
+            encrypted_replication: EncryptedReplicationRuntimeConfig::default(),
             #[cfg(feature = "fault-injection")]
             wal_faults: None,
             #[cfg(feature = "fault-injection")]
             recovery_pack_faults: None,
+            #[cfg(feature = "fault-injection")]
+            hook_trust_commit_faults: None,
+            #[cfg(feature = "fault-injection")]
+            hook_rule_commit_faults: None,
+            #[cfg(feature = "fault-injection")]
+            hooked_resource_commit_faults: None,
             max_text_bytes: 1024 * 1024,
             max_embedding_dimensions: 4096,
             auto_promote_confidence: 0.80,
@@ -364,6 +595,16 @@ impl DatabaseConfig {
             observation_quarantine: observation_quarantine::ObservationQuarantineConfig::default(),
             learned_sparse: None,
         }
+    }
+
+    pub fn with_encryption(mut self, encryption: DatabaseEncryptionConfig) -> Self {
+        self.encryption = Some(encryption);
+        self
+    }
+
+    fn history_directory_limit(&self) -> usize {
+        self.history_directory_memory_hard_bytes
+            .unwrap_or(self.resources.retained_memory_hard_bytes)
     }
 }
 
@@ -374,6 +615,9 @@ pub struct Metrics {
     reviewed: AtomicU64,
     queries: AtomicU64,
     recoveries: AtomicU64,
+    query_egress_handoffs: AtomicU64,
+    query_egress_handoff_bytes: AtomicU64,
+    query_egress_continuations: AtomicU64,
     index_artifact_opens: AtomicU64,
     index_artifact_fallbacks: AtomicU64,
     index_artifact_quarantines: AtomicU64,
@@ -384,6 +628,8 @@ pub struct Metrics {
     index_quarantine_purged_bytes: AtomicU64,
     ordered_identity_sync_failures: AtomicU64,
     ordered_identity_startup_degradations: AtomicU64,
+    ordered_relationship_target_sync_failures: AtomicU64,
+    ordered_relationship_target_startup_degradations: AtomicU64,
     index_sync_failures: AtomicU64,
     index_exact_fallbacks: AtomicU64,
     index_rebuild_attempts: AtomicU64,
@@ -499,6 +745,9 @@ pub struct MetricsSnapshot {
     pub query_wire_memory_rejections: u64,
     pub query_wire_encoded_responses_total: u64,
     pub query_wire_encoded_bytes_total: u64,
+    pub query_egress_handoffs_total: u64,
+    pub query_egress_handoff_bytes_total: u64,
+    pub query_egress_continuations_total: u64,
     pub query_wire_allocation_failures_total: u64,
     pub query_wire_serialization_failures_total: u64,
     pub query_wire_contract_failures_total: u64,
@@ -533,6 +782,11 @@ pub struct MetricsSnapshot {
     pub ordered_identity_memory: cognivium_common::MemoryUsage,
     pub ordered_identity_sync_failures_total: u64,
     pub ordered_identity_startup_degradations_total: u64,
+    pub ordered_relationship_target_available: bool,
+    pub ordered_relationship_target_watermark: u64,
+    pub ordered_relationship_target_entries: usize,
+    pub ordered_relationship_target_sync_failures_total: u64,
+    pub ordered_relationship_target_startup_degradations_total: u64,
     pub paged_vector_query_memory: cognivium_common::MemoryUsage,
     pub paged_vector_query_memory_admissions_total: u64,
     pub paged_vector_query_memory_rejections: u64,
@@ -543,6 +797,8 @@ pub struct MetricsSnapshot {
     pub paged_fulltext_io: PagedFullTextMetricsSnapshot,
     pub learned_sparse_inference: Option<LearnedSparseInferenceSnapshot>,
     pub retention_runtime: RetentionRuntimeSnapshot,
+    pub retention_catalog_limits: cognivium_retention_catalog::RetentionCatalogLimits,
+    pub retention_catalog: cognivium_retention_catalog::RetentionCatalogSummary,
     pub index_generations_reclaimed_total: u64,
     pub index_reclaim_lease_skips_total: u64,
     pub index_artifact_physical_pending_total: u64,
@@ -682,6 +938,21 @@ pub struct MetricsSnapshot {
     pub storage_row_group_cache_groups: usize,
     pub storage_row_group_cache_estimated_bytes: usize,
     pub storage_row_group_cache_pinned_groups: usize,
+    pub storage_row_group_cache_authority_metadata_entries: usize,
+    pub storage_row_group_cache_authority_metadata_bytes: usize,
+    pub storage_row_group_cache_authority_metadata_pinned_entries: usize,
+    pub storage_row_group_cache_authority_metadata_hits: u64,
+    pub storage_row_group_cache_authority_metadata_misses: u64,
+    pub storage_row_group_cache_authority_metadata_insertions: u64,
+    pub storage_row_group_cache_authority_metadata_evictions: u64,
+    pub storage_row_group_cache_authority_metadata_oversized_bypasses: u64,
+    pub storage_row_group_cache_authority_metadata_capacity_bypasses: u64,
+    pub storage_row_group_cache_authority_metadata_duplicate_loads: u64,
+    pub storage_row_group_cache_authority_metadata_pinned_eviction_skips: u64,
+    pub storage_row_group_cache_authority_metadata_resident_loads: u64,
+    pub storage_row_group_cache_authority_metadata_transient_loads: u64,
+    pub storage_row_group_cache_authority_metadata_loader_failures: u64,
+    pub storage_row_group_cache_authority_metadata_memory_rejections: u64,
     pub storage_row_group_cache_hits: u64,
     pub storage_row_group_cache_misses: u64,
     pub storage_row_group_cache_insertions: u64,
@@ -780,6 +1051,7 @@ pub struct MetricsSnapshot {
 
 #[derive(Debug)]
 pub struct Database {
+    instance: Arc<instance::DatabaseInstance>,
     config: DatabaseConfig,
     state: RwLock<State>,
     wal: Mutex<Wal>,
@@ -794,6 +1066,19 @@ pub struct Database {
     deletion_proofs: DeletionProofRegistry,
     device_io_runtime: DatabaseRuntime,
     commit_lock: Mutex<()>,
+    retention_participant_completed_seq: AtomicU64,
+    #[cfg(test)]
+    integration_storage_prepared_pause: commit_test_hooks::StoragePreparedPauseSlot,
+    #[cfg(test)]
+    semantic_payload_prepared_pause: commit_test_hooks::StoragePreparedPauseSlot,
+    #[cfg(test)]
+    semantic_operation_prepared_pause: commit_test_hooks::StoragePreparedPauseSlot,
+    #[cfg(test)]
+    neutral_extension_staged_pause: commit_test_hooks::StoragePreparedPauseSlot,
+    #[cfg(test)]
+    neutral_extension_committed_pause: commit_test_hooks::StoragePreparedPauseSlot,
+    #[cfg(test)]
+    reclamation_committed_pause: commit_test_hooks::StoragePreparedPauseSlot,
     metrics: Metrics,
     claim_index: RwLock<Arc<dyn MutableIndex>>,
     claim_vector_index: RwLock<Arc<dyn MutableIndex>>,
@@ -805,9 +1090,14 @@ pub struct Database {
     memory_temporal_index: RwLock<Arc<dyn MutableIndex>>,
     index_registry: Arc<IndexRegistry>,
     artifact_store: LocalArtifactStore,
+    artifact_debt: Mutex<artifact_debt::Coordinator>,
+    artifact_purge: Mutex<artifact_purge::Coordinator>,
     index_memory: IndexMemoryRuntime,
     query_result_memory: query::result_memory::QueryResultMemory,
     query_wire_memory: query_wire::QueryWireMemory,
+    schema_page_signer: schema_page::token::SchemaPageSigner,
+    semantic_page_signer: semantic_page::token::SemanticPageSigner,
+    retention_read_memory: cognivium_common::SharedMemoryBudget,
     memory_consolidation_memory: memory_consolidation_memory::MemoryConsolidationMemory,
     memory_consolidation_replay_memory: memory_consolidation_memory::MemoryConsolidationMemory,
     ordered_identities: Arc<dyn OrderedIdentityDirectory>,
@@ -871,6 +1161,15 @@ impl Database {
         Self::open_inner(config, runtime, DatabaseLockMode::WritableOwner, None, None)
     }
 
+    /// Opens the explicit encrypted owner without widening the plaintext
+    /// `Database` operation surface.
+    pub fn open_encrypted(
+        config: DatabaseConfig,
+        runtime: DatabaseRuntime,
+    ) -> Result<EncryptedDatabase> {
+        EncryptedDatabase::open(config, runtime)
+    }
+
     fn open_inner(
         config: DatabaseConfig,
         runtime: DatabaseRuntime,
@@ -879,107 +1178,10 @@ impl Database {
         injected_resources: Option<ResourceGovernor>,
     ) -> Result<Self> {
         verification::validate_config(&config)?;
-        let ordered_identity_provider = runtime
-            .ordered_identity_registry()
-            .provider(&config.ordered_identity_provider)
-            .map_err(|error| Error::InvalidInput(format!("{}: {}", error.code, error.message)))?;
-        config.wal.validate().map_err(wal::map_error)?;
-        cognivium_backup_local::validate_backup_capacity_emergency_reserve_bytes(
-            config.backup_capacity_emergency_reserve_bytes,
-        )
-        .map_err(resource_error)?;
-        config.storage.validate().map_err(resource_error)?;
-        config.recovery.validate()?;
-        config.retention_runtime.validate()?;
-        config.observation_quarantine.validate()?;
-        learned_sparse::validate_config(config.learned_sparse.as_ref(), &config.resources)?;
-        config
-            .resources
-            .validate_child_memory_limit(
-                config.retention_runtime.worker_operation_memory_hard_bytes,
-            )
-            .map_err(resource_error)?;
-        let recovery_proof_memory_limit =
-            recovery::RecoveryProofMemory::required_limit(&config.recovery)?;
-        index_resources::validate_index_memory_resource_config(&config)?;
-        config.resources.validate().map_err(resource_error)?;
-        config
-            .resources
-            .validate_child_memory_limit(config.storage.memtable_retained_hard_bytes)
-            .map_err(resource_error)?;
-        config
-            .resources
-            .validate_child_memory_limit(config.storage.metadata_scan_memory_hard_bytes)
-            .map_err(resource_error)?;
-        config
-            .resources
-            .validate_child_memory_limit(config.wal.recovery_memory_hard_bytes)
-            .map_err(resource_error)?;
-        config
-            .resources
-            .validate_child_memory_limit(recovery_proof_memory_limit)
-            .map_err(resource_error)?;
-        config.replication.validate().map_err(resource_error)?;
-        config
-            .resources
-            .validate_child_memory_limit(config.replication_control_memory_hard_bytes)
-            .map_err(resource_error)?;
-        config
-            .resources
-            .validate_child_memory_limit(config.replication_export_memory_hard_bytes)
-            .map_err(resource_error)?;
-        config
-            .resources
-            .validate_child_memory_limit(config.replication_transfer_memory_hard_bytes)
-            .map_err(resource_error)?;
-        config
-            .replication_install
-            .validate(&config.resources)
-            .map_err(resource_error)?;
-        config
-            .replication_generation
-            .validate(&config.resources, &runtime.integrity_tree_registry())
-            .map_err(resource_error)?;
-        config
-            .replication_scrub
-            .validate(&config.resources, config.replication)
-            .map_err(resource_error)?;
-        let replication_control_required = config
-            .replication
-            .source_state_update_memory_upper_bound()
-            .map_err(resource_error)?
-            .max(
-                config
-                    .replication
-                    .retention_state_update_memory_upper_bound()
-                    .map_err(resource_error)?,
-            );
-        if config.replication_control_memory_hard_bytes < replication_control_required {
-            return Err(Error::InvalidInput(
-                "replication control memory cannot hold one atomic source or retention update"
-                    .into(),
-            ));
-        }
-        let replication_transfer_required =
-            replication::minimum_transfer_memory_bytes(config.replication)
-                .map_err(resource_error)?;
-        if config.replication_transfer_memory_hard_bytes < replication_transfer_required {
-            return Err(Error::InvalidInput(
-                "replication transfer memory cannot hold one maximum manifest or encoded page"
-                    .into(),
-            ));
-        }
-        if !(1..=1_024).contains(&config.replication_transfer_max_concurrent_requests) {
-            return Err(Error::InvalidInput(
-                "replication transfer concurrency must be between 1 and 1024".into(),
-            ));
-        }
-        config
-            .projection_migration
-            .validate(&config.resources)
-            .map_err(resource_error)?;
-        codec_resources::validate_columnar_read_memory_resource_config(&config)?;
-        codec_resources::validate_page_codec_resource_config(&config)?;
+        encryption_profile::reject_pending_open(&config, &runtime)?;
+        let validation = verification::validate_open_policies(&config, &runtime)?;
+        let ordered_identity_provider = validation.ordered_identity_provider;
+        let recovery_proof_memory_limit = validation.recovery_proof_memory_limit;
         if !config.access_mode.writable() {
             require_existing_replica_directory(&config.data_dir)?;
         }
@@ -1009,6 +1211,7 @@ impl Database {
             None => ResourceGovernor::with_device_io(config.resources.clone(), device_io)
                 .map_err(resource_error)?,
         };
+        let instance = instance::DatabaseInstance::new(resource_governor.retained_memory())?;
         let learned_sparse_runtime = learned_sparse::LearnedSparseRuntime::open_optional(
             config.learned_sparse.as_ref(),
             &resource_governor,
@@ -1037,6 +1240,13 @@ impl Database {
                 .memory_pool(config.resources.query_wire_memory_hard_bytes)
                 .map_err(resource_error)?,
         );
+        // Shared across requests and linked to the process-wide parent.
+        let retention_read_memory = resource_governor
+            .memory_pool(
+                cognivium_retention_control_api::RETENTION_READ_MEMORY_HARD_BYTES
+                    .min(config.resources.retained_memory_hard_bytes),
+            )
+            .map_err(resource_error)?;
         let memory_consolidation_memory =
             memory_consolidation_memory::MemoryConsolidationMemory::new(
                 resource_governor
@@ -1053,10 +1263,6 @@ impl Database {
             .memory_pool(config.resources.ordered_identity_memory_hard_bytes)
             .map_err(resource_error)?;
         let query_pages = query::page::QueryPageRegistry::new(config.query_pages)?;
-        let paged_vector_query_memory =
-            index_resources::paged_vector_query_memory(&resource_governor, &config)?;
-        let paged_fulltext_query_memory =
-            index_resources::paged_fulltext_query_memory(&resource_governor, &config)?;
         let page_codec_memory = resource_governor
             .memory_pool(config.resources.page_codec_session_hard_bytes)
             .map_err(resource_error)?;
@@ -1237,13 +1443,15 @@ impl Database {
             )
         })
         .map_err(index_error)?;
-        let (state, recovery_stats) = proof.restore(
+        let (mut state, recovery_stats) = proof.restore(
             &config,
             &wal,
             &storage,
             projection_migration.as_ref(),
             &memory_consolidation_replay_memory,
+            resource_governor.retained_memory(),
         )?;
+        state.knowledge.activate_live_history()?;
         let ordered_identity_rebuild = query::ordered_identity::rebuild(
             &state,
             ordered_identity_memory,
@@ -1257,44 +1465,24 @@ impl Database {
         } else {
             IndexStartupMode::ImmutableReplica
         };
-        let artifact_recovery =
-            reconcile_reclaimed_artifacts(&state, &artifact_store, None, index_startup_mode)
-                .map_err(index_error)?;
-        let segmented_quantizers = Arc::new(SegmentedVectorQuantizerRegistry::default());
-        segmented_quantizers
-            .register(Arc::new(SegmentedRaBitQ4::with_kernel_policy(
-                RaBitQKernelPolicy::Auto,
-            )))
+        let mut artifact_debt = artifact_debt::Coordinator::new();
+        let artifact_recovery = artifact_debt
+            .startup(
+                &artifact_debt::CatalogView::from_state(&state),
+                &artifact_store,
+                index_startup_mode,
+                Deadline::after(Duration::from_millis(
+                    resource_governor.config().io.default_wait_millis,
+                )),
+            )
             .map_err(index_error)?;
-        segmented_quantizers
-            .register(Arc::new(SegmentedRaBitQ7::with_kernel_policy(
-                RaBitQKernelPolicy::Auto,
-            )))
-            .map_err(index_error)?;
-        segmented_quantizers
-            .register(Arc::new(SegmentedExactFp32::new()))
-            .map_err(index_error)?;
-        register_product_quantizers(&segmented_quantizers).map_err(index_error)?;
-        let partitioners = Arc::new(VectorPartitionerRegistry::default());
-        partitioners
-            .register(Arc::new(PortableCentroidPartitioner::new()))
-            .map_err(index_error)?;
-        partitioners
-            .register(Arc::new(PortableSinglePartitioner::new()))
-            .map_err(index_error)?;
-        let paged_vector_resources = PagedVectorResources {
-            page_codecs: page_codecs.clone(),
-            query_memory: paged_vector_query_memory.clone(),
-            metrics: PagedVectorMetrics::default(),
-            segmented_quantizers,
-            partitioners,
-        };
+        let paged_resources =
+            index_resources::paged_index_resources(&resource_governor, &config, &page_codecs)?;
+        let paged_vector_resources = paged_resources.vector;
+        let paged_vector_query_memory = paged_vector_resources.query_memory.clone();
         let paged_vector_metrics = paged_vector_resources.metrics.clone();
-        let paged_fulltext_resources = PagedFullTextResources {
-            page_codecs: page_codecs.clone(),
-            query_memory: paged_fulltext_query_memory.clone(),
-            metrics: PagedFullTextMetrics::default(),
-        };
+        let paged_fulltext_resources = paged_resources.fulltext;
+        let paged_fulltext_query_memory = paged_fulltext_resources.query_memory.clone();
         let paged_fulltext_metrics = paged_fulltext_resources.metrics.clone();
         let indexes = build_indexes(
             &state,
@@ -1348,6 +1536,12 @@ impl Database {
             Ordering::Relaxed,
         );
         metrics
+            .ordered_relationship_target_startup_degradations
+            .store(
+                u64::from(ordered_identity_rebuild.relationship_degraded),
+                Ordering::Relaxed,
+            );
+        metrics
             .index_artifact_opens
             .store(indexes.artifact_opens, Ordering::Relaxed);
         metrics
@@ -1388,7 +1582,9 @@ impl Database {
             Ordering::Relaxed,
         );
         metrics.ready.store(true, Ordering::Release);
+        let recovered_commit_seq = state.commit_seq;
         Ok(Self {
+            instance,
             config,
             state: RwLock::new(state),
             wal: Mutex::new(wal),
@@ -1403,6 +1599,19 @@ impl Database {
             deletion_proofs: DeletionProofRegistry::new(),
             device_io_runtime: runtime,
             commit_lock: Mutex::new(()),
+            retention_participant_completed_seq: AtomicU64::new(recovered_commit_seq),
+            #[cfg(test)]
+            integration_storage_prepared_pause: Mutex::new(None),
+            #[cfg(test)]
+            semantic_payload_prepared_pause: Mutex::new(None),
+            #[cfg(test)]
+            semantic_operation_prepared_pause: Mutex::new(None),
+            #[cfg(test)]
+            neutral_extension_staged_pause: Mutex::new(None),
+            #[cfg(test)]
+            neutral_extension_committed_pause: Mutex::new(None),
+            #[cfg(test)]
+            reclamation_committed_pause: Mutex::new(None),
             metrics,
             claim_index: RwLock::new(indexes.claim),
             claim_vector_index: RwLock::new(indexes.claim_vector),
@@ -1414,9 +1623,14 @@ impl Database {
             memory_temporal_index: RwLock::new(indexes.memory_temporal),
             index_registry: indexes.registry,
             artifact_store,
+            artifact_debt: Mutex::new(artifact_debt),
+            artifact_purge: Mutex::new(artifact_purge::Coordinator::default()),
             index_memory,
             query_result_memory,
             query_wire_memory,
+            schema_page_signer: schema_page::token::SchemaPageSigner::default(),
+            semantic_page_signer: semantic_page::token::SemanticPageSigner::default(),
+            retention_read_memory,
             memory_consolidation_memory,
             memory_consolidation_replay_memory,
             ordered_identities: ordered_identity_rebuild.directory,

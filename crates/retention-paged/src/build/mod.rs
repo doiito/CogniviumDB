@@ -33,6 +33,7 @@ mod locator_scratch_format_tests;
 mod locator_scratch_writer_tests;
 #[cfg(test)]
 mod table_kernel_tests;
+pub(crate) use external::validate_sort_io;
 pub use external::{
     ProfiledRetentionGenerationSources, RetentionExternalGenerationBuildPlan,
     RetentionExternalGenerationBuildReceipt, RetentionExternalGenerationBuildRequest,
@@ -42,7 +43,8 @@ pub use external::{
     RetentionExternalTableSource, RetentionExternalTableSourceShape,
     build_external_retention_generation, build_external_retention_table,
     plan_external_retention_generation, plan_external_retention_table,
-    profile_external_retention_source, profile_retention_generation_source,
+    plan_external_retention_table_with_resources, profile_external_retention_source,
+    profile_retention_generation_source,
 };
 pub use generation_plan::{
     RetentionGenerationBuildConfig, RetentionGenerationBuildPlan, RetentionTableBuildConfig,

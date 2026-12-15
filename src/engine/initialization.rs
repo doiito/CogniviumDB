@@ -3,7 +3,40 @@ use super::*;
 use cognivium_file_lock::{FileLockMode, OwnedFileLock};
 use cognivium_resource_governor::{DeviceIoGovernor, IoContext};
 
+#[path = "initialization/database_lock_owner.rs"]
+mod database_lock_owner;
+use database_lock_owner::{DatabaseLockOwner, DatabaseRootLease};
+mod root_directory;
+use root_directory::RootDirectory;
 mod io;
+#[cfg(unix)]
+mod root_metadata;
+// Keep the encrypted physical boundary local while the public owner exposes
+// only operations whose complete persistent-owner chain is encrypted.
+#[allow(dead_code)] // Later encrypted backup and management slices remain private.
+mod encrypted_bootstrap;
+#[cfg(test)]
+pub(in crate::engine) use encrypted_bootstrap::EncryptedCheckpointExecutionResult;
+#[cfg(unix)]
+pub(in crate::engine) use encrypted_bootstrap::{
+    DurableRetentionWal, EncryptedRetentionBuildFault, EncryptedRetentionBuildRequest,
+    EncryptedRetentionCandidate, ReservedRetentionWal, RetentionRootCommit,
+};
+pub(in crate::engine) use encrypted_bootstrap::{
+    EncryptedBootstrap, EncryptedBootstrapResources, EncryptedBootstrapRoot,
+    EncryptedCheckpointExecutionResources, EncryptedCheckpointRetirementReport,
+    EncryptedCheckpointRetirementState, EncryptedDatabaseRuntime, EncryptedIndexRuntimeResources,
+    EncryptedReadOnlyRuntime, EncryptedReplayResources, encrypted_index_artifact_error,
+    encrypted_index_artifact_physical_binding, validate_encrypted_index_artifact_binding,
+};
+#[allow(dead_code)] // Public encrypted backup/history operations follow this owner proof.
+mod encrypted_history;
+#[allow(dead_code)] // The broad Database::open path remains plaintext-only.
+mod encrypted_replay;
+#[allow(dead_code)]
+mod encrypted_root;
+#[allow(dead_code)] // Candidate evidence is private until durable settlement exists.
+mod encrypted_unresolved;
 
 /// Identity of the exact root FORMAT bytes used by both initialization and open.
 /// This does not describe every nested WAL, storage or index artifact format.
@@ -17,16 +50,45 @@ pub fn database_root_format_digest() -> [u8; 32] {
 #[derive(Debug)]
 pub(super) struct DatabaseLock {
     // Never unlink LOCK: contenders must always lock the same stable inode.
-    _lock: OwnedFileLock,
+    _lock: DatabaseLockOwner,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[cfg(test)]
+#[path = "initialization/root_lease_tests.rs"]
+mod root_lease_tests;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum DatabaseLockMode {
     WritableOwner,
     ExistingReadOnly,
 }
 
 impl DatabaseLock {
+    #[cfg(unix)]
+    fn borrow_exclusive_directory(
+        &self,
+    ) -> Result<database_lock_owner::ExclusiveRootDirectoryRef<'_>> {
+        self._lock.borrow_exclusive_directory()
+    }
+
+    // The owned backup composition supplies its original catalog account.
+    pub(super) fn capture_owned(
+        &mut self,
+        original_memory: &cognivium_common::SharedMemoryBudget,
+        deadline: Deadline,
+    ) -> Result<DatabaseRootLease> {
+        self._lock.capture(original_memory, deadline)
+    }
+
+    #[cfg(unix)]
+    pub(super) fn capture_exclusive_owned(
+        &mut self,
+        original_memory: &cognivium_common::SharedMemoryBudget,
+        deadline: Deadline,
+    ) -> Result<database_lock_owner::ExclusiveDatabaseRootLease> {
+        self._lock.capture_exclusive(original_memory, deadline)
+    }
+
     #[cfg(test)]
     pub(super) fn acquire(
         data_dir: &Path,
@@ -47,6 +109,7 @@ impl DatabaseLock {
                 "database path must be a real directory".into(),
             ));
         }
+        let directory = RootDirectory::open(data_dir, governor, context)?;
         let path = data_dir.join("LOCK");
         match fs::symlink_metadata(&path) {
             Ok(metadata) if !metadata.file_type().is_file() => {
@@ -65,12 +128,8 @@ impl DatabaseLock {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
             _ => {}
         }
-        let file = match mode {
-            DatabaseLockMode::WritableOwner => io::open_lock_file(&path, governor, context)?,
-            DatabaseLockMode::ExistingReadOnly => {
-                io::open_existing_lock_file(&path, governor, context)?
-            }
-        };
+        let file = directory.open_lock(&path, mode, governor, context)?;
+        directory.require_lock(&file, governor, context)?;
         let lock_mode = match mode {
             DatabaseLockMode::WritableOwner => FileLockMode::Exclusive,
             DatabaseLockMode::ExistingReadOnly => FileLockMode::Shared,
@@ -82,11 +141,13 @@ impl DatabaseLock {
             }
             Err(fs::TryLockError::Error(error)) => return Err(error.into()),
         };
-        let mut owner = Self { _lock: lock };
+        let mut owner = Self {
+            _lock: DatabaseLockOwner::new(lock, directory, mode),
+        };
+        let handle = owner._lock.as_file().metadata()?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
-            let handle = owner._lock.as_file().metadata()?;
             let named = fs::symlink_metadata(&path)?;
             if !named.file_type().is_file()
                 || (handle.dev(), handle.ino()) != (named.dev(), named.ino())
@@ -94,15 +155,9 @@ impl DatabaseLock {
                 return Err(Error::Conflict("database lock identity changed".into()));
             }
         }
+        owner._lock.require_directory(data_dir, governor, context)?;
         if matches!(mode, DatabaseLockMode::WritableOwner) {
-            io::truncate(owner._lock.as_file(), governor, context)?;
-            io::write_all(
-                owner._lock.as_file_mut(),
-                format!("{}\n", std::process::id()).as_bytes(),
-                governor,
-                context,
-            )?;
-            io::sync_file(owner._lock.as_file(), governor, context)?;
+            io::refresh_lock_marker(owner._lock.as_file_mut()?, handle.len(), governor, context)?;
         }
         Ok(owner)
     }
@@ -195,3 +250,14 @@ pub(super) fn validate_format(
     }
     Ok(())
 }
+
+#[cfg(test)]
+pub(in crate::engine) use encrypted_bootstrap::test_bootstrap_resources;
+
+#[cfg(test)]
+pub(in crate::engine) use encrypted_bootstrap::test_open_empty_bootstrap;
+
+#[cfg(test)]
+pub(in crate::engine) use encrypted_bootstrap::{
+    test_retention_read_only, test_retention_registration_durable,
+};

@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use cognivium_common::{Digest, Result, SharedMemoryBudget, StableError};
+use cognivium_external_sort::ScratchEncryption;
 use cognivium_index_api::{ArtifactBuildWorkspace, ArtifactFile, ScratchArtifact};
 use cognivium_page_codec::PageCodecRuntime;
 
@@ -20,6 +21,7 @@ pub struct RetentionBuildResources {
     memory: SharedMemoryBudget,
     codecs: PageCodecRuntime,
     scratch_reads: LocatorScratchReadLimits,
+    scratch_encryption: Option<ScratchEncryption>,
 }
 
 impl RetentionBuildResources {
@@ -38,6 +40,7 @@ impl RetentionBuildResources {
             memory,
             codecs,
             scratch_reads,
+            scratch_encryption: None,
         })
     }
 
@@ -51,6 +54,17 @@ impl RetentionBuildResources {
 
     pub const fn scratch_reads(&self) -> LocatorScratchReadLimits {
         self.scratch_reads
+    }
+
+    /// Protect external sort runs from their first persisted byte. Locator
+    /// scratch remains owned by the caller's ArtifactBuildWorkspace.
+    pub fn with_scratch_encryption(mut self, encryption: ScratchEncryption) -> Self {
+        self.scratch_encryption = Some(encryption);
+        self
+    }
+
+    pub(crate) fn scratch_encryption(&self) -> Option<&ScratchEncryption> {
+        self.scratch_encryption.as_ref()
     }
 }
 

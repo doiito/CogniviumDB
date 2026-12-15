@@ -1,7 +1,6 @@
 package cogniviumdb
 
 import (
-	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
@@ -29,6 +28,10 @@ type Config struct {
 	MaxResponseBytes      int64
 	UserAgent             string
 	AllowInsecureLoopback bool
+	ServerCAFile          string
+	ClientCertificateFile string
+	ClientPrivateKeyFile  string
+	ServerName            string
 	Transport             http.RoundTripper
 }
 
@@ -85,17 +88,23 @@ func (config Config) validate() (validatedConfig, error) {
 	if maxRequestBytes <= 0 || maxRequestBytes > maxMessageBytes || maxResponseBytes <= 0 || maxResponseBytes > maxMessageBytes {
 		return validatedConfig{}, fmt.Errorf("message limits must be within 1..=%d bytes", maxMessageBytes)
 	}
-	if len(config.BearerToken) < 8 || len(config.BearerToken) > 16*1024 || containsControl(config.BearerToken) {
-		return validatedConfig{}, errors.New("bearer token must be 8..=16384 bytes without control characters")
+	if !validBearerCredential(config.BearerToken) {
+		return validatedConfig{}, errors.New("bearer token must be 8..=16384 bytes from the portable credential alphabet")
 	}
 	if len(userAgent) == 0 || len(userAgent) > 256 || containsControl(userAgent) || !isASCII(userAgent) {
 		return validatedConfig{}, errors.New("user agent must be 1..=256 printable ASCII bytes")
+	}
+	tlsConfig, tlsConfigured, err := clientTLSConfig(baseURL, config)
+	if err != nil {
+		return validatedConfig{}, err
+	}
+	if config.Transport != nil && tlsConfigured {
+		return validatedConfig{}, errors.New("built-in TLS material cannot be combined with a custom transport")
 	}
 	transport := config.Transport
 	if transport == nil {
 		dialer := &net.Dialer{Timeout: connectTimeout, KeepAlive: 30 * time.Second}
 		transport = &http.Transport{
-			Proxy:                 http.ProxyFromEnvironment,
 			DialContext:           dialer.DialContext,
 			ForceAttemptHTTP2:     true,
 			MaxIdleConns:          100,
@@ -103,7 +112,7 @@ func (config Config) validate() (validatedConfig, error) {
 			IdleConnTimeout:       90 * time.Second,
 			TLSHandshakeTimeout:   connectTimeout,
 			ExpectContinueTimeout: time.Second,
-			TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12},
+			TLSClientConfig:       tlsConfig,
 		}
 	}
 	baseURL.Path = ""
@@ -116,6 +125,21 @@ func (config Config) validate() (validatedConfig, error) {
 		userAgent:        userAgent,
 		transport:        transport,
 	}, nil
+}
+
+func (config Config) String() string {
+	return fmt.Sprintf("Config{BaseURL=%q, BearerToken=[REDACTED], ServerCAFile=%s, ClientCertificateFile=%s, ClientPrivateKeyFile=%s, ServerName=%s}",
+		config.BaseURL, configured(config.ServerCAFile), configured(config.ClientCertificateFile),
+		configured(config.ClientPrivateKeyFile), configured(config.ServerName))
+}
+
+func (config Config) GoString() string { return config.String() }
+
+func configured(value string) string {
+	if value == "" {
+		return "none"
+	}
+	return "[CONFIGURED]"
 }
 
 func isLoopbackHost(host string) bool {

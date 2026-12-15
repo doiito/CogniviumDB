@@ -49,16 +49,20 @@ def prepare_policy(paths, minimum_bytes, interval, grace):
     return Policy(tuple(volumes), minimum_bytes, interval, grace)
 
 
-def available_bytes(policy):
+def _limiting_volume(policy):
     samples = []
-    for volume in policy.volumes:
+    for ordinal, volume in enumerate(policy.volumes, start=1):
         if volume.path.stat().st_dev != volume.device:
             raise OSError("capacity target device changed")
         sample = os.statvfs(volume.path)
         if sample.f_frsize <= 0 or sample.f_bavail < 0:
             raise OSError("invalid available capacity")
-        samples.append(sample.f_bavail * sample.f_frsize)
+        samples.append((sample.f_bavail * sample.f_frsize, ordinal))
     return min(samples)
+
+
+def available_bytes(policy):
+    return _limiting_volume(policy)[0]
 
 
 def emit_event(event, **fields):
@@ -68,10 +72,12 @@ def emit_event(event, **fields):
 
 
 def _sample(policy, probe):
+    if probe is None:
+        return _limiting_volume(policy)
     value = probe(policy)
     if type(value) is not int or value < 0:
         raise OSError("invalid capacity probe result")
-    return value
+    return value, None
 
 
 def _exited(child):
@@ -103,7 +109,7 @@ def _exit_status(returncode):
     return returncode if returncode >= 0 else 128 - returncode
 
 
-def run(policy, command, *, probe=available_bytes, emit=emit_event):
+def run(policy, command, *, probe=None, emit=emit_event):
     """Run one non-daemonizing command; injected probes are test-only, not CLI flags."""
     if not command:
         raise ValueError("a command is required")
@@ -119,6 +125,7 @@ def run(policy, command, *, probe=available_bytes, emit=emit_event):
     child = None
     child_returncode = None
     lowest = None
+    lowest_ordinal = None
     reason = "io_error"
     result = 74
     normal_exit = False
@@ -126,9 +133,9 @@ def run(policy, command, *, probe=available_bytes, emit=emit_event):
     try:
         for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
             previous[number] = signal.signal(number, request_stop)
-        lowest = _sample(policy, probe)
+        lowest, lowest_ordinal = _sample(policy, probe)
         emit("preflight", available_bytes=lowest, minimum_bytes=policy.minimum_bytes,
-             volumes=len(policy.volumes))
+             volumes=len(policy.volumes), limiting_path_ordinal=lowest_ordinal)
         if interrupted:
             reason, result = "signal", 128 + interrupted[0]
         elif lowest < policy.minimum_bytes:
@@ -145,7 +152,9 @@ def run(policy, command, *, probe=available_bytes, emit=emit_event):
                     if interrupted:
                         reason, result = "signal", 128 + interrupted[0]
                         break
-                    lowest = min(lowest, _sample(policy, probe))
+                    current, ordinal = _sample(policy, probe)
+                    if current < lowest:
+                        lowest, lowest_ordinal = current, ordinal
                     if lowest < policy.minimum_bytes:
                         reason, result = "capacity", 75
                         break
@@ -170,7 +179,8 @@ def run(policy, command, *, probe=available_bytes, emit=emit_event):
     event = "finished" if normal_exit else ("stopped" if pid is not None else "refused")
     try:
         emit(event, pid=pid, reason=reason, exit_code=result,
-             child_returncode=child_returncode, minimum_available_bytes=lowest)
+             child_returncode=child_returncode, minimum_available_bytes=lowest,
+             minimum_available_path_ordinal=lowest_ordinal)
     except OSError:
         return 74
     return result

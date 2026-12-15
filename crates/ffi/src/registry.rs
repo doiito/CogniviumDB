@@ -127,6 +127,7 @@ pub(crate) fn remove_database(handle: CogniviumHandle) -> Result<(), Failure> {
         .map_err(|_| Failure::internal("database handle registry is poisoned"))?
         .remove(handle)
         .ok_or_else(invalid_handle)?;
+    database.shutdown();
     drop(database);
     Ok(())
 }

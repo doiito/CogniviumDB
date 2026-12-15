@@ -2,20 +2,78 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use cognivium_common::{Deadline, Digest, Result, StableError};
-use serde_json::{Map, Number, Value};
+use serde_json::{Map, Value};
 
 use super::{
-    ActiveContext, ProcessedDocument, SEMANTIC_PROFILE, SemanticLimits, TermDefinition,
-    canonical_json, compile_context, expand_identifier, expand_key, expand_vocab, is_absolute_iri,
-    process_document, validate_limits,
+    ActiveContext, ProcessedDocument, ProcessingProfile, SemanticLimits, TermDefinition,
+    canonical_json, compile_registered_context, expand_identifier, expand_key, expand_vocab,
+    is_absolute_iri, process_document_for_profile, validate_limits,
 };
 
+use super::{
+    DATATYPE_EXPORT_PROFILE, DATATYPE_PROFILE, DIRECTION_EXPORT_PROFILE, DIRECTION_PROFILE,
+    LANGUAGE_EXPORT_PROFILE, LANGUAGE_PROFILE, SEMANTIC_PROFILE, contains_key,
+};
+
+mod container;
+pub(super) mod numeric;
+pub use numeric::NUMERIC_EXPORT_PROFILE;
+
+pub const CONTAINER_EXPORT_PROFILE: &str = "cognivium-semantic-safe-export-2";
 pub const SEMANTIC_EXPORT_PROFILE: &str = "cognivium-semantic-safe-export-1";
 
 const RDF_TYPE: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type";
 const XSD_BOOLEAN: &str = "http://www.w3.org/2001/XMLSchema#boolean";
 const XSD_DOUBLE: &str = "http://www.w3.org/2001/XMLSchema#double";
 const XSD_INTEGER: &str = "http://www.w3.org/2001/XMLSchema#integer";
+
+pub fn semantic_export_profile(
+    document: &ProcessedDocument,
+    context: &ActiveContext,
+    compacted: bool,
+) -> &'static str {
+    if !compacted && any_literal(&document.expanded, &numeric::needs_numeric_profile) {
+        NUMERIC_EXPORT_PROFILE
+    } else if compacted
+        && document.profile == DATATYPE_PROFILE
+        && any_literal(&document.expanded, &|obj| obj.contains_key("@type"))
+    {
+        DATATYPE_EXPORT_PROFILE
+    } else if compacted
+        && (context.legacy_protected_language_conflict
+            || context.terms.values().any(|term| term.language_reset))
+    {
+        LANGUAGE_EXPORT_PROFILE
+    } else if (matches!(
+        document.profile.as_str(),
+        DIRECTION_PROFILE | LANGUAGE_PROFILE | DATATYPE_PROFILE
+    ) && contains_key(&document.expanded, "@direction"))
+        || (compacted
+            && (context.default_direction.value().is_some()
+                || context
+                    .terms
+                    .values()
+                    .any(|term| term.direction.value().is_some())))
+    {
+        DIRECTION_EXPORT_PROFILE
+    } else if compacted
+        && document.profile != SEMANTIC_PROFILE
+        && context.terms.values().any(|term| term.container.is_some())
+    {
+        CONTAINER_EXPORT_PROFILE
+    } else {
+        SEMANTIC_EXPORT_PROFILE
+    }
+}
+
+fn any_literal(value: &Value, predicate: &impl Fn(&Map<String, Value>) -> bool) -> bool {
+    match value {
+        Value::Object(obj) if obj.contains_key("@value") => predicate(obj),
+        Value::Object(obj) => obj.values().any(|value| any_literal(value, predicate)),
+        Value::Array(items) => items.iter().any(|value| any_literal(value, predicate)),
+        _ => false,
+    }
+}
 
 /// Compacts one already-processed document and proves exact safe-profile
 /// round-trip equivalence before returning it.
@@ -25,10 +83,10 @@ pub fn compact_document(
     limits: SemanticLimits,
     deadline: Deadline,
 ) -> Result<Value> {
-    validate_source(processed, context, limits, deadline)?;
-    let compacted = compact_value(&processed.expanded, context, None, deadline)?;
+    let profile = validate_source(processed, context, limits, deadline)?;
+    let compacted = compact_value(&processed.expanded, context, None, profile, deadline)?;
     validate_limits(&compacted, limits)?;
-    let reproduced = process_document(&compacted, context, limits, deadline)?;
+    let reproduced = process_document_for_profile(&compacted, context, limits, deadline, profile)?;
     if reproduced.canonical_json != processed.canonical_json
         || reproduced.dataset_digest != processed.dataset_digest
     {
@@ -52,14 +110,15 @@ pub fn export_compacted_json_ld(
     deadline: Deadline,
 ) -> Result<String> {
     require_output_limit(maximum_output_bytes)?;
-    let compiled_context = compile_context(context_document, limits)?;
+    let compiled_context =
+        compile_registered_context(context_document, limits, &processed.profile)?;
     if compiled_context != *context {
         return Err(export_error(
             "SEMANTIC_EXPORT_PROOF",
             "registered context does not reproduce the complete pinned active context",
         ));
     }
-    let local_context = context_document
+    let mut local_context = context_document
         .as_object()
         .and_then(|document| document.get("@context"))
         .cloned()
@@ -69,6 +128,9 @@ pub fn export_compacted_json_ld(
                 "registered context document is missing @context",
             )
         })?;
+    if context.legacy_protected_language_conflict {
+        super::language::normalize_legacy_context(&mut local_context, deadline)?;
+    }
     let compacted = compact_document(processed, context, limits, deadline)?;
     let output = match compacted {
         Value::Object(mut document) => {
@@ -117,7 +179,14 @@ pub fn export_nquads(
     require_output_limit(maximum_output_bytes)?;
     validate_source(processed, context, limits, deadline)?;
     let mut writer = QuadWriter::new(maximum_output_bytes, deadline);
-    writer.collect_dataset(&processed.expanded, None)?;
+    // Only the document root may wrap the default graph in a lone @graph entry.
+    let dataset = processed
+        .expanded
+        .as_object()
+        .filter(|root| root.len() == 1)
+        .and_then(|root| root.get("@graph"))
+        .unwrap_or(&processed.expanded);
+    writer.collect_dataset(dataset, None)?;
     writer.finish()
 }
 
@@ -126,14 +195,19 @@ fn validate_source(
     context: &ActiveContext,
     limits: SemanticLimits,
     deadline: Deadline,
-) -> Result<()> {
+) -> Result<ProcessingProfile> {
     deadline.check()?;
-    if processed.profile != SEMANTIC_PROFILE || processed.context_digest != context.digest {
+    let profile = ProcessingProfile::registered(&processed.profile, context)
+        .ok()
+        .filter(|profile| {
+            profile.name() == processed.profile && processed.context_digest == context.digest
+        });
+    let Some(profile) = profile else {
         return Err(export_error(
             "SEMANTIC_EXPORT_PROOF",
             "semantic profile or context digest differs from the canonical document proof",
         ));
-    }
+    };
     validate_limits(&processed.expanded, limits)?;
     let canonical = canonical_json(&processed.expanded, limits)?;
     if canonical != processed.canonical_json
@@ -144,26 +218,31 @@ fn validate_source(
             "canonical document bytes or dataset digest do not reproduce",
         ));
     }
-    Ok(())
+    Ok(profile)
 }
 
 fn compact_value(
     value: &Value,
     context: &ActiveContext,
     active_property: Option<&TermDefinition>,
+    profile: ProcessingProfile,
     deadline: Deadline,
 ) -> Result<Value> {
     deadline.check()?;
     match value {
+        // Historical processed documents can retain null array members.
+        Value::Null => Ok(Value::Null),
         Value::Array(items) => items
             .iter()
-            .map(|item| compact_value(item, context, active_property, deadline))
+            .map(|item| compact_value(item, context, active_property, profile, deadline))
             .collect::<Result<Vec<_>>>()
             .map(Value::Array),
         Value::Object(object) if object.contains_key("@value") => {
-            compact_value_object(object, context, active_property)
+            compact_value_object(object, context, active_property, profile)
         }
-        Value::Object(object) => compact_node_object(object, context, active_property, deadline),
+        Value::Object(object) => {
+            compact_node_object(object, context, active_property, profile, deadline)
+        }
         _ => Err(export_error(
             "SEMANTIC_EXPORT_PROOF",
             "expanded document contains a scalar outside a value object",
@@ -175,6 +254,7 @@ fn compact_node_object(
     object: &Map<String, Value>,
     context: &ActiveContext,
     active_property: Option<&TermDefinition>,
+    profile: ProcessingProfile,
     deadline: Deadline,
 ) -> Result<Value> {
     if object.len() == 1
@@ -225,7 +305,7 @@ fn compact_node_object(
                 insert_unique(
                     &mut compacted,
                     "@graph".into(),
-                    compact_value(value, context, None, deadline)?,
+                    compact_value(value, context, None, profile, deadline)?,
                 )?;
             }
             keyword if keyword.starts_with('@') => {
@@ -235,19 +315,14 @@ fn compact_node_object(
                 ));
             }
             iri => {
-                let compact_key = compact_property_iri(iri, context)?;
-                let definition = context.terms.get(&compact_key);
                 let values = value.as_array().ok_or_else(|| {
                     export_error(
                         "SEMANTIC_EXPORT_PROOF",
                         "expanded property value is not an array",
                     )
                 })?;
-                let mut output = Vec::with_capacity(values.len());
-                for item in values {
-                    output.push(compact_value(item, context, definition, deadline)?);
-                }
-                insert_unique(&mut compacted, compact_key, collapse(output))?;
+                let (key, output) = compact_property(iri, values, context, profile, deadline)?;
+                insert_unique(&mut compacted, key, output)?;
             }
         }
     }
@@ -258,11 +333,14 @@ fn compact_value_object(
     object: &Map<String, Value>,
     context: &ActiveContext,
     active_property: Option<&TermDefinition>,
+    profile: ProcessingProfile,
 ) -> Result<Value> {
-    if object
-        .keys()
-        .any(|key| !matches!(key.as_str(), "@value" | "@type" | "@language"))
-    {
+    if object.keys().any(|key| {
+        !matches!(
+            key.as_str(),
+            "@value" | "@type" | "@language" | "@direction"
+        )
+    }) {
         return Err(export_error(
             "SEMANTIC_EXPORT_PROOF",
             "expanded value object contains an unsupported member",
@@ -293,7 +371,15 @@ fn compact_value_object(
         ));
     }
 
-    if can_collapse_value(value, datatype, language, active_property, context) {
+    // Historical explicit datatype arrays must retain their wrapped spelling.
+    if !value.is_null()
+        && !object.get("@type").is_some_and(Value::is_array)
+        && (!value.is_string()
+            || datatype.is_some()
+            || object.get("@direction").and_then(Value::as_str)
+                == super::direction::effective(context, active_property))
+        && can_collapse_value(value, datatype, language, active_property, context, profile)
+    {
         return Ok(value.clone());
     }
 
@@ -302,11 +388,18 @@ fn compact_value_object(
     if let Some(datatype) = datatype {
         output.insert(
             "@type".into(),
-            Value::String(compact_vocab_iri(datatype, context)?),
+            Value::String(if profile == ProcessingProfile::Typed {
+                choose_iri_candidate(datatype, context, IriPosition::Datatype)?
+            } else {
+                compact_vocab_iri(datatype, context)?
+            }),
         );
     }
     if let Some(language) = language {
         output.insert("@language".into(), Value::String(language.into()));
+    }
+    if let Some(direction) = object.get("@direction") {
+        output.insert("@direction".into(), direction.clone());
     }
     Ok(Value::Object(output.into_iter().collect()))
 }
@@ -317,23 +410,22 @@ fn can_collapse_value(
     language: Option<&str>,
     active_property: Option<&TermDefinition>,
     context: &ActiveContext,
+    profile: ProcessingProfile,
 ) -> bool {
     let definition_type = active_property.and_then(|definition| definition.type_mapping.as_deref());
-    let definition_language = active_property
-        .and_then(|definition| definition.language.as_deref())
-        .or(context.default_language.as_deref());
     if let Some(datatype) = datatype {
         return definition_type == Some(datatype);
     }
-    if let Some(language) = language {
-        return value.is_string()
-            && definition_type.is_none()
-            && definition_language == Some(language);
+    if definition_type.is_some() || !value.is_string() {
+        return definition_type.is_none() && language.is_none();
     }
-    definition_type.is_none() && (!value.is_string() || definition_language.is_none())
+    let pinned = super::language::effective(context, active_property, profile);
+    let external =
+        super::language::effective(context, active_property, ProcessingProfile::LanguageReset);
+    pinned == language && external == language
 }
 
-fn optional_type(value: Option<&Value>) -> Result<Option<&str>> {
+pub(super) fn optional_type(value: Option<&Value>) -> Result<Option<&str>> {
     match value {
         None => Ok(None),
         Some(Value::String(value)) => Ok(Some(value)),
@@ -349,10 +441,16 @@ fn optional_type(value: Option<&Value>) -> Result<Option<&str>> {
 }
 
 fn compact_vocab_iri(iri: &str, context: &ActiveContext) -> Result<String> {
-    choose_iri_candidate(iri, context, true)
+    choose_iri_candidate(iri, context, IriPosition::Vocabulary)
 }
 
-fn compact_property_iri(iri: &str, context: &ActiveContext) -> Result<String> {
+fn compact_property(
+    iri: &str,
+    values: &[Value],
+    context: &ActiveContext,
+    profile: ProcessingProfile,
+    deadline: Deadline,
+) -> Result<(String, Value)> {
     if !is_absolute_iri(iri) || iri.starts_with("_:") {
         return Err(export_error(
             "SEMANTIC_EXPORT_PROOF",
@@ -362,7 +460,14 @@ fn compact_property_iri(iri: &str, context: &ActiveContext) -> Result<String> {
     let mut candidates = BTreeSet::<String>::new();
     candidates.insert(iri.into());
     for (term, definition) in &context.terms {
+        deadline.check()?;
         if definition.iri == iri {
+            if profile.uses_containers()
+                && let Some(output) =
+                    container::compact(values, definition, context, profile, deadline)?
+            {
+                return Ok((term.clone(), output));
+            }
             candidates.insert(term.clone());
         }
         if (definition.prefix || definition.iri.ends_with('/') || definition.iri.ends_with('#'))
@@ -378,9 +483,15 @@ fn compact_property_iri(iri: &str, context: &ActiveContext) -> Result<String> {
     {
         candidates.insert(suffix.into());
     }
-    candidates
+    let key = candidates
         .into_iter()
-        .filter(|candidate| expand_key(candidate, context).as_deref() == Ok(iri))
+        .filter(|candidate| {
+            context
+                .terms
+                .get(candidate)
+                .is_none_or(|term| term.container.is_none())
+                && expand_key(candidate, context).as_deref() == Ok(iri)
+        })
         .min_by(|left, right| {
             left.len()
                 .cmp(&right.len())
@@ -391,14 +502,31 @@ fn compact_property_iri(iri: &str, context: &ActiveContext) -> Result<String> {
                 "SEMANTIC_EXPORT_PROOF",
                 "no reversible compact property representation exists",
             )
-        })
+        })?;
+    let definition = context.terms.get(&key);
+    let mut output = Vec::with_capacity(values.len());
+    for item in values {
+        output.push(compact_value(item, context, definition, profile, deadline)?);
+    }
+    Ok((key, collapse(output)))
 }
 
 fn compact_identifier(iri: &str, context: &ActiveContext) -> Result<String> {
-    choose_iri_candidate(iri, context, false)
+    choose_iri_candidate(iri, context, IriPosition::Identifier)
 }
 
-fn choose_iri_candidate(iri: &str, context: &ActiveContext, vocab: bool) -> Result<String> {
+#[derive(Clone, Copy)]
+enum IriPosition {
+    Identifier,
+    Vocabulary,
+    Datatype,
+}
+
+fn choose_iri_candidate(
+    iri: &str,
+    context: &ActiveContext,
+    position: IriPosition,
+) -> Result<String> {
     if !is_absolute_iri(iri) || iri.starts_with("_:") {
         return Err(export_error(
             "SEMANTIC_EXPORT_PROOF",
@@ -407,7 +535,7 @@ fn choose_iri_candidate(iri: &str, context: &ActiveContext, vocab: bool) -> Resu
     }
     let mut candidates = BTreeSet::<String>::new();
     candidates.insert(iri.into());
-    if vocab {
+    if !matches!(position, IriPosition::Identifier) {
         for (term, definition) in &context.terms {
             if definition.iri == iri {
                 candidates.insert(term.clone());
@@ -433,11 +561,11 @@ fn choose_iri_candidate(iri: &str, context: &ActiveContext, vocab: bool) -> Resu
             candidates.insert(format!("{term}:{suffix}"));
         }
     }
-    let expands = |candidate: &str| {
-        if vocab {
-            expand_vocab(candidate, context)
-        } else {
-            expand_identifier(candidate, context)
+    let expands = |candidate: &str| match position {
+        IriPosition::Vocabulary => expand_vocab(candidate, context),
+        IriPosition::Identifier => expand_identifier(candidate, context),
+        IriPosition::Datatype => {
+            super::datatype::Vocabulary::from(context).resolve(candidate, true, iri.len(), 1)
         }
     };
     candidates
@@ -557,8 +685,9 @@ impl QuadWriter {
             }
         }
         if let Some(contents) = node.get("@graph") {
-            let nested_graph = identifier.or(graph);
-            self.collect_dataset(contents, nested_graph)?;
+            let name = identifier
+                .ok_or_else(|| nquads_unsupported("embedded graph requires a named IRI"))?;
+            self.collect_dataset(contents, Some(name))?;
         }
         Ok(())
     }
@@ -629,10 +758,12 @@ impl QuadWriter {
 }
 
 fn literal_term(object: &Map<String, Value>) -> Result<String> {
-    if object
-        .keys()
-        .any(|key| !matches!(key.as_str(), "@value" | "@type" | "@language"))
-    {
+    if object.keys().any(|key| {
+        !matches!(
+            key.as_str(),
+            "@value" | "@type" | "@language" | "@direction"
+        )
+    }) {
         return Err(nquads_unsupported(
             "value object contains an unsupported member",
         ));
@@ -657,24 +788,33 @@ fn literal_term(object: &Map<String, Value>) -> Result<String> {
     let (lexical, implicit_datatype) = match value {
         Value::String(value) => (value.clone(), None),
         Value::Bool(value) => (value.to_string(), Some(XSD_BOOLEAN)),
-        Value::Number(value) => (
-            value.to_string(),
-            Some(if is_integer(value) {
-                XSD_INTEGER
-            } else {
-                XSD_DOUBLE
-            }),
-        ),
+        Value::Number(value) => {
+            let (lexical, implicit) = numeric::lexical(value, datatype)?;
+            (lexical, Some(implicit))
+        }
         Value::Null => return Err(nquads_unsupported("null literal is not RDF-representable")),
         _ => return Err(nquads_unsupported("literal value is not scalar")),
     };
     let mut output = escape_literal(&lexical);
-    if let Some(language) = language {
-        if !valid_language_tag(language) {
-            return Err(nquads_unsupported(
-                "language tag is not valid N-Quads syntax",
-            ));
-        }
+    if language.is_some_and(|language| !valid_language_tag(language)) {
+        return Err(nquads_unsupported(
+            "language tag is not valid N-Quads syntax",
+        ));
+    }
+    if let Some(direction) = object.get("@direction") {
+        let direction = direction
+            .as_str()
+            .filter(|dir| super::direction::valid(dir))
+            .filter(|_| datatype.is_none() && value.is_string())
+            .ok_or_else(|| nquads_unsupported("invalid directional literal"))?;
+        write!(
+            output,
+            "^^<https://www.w3.org/ns/i18n#{}_{}>",
+            language.unwrap_or_default().to_ascii_lowercase(),
+            direction
+        )
+        .expect("writing to String");
+    } else if let Some(language) = language {
         output.push('@');
         output.push_str(language);
     } else if let Some(datatype) = datatype.or(implicit_datatype) {
@@ -740,17 +880,13 @@ fn validate_named_iri(value: &str) -> Result<&str> {
     }
 }
 
-fn valid_language_tag(value: &str) -> bool {
+pub(super) fn valid_language_tag(value: &str) -> bool {
     let mut parts = value.split('-');
     parts
         .next()
         .is_some_and(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_alphabetic()))
         && parts
             .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_alphanumeric()))
-}
-
-fn is_integer(value: &Number) -> bool {
-    value.is_i64() || value.is_u64()
 }
 
 fn array_or_one(value: &Value) -> Vec<&Value> {
@@ -807,6 +943,7 @@ fn export_error(code: impl Into<String>, message: impl Into<String>) -> StableEr
 
 #[cfg(test)]
 mod tests {
+    use crate::process_document;
     use std::time::Duration;
 
     use super::*;
@@ -823,7 +960,7 @@ mod tests {
                 "age": {"@id": "https://schema.example/age", "@type": "http://www.w3.org/2001/XMLSchema#integer"}
             }
         });
-        let context = compile_context(&context_document, SemanticLimits::default()).unwrap();
+        let context = crate::compile_context(&context_document, SemanticLimits::default()).unwrap();
         let document = serde_json::json!({
             "@id": "alice",
             "@type": "Person",
@@ -839,6 +976,30 @@ mod tests {
 
     fn deadline() -> Deadline {
         Deadline::after(Duration::from_secs(1))
+    }
+
+    #[test]
+    fn compaction_preserves_stored_null_and_explicit_datatype_shapes() {
+        use serde_json::json;
+        let (_, context, _) = fixture();
+        let limits = SemanticLimits::default();
+        let source = json!({"@id":"alice","ex:note":[null,{"@value":null},{"@value":null,"@language":"en"}],
+            "age":[5,{"@value":null,"@type":XSD_INTEGER},{"@value":6,"@type":XSD_INTEGER}]});
+        let doc = process_document_for_profile(
+            &source,
+            &context,
+            limits,
+            deadline(),
+            ProcessingProfile::Legacy,
+        )
+        .unwrap();
+        let compacted = compact_document(&doc, &context, limits, deadline()).unwrap();
+        assert_eq!(compacted["ex:note"], source["ex:note"]);
+        assert_eq!(compacted["age"][0], 5);
+        assert!(
+            compacted["age"][1]["@value"].is_null() && compacted["age"][1].get("@type").is_some()
+        );
+        assert_eq!(compacted["age"][2]["@value"], 6);
     }
 
     #[test]
@@ -918,6 +1079,54 @@ mod tests {
         ));
     }
 
+    fn graph_export(source: &Value) -> Result<String> {
+        let (_, context, _) = fixture();
+        let limits = SemanticLimits::default();
+        let processed = process_document(source, &context, limits, deadline())?;
+        export_nquads(&processed, &context, limits, 4096, deadline())
+    }
+
+    #[test]
+    fn graph_scope_preserves_each_named_graph_and_root_default_graph() {
+        use serde_json::json;
+        let nodes = json!([
+            {"@id": "urn:person", "urn:label": "default"},
+            {"@id": "urn:outer", "urn:label": "outer description", "@graph": [
+                {"@id": "urn:person", "urn:label": "outer"},
+                {"@id": "urn:inner", "urn:label": "inner description", "@graph": [
+                    {"@id": "urn:person", "urn:label": "inner"}
+                ]}
+            ]}
+        ]);
+        let expected = concat!(
+            "<urn:inner> <urn:label> \"inner description\" <urn:outer> .\n",
+            "<urn:outer> <urn:label> \"outer description\" .\n",
+            "<urn:person> <urn:label> \"default\" .\n",
+            "<urn:person> <urn:label> \"inner\" <urn:inner> .\n",
+            "<urn:person> <urn:label> \"outer\" <urn:outer> .\n",
+        );
+        assert_eq!(graph_export(&nodes).unwrap(), expected);
+        assert_eq!(graph_export(&json!({"@graph": nodes})).unwrap(), expected);
+    }
+
+    #[test]
+    fn graph_scope_rejects_anonymous_embedded_graphs_without_reassigning_facts() {
+        use serde_json::json;
+        let anonymous = json!({"@graph": [{"@id":"urn:person","urn:label":"ambiguous"}]});
+        let named = json!({"@id":"urn:outer","@graph":[anonymous]});
+        for source in [
+            named,
+            json!([anonymous]),
+            json!({"@graph": [anonymous]}),
+            json!({"@id":"urn:parent","urn:property": anonymous}),
+        ] {
+            assert_eq!(
+                graph_export(&source).unwrap_err().code,
+                "NQUADS_UNSUPPORTED"
+            );
+        }
+    }
+
     #[test]
     fn nquads_reject_anonymous_null_and_invalid_language_without_partial_output() {
         let (_, context, _) = fixture();
@@ -926,8 +1135,14 @@ mod tests {
             serde_json::json!({"@id": "alice", "ex:note": null}),
             serde_json::json!({"@id": "alice", "ex:note": {"@value": "x", "@language": "bad_tag"}}),
         ] {
-            let processed =
-                process_document(&source, &context, SemanticLimits::default(), deadline()).unwrap();
+            let processed = process_document_for_profile(
+                &source,
+                &context,
+                SemanticLimits::default(),
+                deadline(),
+                ProcessingProfile::Legacy,
+            )
+            .unwrap();
             assert_eq!(
                 export_nquads(
                     &processed,

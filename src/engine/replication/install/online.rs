@@ -281,7 +281,7 @@ impl ManagedReplicaService {
     }
 }
 
-fn validate_transition(
+pub(super) fn validate_transition(
     current: &InstalledGeneration,
     candidate: &InstalledGeneration,
 ) -> Result<()> {
@@ -294,6 +294,8 @@ fn validate_transition(
         || to.source_id != from.source_id
         || to.term != from.term
         || to.revision <= from.revision
+        || (current.manifest.validation_context_digest.is_some()
+            && candidate.manifest.validation_context_digest.is_none())
     {
         return Err(Error::CodedConflict {
             code: "REPLICA_GENERATION_TRANSITION".into(),

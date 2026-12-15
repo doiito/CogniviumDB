@@ -35,6 +35,10 @@ impl Default for PageLimits {
 }
 
 impl PageLimits {
+    pub(super) fn maximum_wire_bytes(self) -> u64 {
+        (HEADER_BYTES + FOOTER_BYTES) as u64 + self.maximum_encoded_bytes as u64
+    }
+
     pub(crate) fn validate(self) -> Result<()> {
         if self.maximum_records == 0
             || self.maximum_decoded_bytes == 0

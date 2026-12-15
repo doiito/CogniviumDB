@@ -1,7 +1,7 @@
 //! Allocation-free, format-neutral complete positioned reads.
 
 use std::fmt;
-use std::fs::File;
+use std::fs::{File, Metadata};
 use std::io;
 
 use serde::Serialize;
@@ -66,6 +66,20 @@ impl std::error::Error for PositionedReadError {
 /// byte count.
 pub trait PositionedRead: fmt::Debug + Send + Sync {
     fn read_at(&self, output: &mut [u8], offset: u64) -> io::Result<usize>;
+
+    /// Actual length of the original backing, never a captured expected EOF.
+    /// Bare metadata only: the caller must govern this query. Unsupported
+    /// backends fail closed; neither namespace fallback nor allocation occurs.
+    fn physical_len(&self) -> io::Result<u64> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    /// Bare metadata of the original regular-file descriptor. Callers must
+    /// govern the query. Never reopen a name or infer an original identity
+    /// from a current path; unsupported backends fail closed without reading.
+    fn physical_metadata(&self) -> io::Result<Metadata> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
 }
 
 #[cfg(unix)]
@@ -73,7 +87,27 @@ impl PositionedRead for File {
     fn read_at(&self, output: &mut [u8], offset: u64) -> io::Result<usize> {
         FileExt::read_at(self, output, offset)
     }
+
+    fn physical_len(&self) -> io::Result<u64> {
+        self.physical_metadata().map(|metadata| metadata.len())
+    }
+
+    fn physical_metadata(&self) -> io::Result<Metadata> {
+        let metadata = self.metadata()?;
+        if !metadata.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "positioned input is not a regular file",
+            ));
+        }
+        Ok(metadata)
+    }
 }
+
+#[cfg(all(test, unix))]
+mod physical_len_tests;
+#[cfg(all(test, unix))]
+mod physical_metadata_tests;
 
 pub fn read_exact_at<R: PositionedRead + ?Sized>(
     reader: &R,

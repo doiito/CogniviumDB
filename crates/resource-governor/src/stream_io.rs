@@ -1,15 +1,20 @@
 //! Format-neutral, bounded synchronous I/O helpers.
 use std::io::{self, IoSlice, Read, Seek, SeekFrom, Write};
 
-use cognivium_common::{Result, StableError, io_errors::stable_io_error as map_io_error};
+use cognivium_common::{Deadline, Result, StableError, io_errors::stable_io_error as map_io_error};
 
 use crate::{DeviceIoGovernor, IoContext, IoOutcome, IoRequest};
+
+mod deadline_io;
+#[cfg(test)]
+mod deadline_tests;
 
 #[derive(Debug)]
 pub struct GovernedReader<R> {
     inner: R,
     governor: DeviceIoGovernor,
     context: IoContext,
+    deadline: Option<Deadline>,
 }
 
 #[derive(Debug)]
@@ -17,6 +22,7 @@ pub struct GovernedWriter<W> {
     inner: W,
     governor: DeviceIoGovernor,
     context: IoContext,
+    deadline: Option<Deadline>,
 }
 
 impl<W> GovernedWriter<W> {
@@ -25,7 +31,30 @@ impl<W> GovernedWriter<W> {
             inner,
             governor,
             context,
+            deadline: None,
         }
+    }
+
+    /// Uses one absolute deadline for every write, read, seek, flush and EINTR
+    /// retry performed through this staged writable owner. A blocking inner
+    /// syscall cannot be interrupted; its work is accounted and a late result
+    /// is never returned as timely success.
+    pub fn with_deadline(
+        inner: W,
+        governor: DeviceIoGovernor,
+        context: IoContext,
+        deadline: Deadline,
+    ) -> Self {
+        Self {
+            inner,
+            governor,
+            context,
+            deadline: Some(deadline),
+        }
+    }
+
+    pub fn as_inner(&self) -> &W {
+        &self.inner
     }
 
     pub fn into_inner(self) -> W {
@@ -40,21 +69,24 @@ impl<W: Write> Write for GovernedWriter<W> {
         }
         let maximum = io_request_limit(&self.governor)?;
         let length = buffer.len().min(maximum);
-        let permit = self
-            .governor
-            .acquire_default(IoRequest::write(
-                self.context.class,
-                self.context.workload,
-                length as u64,
-            ))
-            .map_err(stable_io_error)?;
+        let permit = deadline_io::acquire(
+            &self.governor,
+            IoRequest::write(self.context.class, self.context.workload, length as u64),
+            self.deadline,
+        )
+        .map_err(stable_io_error)?;
         let result = loop {
+            if let Err(error) = deadline_io::check(&self.governor, self.deadline) {
+                break Err(stable_io_error(error));
+            }
             match self.inner.write(&buffer[..length]) {
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                 result => break result,
             }
         };
-        finish_write_call(permit, length, result)
+        let written = finish_write_call(permit, length, result)?;
+        deadline_io::check(&self.governor, self.deadline).map_err(stable_io_error)?;
+        Ok(written)
     }
 
     fn write_vectored(&mut self, buffers: &[IoSlice<'_>]) -> io::Result<usize> {
@@ -69,28 +101,33 @@ impl<W: Write> Write for GovernedWriter<W> {
         }
         let length = available.min(maximum);
         let window = iovec_window(buffers, length);
-        let permit = self
-            .governor
-            .acquire_default(IoRequest::write(
-                self.context.class,
-                self.context.workload,
-                length as u64,
-            ))
-            .map_err(stable_io_error)?;
+        let permit = deadline_io::acquire(
+            &self.governor,
+            IoRequest::write(self.context.class, self.context.workload, length as u64),
+            self.deadline,
+        )
+        .map_err(stable_io_error)?;
         let result = loop {
+            if let Err(error) = deadline_io::check(&self.governor, self.deadline) {
+                break Err(stable_io_error(error));
+            }
             match self.inner.write_vectored(&window) {
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                 result => break result,
             }
         };
-        finish_write_call(permit, length, result)
+        let written = finish_write_call(permit, length, result)?;
+        deadline_io::check(&self.governor, self.deadline).map_err(stable_io_error)?;
+        Ok(written)
     }
 
     fn flush(&mut self) -> io::Result<()> {
+        deadline_io::check(&self.governor, self.deadline).map_err(stable_io_error)?;
         self.governor
             .require_write_allowed()
             .map_err(stable_io_error)?;
-        self.inner.flush()
+        self.inner.flush()?;
+        deadline_io::check(&self.governor, self.deadline).map_err(stable_io_error)
     }
 }
 
@@ -101,15 +138,16 @@ impl<W: Read> Read for GovernedWriter<W> {
         }
         let maximum = io_request_limit(&self.governor)?;
         let length = buffer.len().min(maximum);
-        let permit = self
-            .governor
-            .acquire_default(IoRequest::read(
-                self.context.class,
-                self.context.workload,
-                length as u64,
-            ))
-            .map_err(stable_io_error)?;
+        let permit = deadline_io::acquire(
+            &self.governor,
+            IoRequest::read(self.context.class, self.context.workload, length as u64),
+            self.deadline,
+        )
+        .map_err(stable_io_error)?;
         let result = loop {
+            if let Err(error) = deadline_io::check(&self.governor, self.deadline) {
+                break Err(stable_io_error(error));
+            }
             match self.inner.read(&mut buffer[..length]) {
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                 result => break result,
@@ -120,6 +158,7 @@ impl<W: Read> Read for GovernedWriter<W> {
                 permit
                     .finish(read as u64, IoOutcome::Success)
                     .map_err(stable_io_error)?;
+                deadline_io::check(&self.governor, self.deadline).map_err(stable_io_error)?;
                 Ok(read)
             }
             Err(error) => {
@@ -134,14 +173,16 @@ impl<W: Read> Read for GovernedWriter<W> {
 
 impl<W: Seek> Seek for GovernedWriter<W> {
     fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
-        let permit = self
-            .governor
-            .acquire_default(IoRequest::metadata(
-                self.context.class,
-                self.context.workload,
-            ))
-            .map_err(stable_io_error)?;
+        let permit = deadline_io::acquire(
+            &self.governor,
+            IoRequest::metadata(self.context.class, self.context.workload),
+            self.deadline,
+        )
+        .map_err(stable_io_error)?;
         let result = loop {
+            if let Err(error) = deadline_io::check(&self.governor, self.deadline) {
+                break Err(stable_io_error(error));
+            }
             match self.inner.seek(position) {
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                 result => break result,
@@ -152,6 +193,7 @@ impl<W: Seek> Seek for GovernedWriter<W> {
                 permit
                     .finish(0, IoOutcome::Success)
                     .map_err(stable_io_error)?;
+                deadline_io::check(&self.governor, self.deadline).map_err(stable_io_error)?;
                 Ok(offset)
             }
             Err(error) => {
@@ -170,6 +212,25 @@ impl<R> GovernedReader<R> {
             inner,
             governor,
             context,
+            deadline: None,
+        }
+    }
+
+    /// Uses one absolute deadline for all fragments, seeks and EINTR retries.
+    /// Admission also preserves the device wait cap and any stricter outer
+    /// operation limits. Blocking inner I/O cannot be interrupted; a late
+    /// completion is accounted but is never returned as timely success.
+    pub fn with_deadline(
+        inner: R,
+        governor: DeviceIoGovernor,
+        context: IoContext,
+        deadline: Deadline,
+    ) -> Self {
+        Self {
+            inner,
+            governor,
+            context,
+            deadline: Some(deadline),
         }
     }
 
@@ -190,15 +251,16 @@ impl<R: Read> Read for GovernedReader<R> {
         let maximum = usize::try_from(self.governor.config().max_request_bytes)
             .map_err(|_| io::Error::other("I/O request limit exceeds usize"))?;
         let length = buffer.len().min(maximum);
-        let permit = self
-            .governor
-            .acquire_default(IoRequest::read(
-                self.context.class,
-                self.context.workload,
-                length as u64,
-            ))
-            .map_err(stable_io_error)?;
+        let permit = deadline_io::acquire(
+            &self.governor,
+            IoRequest::read(self.context.class, self.context.workload, length as u64),
+            self.deadline,
+        )
+        .map_err(stable_io_error)?;
         let result = loop {
+            if let Err(error) = deadline_io::check(&self.governor, self.deadline) {
+                break Err(stable_io_error(error));
+            }
             match self.inner.read(&mut buffer[..length]) {
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                 result => break result,
@@ -209,6 +271,7 @@ impl<R: Read> Read for GovernedReader<R> {
                 permit
                     .finish(read as u64, IoOutcome::Success)
                     .map_err(stable_io_error)?;
+                deadline_io::check(&self.governor, self.deadline).map_err(stable_io_error)?;
                 Ok(read)
             }
             Err(error) => {
@@ -223,14 +286,16 @@ impl<R: Read> Read for GovernedReader<R> {
 
 impl<R: Seek> Seek for GovernedReader<R> {
     fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
-        let permit = self
-            .governor
-            .acquire_default(IoRequest::metadata(
-                self.context.class,
-                self.context.workload,
-            ))
-            .map_err(stable_io_error)?;
+        let permit = deadline_io::acquire(
+            &self.governor,
+            IoRequest::metadata(self.context.class, self.context.workload),
+            self.deadline,
+        )
+        .map_err(stable_io_error)?;
         let result = loop {
+            if let Err(error) = deadline_io::check(&self.governor, self.deadline) {
+                break Err(stable_io_error(error));
+            }
             match self.inner.seek(position) {
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                 result => break result,
@@ -241,6 +306,7 @@ impl<R: Seek> Seek for GovernedReader<R> {
                 permit
                     .finish(0, IoOutcome::Success)
                     .map_err(stable_io_error)?;
+                deadline_io::check(&self.governor, self.deadline).map_err(stable_io_error)?;
                 Ok(offset)
             }
             Err(error) => {
@@ -396,10 +462,36 @@ pub fn metadata_operation<T>(
     context: IoContext,
     operation: impl FnOnce() -> io::Result<T>,
 ) -> Result<T> {
-    let permit = governor.acquire_default(IoRequest::metadata(context.class, context.workload))?;
+    metadata_operation_impl(governor, context, None, operation)
+}
+
+/// Governed metadata using the caller's unchanged absolute deadline.
+/// A completed syscall is not undone if its result is rejected as late.
+pub fn metadata_operation_until<T>(
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+    deadline: Deadline,
+    operation: impl FnOnce() -> io::Result<T>,
+) -> Result<T> {
+    metadata_operation_impl(governor, context, Some(deadline), operation)
+}
+
+fn metadata_operation_impl<T>(
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+    deadline: Option<Deadline>,
+    operation: impl FnOnce() -> io::Result<T>,
+) -> Result<T> {
+    let permit = deadline_io::acquire(
+        governor,
+        IoRequest::metadata(context.class, context.workload),
+        deadline,
+    )?;
+    deadline_io::check(governor, deadline)?;
     match operation() {
         Ok(value) => {
             permit.finish(0, IoOutcome::Success)?;
+            deadline_io::check(governor, deadline)?;
             Ok(value)
         }
         Err(error) => {
@@ -414,10 +506,35 @@ pub fn metadata_result_operation<T>(
     context: IoContext,
     operation: impl FnOnce() -> Result<T>,
 ) -> Result<T> {
-    let permit = governor.acquire_default(IoRequest::metadata(context.class, context.workload))?;
+    metadata_result_operation_impl(governor, context, None, operation)
+}
+
+/// Stable-error counterpart of `metadata_operation_until`.
+pub fn metadata_result_operation_until<T>(
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+    deadline: Deadline,
+    operation: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    metadata_result_operation_impl(governor, context, Some(deadline), operation)
+}
+
+fn metadata_result_operation_impl<T>(
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+    deadline: Option<Deadline>,
+    operation: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    let permit = deadline_io::acquire(
+        governor,
+        IoRequest::metadata(context.class, context.workload),
+        deadline,
+    )?;
+    deadline_io::check(governor, deadline)?;
     match operation() {
         Ok(value) => {
             permit.finish(0, IoOutcome::Success)?;
+            deadline_io::check(governor, deadline)?;
             Ok(value)
         }
         Err(error) => {

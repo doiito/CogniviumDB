@@ -1,3 +1,5 @@
+mod build;
+
 use std::time::Duration;
 
 use cognivium_retention_api::delta::RetentionDeltaLimits;
@@ -24,6 +26,12 @@ pub struct RetentionRuntimeConfig {
     pub worker_operation_memory_hard_bytes: usize,
     pub worker_io_budget_bytes: u64,
     pub worker_max_encoded_bytes: usize,
+    /// None keeps immediate per-file durability. Some(1..=8) explicitly batches
+    /// final-file syncs before Manifest publication; no default performance claim.
+    pub build_sync_participants: Option<usize>,
+    /// Explicit opt-in; intermediate runs are rebuilt from fixed authority.
+    /// Final artifact and Ready durability are unchanged.
+    pub build_recomputable_sort_runs: bool,
 }
 
 impl Default for RetentionRuntimeConfig {
@@ -40,6 +48,8 @@ impl Default for RetentionRuntimeConfig {
             worker_operation_memory_hard_bytes: 64 * 1024 * 1024,
             worker_io_budget_bytes: 8 * 1024 * 1024 * 1024,
             worker_max_encoded_bytes: 64 * 1024 * 1024,
+            build_sync_participants: None,
+            build_recomputable_sort_runs: false,
         }
     }
 }
@@ -47,6 +57,7 @@ impl Default for RetentionRuntimeConfig {
 impl RetentionRuntimeConfig {
     pub fn validate(self) -> Result<()> {
         self.delta().validate().map_err(invalid)?;
+        self.publication_policy().validate().map_err(invalid)?;
         let required_candidates = self
             .maximum_catch_up_commits
             .checked_mul(
@@ -77,12 +88,23 @@ impl RetentionRuntimeConfig {
         Ok(())
     }
 
-    pub(super) fn delta(self) -> RetentionDeltaLimits {
+    pub(in crate::engine) fn delta(self) -> RetentionDeltaLimits {
         RetentionDeltaLimits {
             maximum_entries: self.maximum_delta_entries,
             maximum_batch_mutations: self.maximum_delta_mutations_per_commit,
             maximum_overlay_bytes: self.maximum_delta_overlay_bytes,
         }
+    }
+
+    pub(in crate::engine) fn publication_policy(
+        self,
+    ) -> cognivium_retention_runtime::RetentionPublicationPolicy {
+        self.build_sync_participants.map_or(
+            cognivium_retention_runtime::RetentionPublicationPolicy::Immediate,
+            |participants| cognivium_retention_runtime::RetentionPublicationPolicy::Batched {
+                participants,
+            },
+        )
     }
 
     pub(super) fn catch_up(self) -> RetentionCatchUpConfig {

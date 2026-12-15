@@ -38,7 +38,8 @@ pub use pipeline::{
     PointRoutePipelineShape, build_point_route_scratch, plan_point_route_pipeline,
 };
 pub use plan::{PointRouteBuildPlan, PointRouteBuildShape, plan_point_route_build};
-pub use reader::{PointRouteIndex, PointRouteMetrics, PointRouteMetricsSnapshot};
+pub(crate) use reader::ReusePlan;
+pub use reader::{PointRouteIndex, PointRouteMetrics, PointRouteMetricsSnapshot, PointRouteReuse};
 pub use scrub::PointRouteStructuralScrubReport;
 pub(crate) use scrub::structural_scrub_memory_upper_bound as point_route_scrub_memory_upper_bound;
 pub use sort::{

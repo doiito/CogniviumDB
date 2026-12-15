@@ -10,6 +10,7 @@ type FailureKind string
 
 const (
 	FailureTimeout          FailureKind = "timeout"
+	FailureCancelled        FailureKind = "cancelled"
 	FailureTransport        FailureKind = "transport"
 	FailureProtocol         FailureKind = "protocol"
 	FailureInvalidRequest   FailureKind = "invalid_request"

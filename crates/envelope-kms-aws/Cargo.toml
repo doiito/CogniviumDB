@@ -1,0 +1,20 @@
+[package]
+name = "cognivium-envelope-kms-aws"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98.1"
+license = "Apache-2.0"
+description = "AWS KMS data-key provider for CogniviumDB encrypted objects"
+
+[dependencies]
+aws-sdk-kms = { version = "=1.120.0", default-features = false, features = ["behavior-version-latest", "default-https-client", "rt-tokio"] }
+cognivium-envelope-crypto = { path = "../envelope-crypto" }
+tokio = { version = "1.53.1", features = ["rt", "time"] }
+zeroize = "=1.9.0"
+
+[dev-dependencies]
+base64 = "0.22.1"
+serde_json.workspace = true
+
+[lints]
+workspace = true

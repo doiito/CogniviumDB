@@ -10,7 +10,7 @@ readme = "README.md"
 requires-python = ">=3.10"
 license = { file = "LICENSE" }
 authors = [{ name = "CogniviumDB contributors" }]
-dependencies = ["httpx>=0.27,<1"]
+dependencies = ["anyio>=4,<5", "httpcore>=1,<2", "httpx>=0.27,<1"]
 classifiers = [
   "Development Status :: 3 - Alpha",
   "License :: OSI Approved :: Apache Software License",
@@ -21,6 +21,9 @@ classifiers = [
   "Typing :: Typed"
 ]
 
+[project.optional-dependencies]
+grpc = ["grpcio>=1.80,<2", "protobuf>=6.31.1,<7"]
+
 [tool.setuptools]
 package-dir = { "" = "src" }
 
@@ -29,6 +32,7 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 cogniviumdb = ["py.typed"]
+"cognivium.query.v1" = ["*.pyi"]
 
 [tool.pytest.ini_options]
 addopts = "-q"
@@ -39,9 +43,26 @@ python_version = "3.10"
 strict = true
 files = ["src", "tests"]
 
+[[tool.mypy.overrides]]
+module = ["grpc", "grpc.*", "google.protobuf", "google.protobuf.*"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = [
+  "cognivium.query.v1.query_pb2",
+  "cognivium.query.v1.query_pb2_grpc",
+]
+follow_imports = "skip"
+ignore_errors = true
+
 [tool.ruff]
 target-version = "py310"
 line-length = 100
+extend-exclude = [
+  "src/cognivium/query/v1/query_pb2.py",
+  "src/cognivium/query/v1/query_pb2.pyi",
+  "src/cognivium/query/v1/query_pb2_grpc.py",
+]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP", "RUF", "SIM"]

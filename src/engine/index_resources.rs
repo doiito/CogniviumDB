@@ -5,6 +5,11 @@ use cognivium_index_vector_paged::PagedVectorQueryMemory;
 
 use super::*;
 
+pub(super) struct PagedIndexResources {
+    pub vector: PagedVectorResources,
+    pub fulltext: PagedFullTextResources,
+}
+
 pub(super) fn validate_index_memory_resource_config(config: &DatabaseConfig) -> Result<()> {
     if config.index_artifact_max_file_bytes == 0
         || config.index_artifact_max_generation_bytes == 0
@@ -90,4 +95,47 @@ pub(super) fn paged_fulltext_query_memory(
         .memory_pool(config.resources.paged_fulltext_query_memory_hard_bytes)
         .map(PagedFullTextQueryMemory::new)
         .map_err(resource_error)
+}
+
+pub(super) fn paged_index_resources(
+    governor: &ResourceGovernor,
+    config: &DatabaseConfig,
+    page_codecs: &PageCodecRuntime,
+) -> Result<PagedIndexResources> {
+    let segmented_quantizers = Arc::new(SegmentedVectorQuantizerRegistry::default());
+    segmented_quantizers
+        .register(Arc::new(SegmentedRaBitQ4::with_kernel_policy(
+            RaBitQKernelPolicy::Auto,
+        )))
+        .map_err(index_error)?;
+    segmented_quantizers
+        .register(Arc::new(SegmentedRaBitQ7::with_kernel_policy(
+            RaBitQKernelPolicy::Auto,
+        )))
+        .map_err(index_error)?;
+    segmented_quantizers
+        .register(Arc::new(SegmentedExactFp32::new()))
+        .map_err(index_error)?;
+    register_product_quantizers(&segmented_quantizers).map_err(index_error)?;
+    let partitioners = Arc::new(VectorPartitionerRegistry::default());
+    partitioners
+        .register(Arc::new(PortableCentroidPartitioner::new()))
+        .map_err(index_error)?;
+    partitioners
+        .register(Arc::new(PortableSinglePartitioner::new()))
+        .map_err(index_error)?;
+    Ok(PagedIndexResources {
+        vector: PagedVectorResources {
+            page_codecs: page_codecs.clone(),
+            query_memory: paged_vector_query_memory(governor, config)?,
+            metrics: PagedVectorMetrics::default(),
+            segmented_quantizers,
+            partitioners,
+        },
+        fulltext: PagedFullTextResources {
+            page_codecs: page_codecs.clone(),
+            query_memory: paged_fulltext_query_memory(governor, config)?,
+            metrics: PagedFullTextMetrics::default(),
+        },
+    })
 }

@@ -46,6 +46,11 @@ impl<'a> PagedSparseReadBudget<'a> {
         self.remaining_provider_io
     }
 
+    pub(crate) fn remaining_io(&self) -> u64 {
+        self.remaining_provider_io
+            .min(self.caller.remaining_io_bytes())
+    }
+
     pub const fn consumed_provider_io(&self) -> u64 {
         self.initial_provider_io - self.remaining_provider_io
     }
@@ -81,7 +86,7 @@ pub(crate) fn read_source(
     Ok(output)
 }
 
-fn source_error(error: io::Error) -> StableError {
+pub(crate) fn source_error(error: io::Error) -> StableError {
     if let Some(stable) = error
         .get_ref()
         .and_then(|source| source.downcast_ref::<StableError>())

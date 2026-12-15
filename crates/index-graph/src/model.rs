@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use cognivium_common::{Result, StableError};
-use cognivium_graph_topology::{CsrCscTopology, TopologyEdge};
+use cognivium_graph_topology::{TopologyEdge, compact::CsrCscTopology};
 use cognivium_index_api::{DeltaOperation, GraphEdgeDelta, IndexDelta};
 use cognivium_types::CommitSeq;
 
@@ -86,14 +86,15 @@ impl OverlayData {
         }
     }
 
-    pub(crate) fn current<'a>(
+    pub(crate) fn current_entry<'a>(
         &'a self,
         base: &'a BaseData,
         key: &EdgeKey,
-    ) -> Option<&'a EdgeDocument> {
-        self.changes
-            .get(key)
-            .map_or_else(|| base.documents.get(key), Option::as_ref)
+    ) -> Option<(&'a EdgeKey, &'a EdgeDocument)> {
+        match self.changes.get_key_value(key) {
+            Some((stored, change)) => change.as_ref().map(|document| (stored, document)),
+            None => base.documents.get_key_value(key),
+        }
     }
 
     pub(crate) fn replace(&mut self, key: EdgeKey, document: Option<EdgeDocument>) {

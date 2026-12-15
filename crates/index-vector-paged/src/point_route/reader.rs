@@ -1,5 +1,4 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -17,11 +16,20 @@ use super::{
     limit,
 };
 
+mod reuse;
+mod tasks;
+
+pub use reuse::PointRouteReuse;
+pub(crate) use reuse::ReusePlan;
+use tasks::{NodeLocator, NodeTask, enqueue_children, validate_node_fence};
+
 #[derive(Debug, Default)]
 struct MetricsInner {
     read_calls: AtomicU64,
     read_bytes: AtomicU64,
     root_read_calls: AtomicU64,
+    replayed_nodes: AtomicU64,
+    replayed_bytes: AtomicU64,
     read_failures: AtomicU64,
     nodes_verified: AtomicU64,
     batches: AtomicU64,
@@ -49,6 +57,8 @@ pub struct PointRouteMetricsSnapshot {
     pub read_calls: u64,
     pub read_bytes: u64,
     pub root_read_calls: u64,
+    pub replayed_nodes: u64,
+    pub replayed_bytes: u64,
     pub read_failures: u64,
     pub nodes_verified: u64,
     pub batches: u64,
@@ -73,6 +83,8 @@ impl PointRouteMetrics {
             read_calls: load(&self.inner.read_calls),
             read_bytes: load(&self.inner.read_bytes),
             root_read_calls: load(&self.inner.root_read_calls),
+            replayed_nodes: load(&self.inner.replayed_nodes),
+            replayed_bytes: load(&self.inner.replayed_bytes),
             read_failures: load(&self.inner.read_failures),
             nodes_verified: load(&self.inner.nodes_verified),
             batches: load(&self.inner.batches),
@@ -120,6 +132,7 @@ impl PointRouteMetrics {
 #[derive(Debug)]
 pub struct PointRouteIndex {
     source: Arc<dyn ArtifactByteSource>,
+    cache: Option<Box<reuse::Cache>>,
     maximum_node_bytes: usize,
     identity: PointRouteFileIdentity,
     summary: PointRouteFileSummary,
@@ -146,6 +159,7 @@ impl PointRouteIndex {
         }
         Ok(Self {
             source,
+            cache: None,
             maximum_node_bytes,
             identity,
             summary,
@@ -170,11 +184,17 @@ impl PointRouteIndex {
         }
         Ok(Self {
             source,
+            cache: None,
             maximum_node_bytes: decoded.maximum_node_bytes,
             identity: decoded.identity,
             summary: decoded.summary,
             metrics,
         })
+    }
+
+    pub(crate) fn with_reuse(mut self, plan: ReusePlan) -> Result<Self> {
+        self.cache = plan.allocate()?;
+        Ok(self)
     }
 
     pub const fn summary(&self) -> PointRouteFileSummary {
@@ -193,17 +213,26 @@ impl PointRouteIndex {
         let candidates = u64::try_from(candidate_count)
             .map_err(|_| limit("point-route candidate count exceeds u64"))?;
         let height = u64::from(self.summary.maximum_height.max(1));
-        // `Option<PointLocator>` plus allocator slack. The task term covers the
-        // accumulated visited set and both level frontiers using the shared,
-        // architecture-stable B-tree ownership constant. A decoded node may
-        // expand prefix-compressed keys by up to one restart interval per key
-        // component, so the node workspace deliberately uses a 48x ceiling.
         let output = checked_mul(candidates, 64)?;
-        let task_levels = checked_add(height, 2)?;
-        let task_bytes = checked_add(BTREE_ENTRY_OVERHEAD_V1, 64)?;
-        let tasks = checked_mul(checked_mul(candidates, task_levels)?, task_bytes)?;
+        let visited_count = checked_mul(candidates, height)?.min(self.summary.node_count);
+        let visited = checked_mul(visited_count, checked_add(BTREE_ENTRY_OVERHEAD_V1, 8)?)?;
+        // Counts are enforced before enqueue/visited allocation. A frontier
+        // owns complete first/last keys, each with two bounded identifiers.
+        let frontier_count = candidates.min(self.summary.leaf_count);
+        let key_payload = checked_mul(crate::config::MAX_STRING_BYTES as u64, 4)?;
+        let task_bytes = checked_add(
+            checked_add(BTREE_ENTRY_OVERHEAD_V1, tasks::TASK_INLINE_BYTES)?,
+            key_payload,
+        )?;
+        let frontiers = checked_mul(checked_mul(frontier_count, 2)?, task_bytes)?;
         let node_work = checked_mul(self.maximum_node_bytes as u64, 48)?;
-        IndexMemoryEstimate::new(checked_add(checked_add(output, tasks)?, node_work)?, 0)
+        IndexMemoryEstimate::new(
+            checked_add(
+                checked_add(output, visited)?,
+                checked_add(frontiers, node_work)?,
+            )?,
+            0,
+        )
     }
 
     pub fn structural_scrub_memory(&self) -> Result<IndexMemoryEstimate> {
@@ -270,6 +299,7 @@ impl PointRouteIndex {
         );
         let mut visited = BTreeSet::new();
         let mut hits = 0_usize;
+        let mut node_buffer = Vec::new();
         while !level_tasks.is_empty() {
             atomic_max(
                 &self.metrics.inner.maximum_level_tasks,
@@ -277,11 +307,17 @@ impl PointRouteIndex {
             );
             let mut child_tasks = BTreeMap::new();
             while let Some((offset, task)) = level_tasks.pop_first() {
-                if offset != task.locator.offset || !visited.insert(offset) {
+                if offset != task.locator.offset || visited.contains(&offset) {
                     return Err(corrupt("point-route tree aliases or cycles through a node"));
                 }
-                let node = self.load_node(task.locator, budget, task.locator == root)?;
+                if visited.len() as u64 >= self.summary.node_count {
+                    return Err(corrupt("point-route visited node count exceeds its header"));
+                }
+                visited.insert(offset);
+                let (node, access) =
+                    self.read_node(task.locator, budget, task.locator == root, &mut node_buffer)?;
                 validate_node_fence(&node, task.fence.as_ref(), self.summary.entry_count)?;
+                access.publish(task.locator);
                 add(
                     &self.metrics.inner.shared_node_candidates,
                     task.candidate_range.len().saturating_sub(1) as u64,
@@ -323,6 +359,7 @@ impl PointRouteIndex {
                             task.candidate_range,
                             &mut child_tasks,
                             &visited,
+                            self.summary.leaf_count.min(keys.len() as u64),
                         )?;
                     }
                 }
@@ -333,41 +370,74 @@ impl PointRouteIndex {
         Ok(output)
     }
 
+    #[cfg(test)]
     fn load_node(
         &self,
         locator: NodeLocator,
         budget: &mut ResourceBudget,
         is_root: bool,
+        bytes: &mut Vec<u8>,
     ) -> Result<super::PointRouteNode> {
+        self.read_node(locator, budget, is_root, bytes)
+            .map(|(node, _)| node)
+    }
+
+    fn read_node(
+        &self,
+        locator: NodeLocator,
+        budget: &mut ResourceBudget,
+        is_root: bool,
+        bytes: &mut Vec<u8>,
+    ) -> Result<(super::PointRouteNode, reuse::Access<'_>)> {
         validate_locator(locator, self.summary, self.maximum_node_bytes)?;
         if let Err(error) = budget.consume_io(u64::from(locator.bytes)) {
             self.metrics.record_rejection(&error);
             return Err(error);
         }
-        let mut bytes = Vec::new();
-        bytes
-            .try_reserve_exact(locator.bytes as usize)
-            .map_err(|_| limit("point-route node allocation failed"))?;
-        bytes.resize(locator.bytes as usize, 0);
-        if let Err(error) = self.source.read_exact_at(locator.offset, &mut bytes) {
+        let wanted = locator.bytes as usize;
+        if bytes.capacity() < wanted {
+            bytes
+                .try_reserve_exact(wanted - bytes.len())
+                .map_err(|_| limit("point-route node allocation failed"))?;
+        }
+        bytes.resize(wanted, 0);
+        let read = match &self.cache {
+            Some(cache) => cache.read(
+                self.source.as_ref(),
+                locator,
+                is_root,
+                bytes,
+                budget.deadline(),
+            ),
+            None => self
+                .source
+                .read_exact_at(locator.offset, bytes)
+                .map(|_| reuse::Access::Direct),
+        };
+        let access = read.map_err(|error| {
             self.metrics.record_read_failure();
-            return Err(source_io(error));
+            source_io(error)
+        })?;
+        if matches!(access, reuse::Access::Replayed) {
+            add(&self.metrics.inner.replayed_nodes, 1);
+            add(&self.metrics.inner.replayed_bytes, u64::from(locator.bytes));
+        } else {
+            add(&self.metrics.inner.read_calls, 1);
+            add(&self.metrics.inner.read_bytes, u64::from(locator.bytes));
+            if is_root {
+                add(&self.metrics.inner.root_read_calls, 1);
+            }
         }
-        add(&self.metrics.inner.read_calls, 1);
-        add(&self.metrics.inner.read_bytes, u64::from(locator.bytes));
-        if is_root {
-            add(&self.metrics.inner.root_read_calls, 1);
-        }
-        if checksum::hash(&bytes) != locator.crc32 {
+        if checksum::hash(bytes) != locator.crc32 {
             add(&self.metrics.inner.checksum_failures, 1);
             return Err(corrupt("point-route child checksum is invalid"));
         }
-        let node = decode_point_route_node(&bytes, self.maximum_node_bytes)?;
+        let node = decode_point_route_node(bytes, self.maximum_node_bytes)?;
         if node.level != locator.level {
             return Err(corrupt("point-route node level disagrees with its locator"));
         }
         add(&self.metrics.inner.nodes_verified, 1);
-        Ok(node)
+        Ok((node, access))
     }
 
     fn record_batch(&self, candidates: usize, hits: usize) {
@@ -379,136 +449,6 @@ impl PointRouteIndex {
             candidates.saturating_sub(hits) as u64,
         );
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-struct NodeLocator {
-    offset: u64,
-    bytes: u32,
-    level: u16,
-    crc32: u32,
-}
-
-#[derive(Debug)]
-struct NodeTask {
-    locator: NodeLocator,
-    candidate_range: Range<usize>,
-    fence: Option<NodeFence>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct NodeFence {
-    first_key: PointRouteKey,
-    last_key: PointRouteKey,
-    entry_count: u32,
-}
-
-fn enqueue_children(
-    node: &super::PointRouteNode,
-    parent: NodeLocator,
-    keys: &[PointRouteKey],
-    range: Range<usize>,
-    pending: &mut BTreeMap<u64, NodeTask>,
-    visited: &BTreeSet<u64>,
-) -> Result<()> {
-    let mut active = None::<NodeTask>;
-    for index in range {
-        let next = match node.route(&keys[index]) {
-            Some(PointRouteNodeEntry::Internal(child)) => {
-                let locator = NodeLocator {
-                    offset: child.child_offset,
-                    bytes: child.child_bytes,
-                    level: child.child_level,
-                    crc32: child.child_crc32,
-                };
-                let end = locator
-                    .offset
-                    .checked_add(u64::from(locator.bytes))
-                    .ok_or_else(|| corrupt("point-route child range overflows"))?;
-                if end > parent.offset || locator.level.checked_add(1) != Some(parent.level) {
-                    return Err(corrupt(
-                        "point-route child is not before its declared parent",
-                    ));
-                }
-                Some(NodeTask {
-                    locator,
-                    candidate_range: index..index + 1,
-                    fence: Some(NodeFence {
-                        first_key: child.first_key.clone(),
-                        last_key: child.last_key.clone(),
-                        entry_count: child.entry_count,
-                    }),
-                })
-            }
-            Some(PointRouteNodeEntry::Leaf(_)) => {
-                return Err(corrupt("point-route internal node contains a leaf record"));
-            }
-            None => None,
-        };
-        match (active.take(), next) {
-            (Some(mut current), Some(next))
-                if current.locator == next.locator && current.fence == next.fence =>
-            {
-                current.candidate_range.end = index + 1;
-                active = Some(current);
-            }
-            (Some(current), Some(next)) => {
-                insert_task(pending, visited, current)?;
-                active = Some(next);
-            }
-            (None, Some(next)) => active = Some(next),
-            (Some(current), None) => insert_task(pending, visited, current)?,
-            (None, None) => {}
-        }
-    }
-    if let Some(active) = active {
-        insert_task(pending, visited, active)?;
-    }
-    Ok(())
-}
-
-fn insert_task(
-    pending: &mut BTreeMap<u64, NodeTask>,
-    visited: &BTreeSet<u64>,
-    task: NodeTask,
-) -> Result<()> {
-    if visited.contains(&task.locator.offset) || pending.insert(task.locator.offset, task).is_some()
-    {
-        return Err(corrupt("point-route child is referenced more than once"));
-    }
-    Ok(())
-}
-
-fn validate_node_fence(
-    node: &super::PointRouteNode,
-    expected: Option<&NodeFence>,
-    root_entry_count: u64,
-) -> Result<()> {
-    let entry_count = match node.kind {
-        PointRouteNodeKind::Leaf => u64::try_from(node.entries.len())
-            .map_err(|_| limit("point-route leaf entry count exceeds u64"))?,
-        PointRouteNodeKind::Internal => node.entries.iter().try_fold(0_u64, |total, entry| {
-            let PointRouteNodeEntry::Internal(child) = entry else {
-                return Err(corrupt("point-route internal node contains a leaf record"));
-            };
-            total
-                .checked_add(u64::from(child.entry_count))
-                .ok_or_else(|| corrupt("point-route subtree entry count overflows"))
-        })?,
-    };
-    if let Some(expected) = expected {
-        if node.first_key != expected.first_key
-            || node.last_key != expected.last_key
-            || entry_count != u64::from(expected.entry_count)
-        {
-            return Err(corrupt("point-route child disagrees with its parent fence"));
-        }
-    } else if entry_count != root_entry_count {
-        return Err(corrupt(
-            "point-route root entry count disagrees with its header",
-        ));
-    }
-    Ok(())
 }
 
 fn validate_locator(
@@ -544,3 +484,6 @@ fn add(counter: &AtomicU64, value: u64) {
 fn atomic_max(counter: &AtomicU64, value: u64) {
     let _ = counter.fetch_max(value, Ordering::Relaxed);
 }
+
+#[cfg(test)]
+mod tests;

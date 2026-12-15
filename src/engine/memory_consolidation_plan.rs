@@ -8,6 +8,7 @@ use super::*;
 const LESSON_POLICY_ID: &str = "builtin.memory.derive-lesson";
 const PROCEDURE_POLICY_ID: &str = "builtin.memory.reinforce-procedure";
 const PLAN_FIXED_BYTES: usize = 1024 * 1024;
+pub(super) const ONLINE_PREPLAN_BYTES: usize = 64 * 1024;
 const DISTINCT_REFERENCE_BYTES: usize = 64;
 const OWNED_COPY_FACTOR: usize = 4;
 const CONTENT_VALUE_FACTOR: usize = 8;
@@ -45,10 +46,12 @@ impl<'a> From<&'a MemoryConsolidationRequest> for ConsolidationInput<'a> {
 pub(super) struct PlannedPolicyEvaluation<'a> {
     pub sources: Vec<MemoryVersionRef>,
     pub feedback_ids: Vec<String>,
+    pub feedback_adjudication_ids: Vec<String>,
     pub execution_receipt_ids: Vec<String>,
     pub evidence_ids: Vec<String>,
     pub target_kind: MemoryKind,
     pub policy_id: &'static str,
+    pub policy_version: u32,
     pub admission: Option<MemoryConsolidationAdmission<'a>>,
 }
 
@@ -58,10 +61,25 @@ pub(super) enum ConsolidationMemoryProfile {
     Replay,
 }
 
+pub(super) enum ConsolidationMemory<'a> {
+    Budget(&'a MemoryConsolidationMemory, ConsolidationMemoryProfile),
+    Admission(MemoryConsolidationAdmission<'a>, ConsolidationMemoryProfile),
+}
+
+impl ConsolidationMemory<'_> {
+    const fn profile(&self) -> ConsolidationMemoryProfile {
+        match self {
+            Self::Budget(_, profile) | Self::Admission(_, profile) => *profile,
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 struct ScanShape {
     feedback_count: usize,
     feedback_id_bytes: usize,
+    adjudication_count: usize,
+    adjudication_id_bytes: usize,
     evidence_references: usize,
     evidence_reference_bytes: usize,
     receipt_references: usize,
@@ -82,20 +100,60 @@ impl SourceOrder {
     }
 }
 
+#[allow(dead_code)]
 pub(super) fn evaluate<'a>(
-    state: &'a State,
+    state: &State,
     tenant: &str,
     input: ConsolidationInput<'_>,
     evaluated_at: TimestampMillis,
     deadline: Option<(Instant, Duration)>,
-    memory: Option<(&'a MemoryConsolidationMemory, ConsolidationMemoryProfile)>,
+    memory: Option<ConsolidationMemory<'a>>,
 ) -> Result<PlannedPolicyEvaluation<'a>> {
+    evaluate_version(
+        state,
+        tenant,
+        input,
+        evaluated_at,
+        deadline,
+        memory,
+        memory_consolidation::CONSOLIDATION_POLICY_VERSION,
+    )
+}
+
+pub(super) fn evaluate_version<'a>(
+    state: &State,
+    tenant: &str,
+    input: ConsolidationInput<'_>,
+    evaluated_at: TimestampMillis,
+    deadline: Option<(Instant, Duration)>,
+    memory: Option<ConsolidationMemory<'a>>,
+    policy_version: u32,
+) -> Result<PlannedPolicyEvaluation<'a>> {
+    if !matches!(policy_version, 1 | 2) {
+        return Err(policy_conflict(
+            "memory consolidation policy version is unsupported",
+        ));
+    }
     let order = source_order(input);
-    let shape = scan_and_validate(state, tenant, input, evaluated_at, deadline, &order)?;
+    let shape = scan_and_validate(
+        state,
+        tenant,
+        input,
+        evaluated_at,
+        deadline,
+        &order,
+        policy_version,
+    )?;
     let scratch_bytes = scratch_bytes(&shape)?;
-    let mut admission = memory
-        .map(|(memory, _)| memory.begin(scratch_bytes))
-        .transpose()?;
+    let profile = memory.as_ref().map(ConsolidationMemory::profile);
+    let mut admission = match memory {
+        Some(ConsolidationMemory::Budget(memory, _)) => Some(memory.begin(scratch_bytes)?),
+        Some(ConsolidationMemory::Admission(mut admission, _)) => {
+            admission.grow_to(scratch_bytes)?;
+            Some(admission)
+        }
+        None => None,
+    };
 
     let mut feedback = Vec::new();
     feedback
@@ -135,7 +193,7 @@ pub(super) fn evaluate<'a>(
 
     let evidence_bytes = sum_string_bytes(evidence.iter().copied())?;
     let receipt_bytes = sum_string_bytes(receipts.iter().copied())?;
-    let required_bytes = match memory.map(|(_, profile)| profile) {
+    let required_bytes = match profile {
         Some(ConsolidationMemoryProfile::Replay) => replay_operation_bytes(
             &shape,
             evidence.len(),
@@ -170,6 +228,25 @@ pub(super) fn evaluate<'a>(
         feedback.len(),
         admission.as_ref(),
     )?;
+    let mut feedback_adjudication_ids = Vec::new();
+    feedback_adjudication_ids
+        .try_reserve_exact(shape.adjudication_count)
+        .map_err(|error| allocation_error(error, admission.as_ref()))?;
+    if policy_version >= 2 {
+        for item in &feedback {
+            if let Some(adjudication) =
+                memory_feedback_adjudication::disposition_for(state, item)?.1
+            {
+                feedback_adjudication_ids.push(clone_string(&adjudication.id, admission.as_ref())?);
+            }
+        }
+    }
+    if feedback_adjudication_ids.len() != shape.adjudication_count {
+        return Err(Error::Corruption {
+            offset: 0,
+            reason: "memory feedback adjudication changed while State was read".into(),
+        });
+    }
     let evidence_count = evidence.len();
     let mut evidence_ids = clone_strings(evidence.into_iter(), evidence_count, admission.as_ref())?;
     evidence_ids.sort_unstable();
@@ -200,10 +277,12 @@ pub(super) fn evaluate<'a>(
     Ok(PlannedPolicyEvaluation {
         sources,
         feedback_ids,
+        feedback_adjudication_ids,
         execution_receipt_ids,
         evidence_ids,
         target_kind,
         policy_id,
+        policy_version,
         admission,
     })
 }
@@ -229,6 +308,7 @@ fn scan_and_validate(
     evaluated_at: TimestampMillis,
     deadline: Option<(Instant, Duration)>,
     order: &SourceOrder,
+    policy_version: u32,
 ) -> Result<ScanShape> {
     let mut shape = ScanShape::default();
     let mut episodic = true;
@@ -277,8 +357,19 @@ fn scan_and_validate(
                 shape.receipt_references = add(shape.receipt_references, 1)?;
                 shape.receipt_reference_bytes = add(shape.receipt_reference_bytes, receipt.len())?;
             }
-            negative |= item.signal.is_negative();
-            if item.signal.is_positive() {
+            let (disposition, adjudication) = if policy_version >= 2 {
+                memory_feedback_adjudication::disposition_for(state, item)?
+            } else {
+                (MemoryFeedbackDisposition::Active, None)
+            };
+            if let Some(adjudication) = adjudication {
+                shape.adjudication_count = add(shape.adjudication_count, 1)?;
+                shape.adjudication_id_bytes =
+                    add(shape.adjudication_id_bytes, adjudication.id.len())?;
+            }
+            negative |=
+                item.signal.is_negative() && disposition != MemoryFeedbackDisposition::Invalidated;
+            if item.signal.is_positive() && disposition == MemoryFeedbackDisposition::Active {
                 if item.actor_subject != input.agent_id {
                     match first_independent_actor {
                         None => first_independent_actor = Some(item.actor_subject.as_str()),
@@ -390,12 +481,16 @@ fn operation_bytes(
 ) -> Result<usize> {
     let source_slots = mul(input.source_memories.len(), size_of::<MemoryVersionRef>())?;
     let feedback_slots = mul(shape.feedback_count, size_of::<String>())?;
+    let adjudication_slots = mul(shape.adjudication_count, size_of::<String>())?;
     let evidence_slots = mul(evidence_count, size_of::<String>())?;
     let receipt_slots = mul(receipt_count, size_of::<String>())?;
     let ids = add(
         add(source_slots, mul(shape.source_id_bytes, 2)?)?,
         add(
-            add(feedback_slots, shape.feedback_id_bytes)?,
+            add(
+                add(feedback_slots, shape.feedback_id_bytes)?,
+                add(adjudication_slots, shape.adjudication_id_bytes)?,
+            )?,
             add(
                 add(evidence_slots, evidence_bytes)?,
                 add(receipt_slots, receipt_bytes)?,
@@ -422,7 +517,10 @@ fn operation_bytes(
     // identity; the fixed allowance covers JSON structure and bounded commit
     // metadata such as idempotency key and audit subject.
     let wire_string_bytes = add(
-        add(mul(shape.source_id_bytes, 2)?, shape.feedback_id_bytes)?,
+        add(
+            add(mul(shape.source_id_bytes, 2)?, shape.feedback_id_bytes)?,
+            shape.adjudication_id_bytes,
+        )?,
         add(
             add(evidence_bytes, receipt_bytes)?,
             add(
@@ -457,12 +555,16 @@ fn replay_operation_bytes(
 ) -> Result<usize> {
     let source_slots = mul(input.source_memories.len(), size_of::<MemoryVersionRef>())?;
     let feedback_slots = mul(shape.feedback_count, size_of::<String>())?;
+    let adjudication_slots = mul(shape.adjudication_count, size_of::<String>())?;
     let evidence_slots = mul(evidence_count, size_of::<String>())?;
     let receipt_slots = mul(receipt_count, size_of::<String>())?;
     let output = add(
         add(source_slots, shape.source_id_bytes)?,
         add(
-            add(feedback_slots, shape.feedback_id_bytes)?,
+            add(
+                add(feedback_slots, shape.feedback_id_bytes)?,
+                add(adjudication_slots, shape.adjudication_id_bytes)?,
+            )?,
             add(
                 add(evidence_slots, evidence_bytes)?,
                 add(receipt_slots, receipt_bytes)?,

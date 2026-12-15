@@ -24,6 +24,59 @@ pub struct MemoryUsage {
     pub limit: usize,
 }
 
+impl Budget {
+    #[inline]
+    fn record_peak(&self, used: usize) {
+        // Peak never decreases. A stale low read may cause an extra atomic max;
+        // a read already above this sample makes the write unnecessary.
+        if used > self.peak.load(Ordering::Relaxed) {
+            self.peak.fetch_max(used, Ordering::Relaxed);
+        }
+    }
+
+    fn reserve_bytes(&self, bytes: usize) -> Result<()> {
+        if let Some(parent) = &self.parent {
+            parent.0.reserve_bytes(bytes)?;
+        }
+        match self
+            .used
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
+                used.checked_add(bytes).filter(|&next| next <= self.limit)
+            }) {
+            Ok(_) => Ok(()),
+            Err(_) => {
+                if let Some(parent) = &self.parent {
+                    parent.0.release_bytes(bytes);
+                }
+                Err(StableError {
+                    code: "MEMORY_BUDGET_EXCEEDED".into(),
+                    message: "shared retained allocation budget exhausted".into(),
+                    retryable: true,
+                })
+            }
+        }
+    }
+
+    fn release_bytes(&self, bytes: usize) {
+        if bytes == 0 {
+            return;
+        }
+        let mut current = self;
+        loop {
+            // Every decrease captures the preceding balance, including a
+            // parent's temporary admission rolled back by a child refusal.
+            // A still-live high is captured by usage(), so monotone growth
+            // does not require a separate peak RMW for every increment.
+            let previous = current.used.fetch_sub(bytes, Ordering::Relaxed);
+            current.record_peak(previous);
+            match current.parent.as_ref() {
+                Some(parent) => current = &parent.0,
+                None => return,
+            }
+        }
+    }
+}
+
 impl SharedMemoryBudget {
     pub fn new(limit: usize) -> Self {
         Self(Arc::new(Budget {
@@ -50,11 +103,39 @@ impl SharedMemoryBudget {
 
     pub fn usage(&self) -> MemoryUsage {
         let used = self.0.used.load(Ordering::Relaxed);
+        self.0.record_peak(used);
         MemoryUsage {
             used,
             peak: self.0.peak.load(Ordering::Relaxed).max(used),
             limit: self.0.limit,
         }
+    }
+
+    /// A non-reserving observation of the tightest remaining real account.
+    /// Concurrent reservations can change it; `reserve` is still authoritative.
+    /// Prepaid sponsorship stops the walk because its parent is already paid.
+    pub fn available_bytes(&self) -> usize {
+        let mut current = self;
+        let mut available = usize::MAX;
+        loop {
+            available = available.min(
+                current
+                    .0
+                    .limit
+                    .saturating_sub(current.0.used.load(Ordering::Relaxed)),
+            );
+            match current.0.parent.as_ref() {
+                Some(parent) => current = parent,
+                None => return available,
+            }
+        }
+    }
+
+    /// A reservation reuses this immutable account tree without ancestor boxes.
+    /// Its per-token metadata heap is zero. The caller's inline token, shared
+    /// budget objects and allocator rounding remain outside this observation.
+    pub fn reservation_metadata_bytes(&self) -> Result<usize> {
+        Ok(0)
     }
 
     pub fn shares_account(&self, other: &Self) -> bool {
@@ -98,28 +179,10 @@ impl SharedMemoryBudget {
     }
 
     pub fn reserve(&self, bytes: usize) -> Result<MemoryReservation> {
-        let parent = self
-            .0
-            .parent
-            .as_ref()
-            .map(|parent| parent.reserve(bytes))
-            .transpose()?;
-        let previous = self
-            .0
-            .used
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
-                used.checked_add(bytes).filter(|&next| next <= self.0.limit)
-            })
-            .map_err(|_| StableError {
-                code: "MEMORY_BUDGET_EXCEEDED".into(),
-                message: "shared retained allocation budget exhausted".into(),
-                retryable: true,
-            })?;
-        self.0.peak.fetch_max(previous + bytes, Ordering::Relaxed);
+        self.0.reserve_bytes(bytes)?;
         Ok(MemoryReservation {
             budget: self.clone(),
             bytes,
-            _parent: parent.map(Box::new),
         })
     }
 }
@@ -129,12 +192,11 @@ impl SharedMemoryBudget {
 pub struct MemoryReservation {
     budget: SharedMemoryBudget,
     bytes: usize,
-    _parent: Option<Box<MemoryReservation>>,
 }
 
 impl Drop for MemoryReservation {
     fn drop(&mut self) {
-        self.budget.0.used.fetch_sub(self.bytes, Ordering::Relaxed);
+        self.budget.0.release_bytes(self.bytes);
     }
 }
 
@@ -143,8 +205,46 @@ impl MemoryReservation {
         self.bytes
     }
 
+    /// No per-token ancestor allocation; shared budget controls are excluded.
+    pub fn metadata_heap_bytes(&self) -> Result<usize> {
+        self.budget.reservation_metadata_bytes()
+    }
+
+    /// Transfers a separately admitted charge into this owner without a new
+    /// reservation or an interval in which the parent appears refunded.
+    /// Both reservations must have the same complete budget lineage.
+    pub fn absorb(&mut self, mut other: Self) -> Result<()> {
+        self.absorb_from(&mut other)
+    }
+
+    /// Borrowed transfer keeps the source owner intact on failure, so callers
+    /// can destroy dependent data before refunding its original reservation.
+    pub fn absorb_from(&mut self, other: &mut Self) -> Result<()> {
+        self.check_absorb(other)?;
+        self.absorb_exact(other);
+        Ok(())
+    }
+
+    fn check_absorb(&self, other: &Self) -> Result<()> {
+        if !self.budget.shares_account(&other.budget)
+            || self.bytes.checked_add(other.bytes).is_none()
+        {
+            return Err(StableError::new(
+                "MEMORY_RESERVATION_ABSORB",
+                "reservations have different accounts or exceed address space",
+            ));
+        }
+        // Parent links are immutable, so sharing the leaf shares the lineage.
+        Ok(())
+    }
+
+    fn absorb_exact(&mut self, other: &mut Self) {
+        self.bytes += other.bytes;
+        other.bytes = 0;
+    }
+
     /// Transfers an existing charge without releasing or re-admitting accounts.
-    /// Actual ancestor tokens are split as well, so both owners retain lineage.
+    /// Each leaf handle retains the complete immutable budget lineage.
     pub fn split_off(&mut self, bytes: usize) -> Result<Self> {
         if bytes > self.bytes {
             return Err(StableError::new(
@@ -156,15 +256,10 @@ impl MemoryReservation {
     }
 
     fn split_exact(&mut self, bytes: usize) -> Self {
-        let parent = self
-            ._parent
-            .as_mut()
-            .map(|owner| Box::new(owner.split_exact(bytes)));
         self.bytes -= bytes;
         Self {
             budget: self.budget.clone(),
             bytes,
-            _parent: parent,
         }
     }
 
@@ -194,34 +289,7 @@ impl MemoryReservation {
                 "retained allocation growth exceeds address space",
             )
         })?;
-        if let Some(parent) = self._parent.as_mut() {
-            parent.grow(additional)?;
-        }
-        let admitted =
-            self.budget
-                .0
-                .used
-                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
-                    used.checked_add(additional)
-                        .filter(|&next| next <= self.budget.0.limit)
-                });
-        let previous = match admitted {
-            Ok(previous) => previous,
-            Err(_) => {
-                if let Some(parent) = self._parent.as_mut() {
-                    parent.shrink_exact(additional);
-                }
-                return Err(StableError {
-                    code: "MEMORY_BUDGET_EXCEEDED".into(),
-                    message: "shared retained allocation budget exhausted".into(),
-                    retryable: true,
-                });
-            }
-        };
-        self.budget
-            .0
-            .peak
-            .fetch_max(previous + additional, Ordering::Relaxed);
+        self.budget.0.reserve_bytes(additional)?;
         self.bytes = next_bytes;
         Ok(())
     }
@@ -244,10 +312,7 @@ impl MemoryReservation {
             return;
         }
         self.bytes -= bytes;
-        self.budget.0.used.fetch_sub(bytes, Ordering::Relaxed);
-        if let Some(parent) = self._parent.as_mut() {
-            parent.shrink_exact(bytes);
-        }
+        self.budget.0.release_bytes(bytes);
     }
 }
 
@@ -266,6 +331,17 @@ impl<T> Retained<T> {
         heap_bytes: usize,
         build: impl FnOnce() -> T,
     ) -> Result<Self> {
+        Self::try_new(budget, heap_bytes, || Ok(build()))
+    }
+
+    /// Reserves before a fallible builder; errors and unwind release admission.
+    /// The builder must keep its owned allocations within `heap_bytes`, just as
+    /// with `new`. Shared allocations retain their separate original owners.
+    pub fn try_new(
+        budget: &SharedMemoryBudget,
+        heap_bytes: usize,
+        build: impl FnOnce() -> Result<T>,
+    ) -> Result<Self> {
         let bytes = std::mem::size_of::<Self>()
             .checked_add(4 * std::mem::size_of::<usize>())
             .and_then(|n| n.checked_add(heap_bytes))
@@ -274,7 +350,7 @@ impl<T> Retained<T> {
             })?;
         let reservation = budget.reserve(bytes)?;
         Ok(Self {
-            value: build(),
+            value: build()?,
             _reservation: reservation,
         })
     }
@@ -288,11 +364,95 @@ impl<T> Deref for Retained<T> {
 }
 
 #[cfg(test)]
+mod owned_builder_tests;
+#[cfg(test)]
+mod peak_tests;
+#[cfg(test)]
+mod reservation_quote_tests;
+#[cfg(test)]
 mod split_tests;
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn concurrent_child_growth_preserves_parent_and_child_high_water_marks() {
+        let root = SharedMemoryBudget::new(1024);
+        drop(root.reserve(512).unwrap());
+        let child = root.child(1024);
+        let barrier = std::sync::Barrier::new(9);
+        let mut observed = Vec::new();
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                let child = child.clone();
+                let barrier = &barrier;
+                scope.spawn(move || {
+                    let mut owner = child.reserve(32).unwrap();
+                    for additional in [0, 32, 32] {
+                        owner.grow(additional).unwrap();
+                        barrier.wait();
+                        barrier.wait();
+                    }
+                });
+            }
+            for _ in 0..3 {
+                barrier.wait();
+                observed.push((root.usage(), child.usage()));
+                barrier.wait();
+            }
+        });
+        for ((parent, local), expected) in observed.into_iter().zip([256, 512, 768]) {
+            assert_eq!(parent.used, expected);
+            assert_eq!(local.used, expected);
+            assert_eq!(parent.peak, expected.max(512));
+            assert_eq!(local.peak, expected);
+        }
+        assert_eq!(root.usage().used, 0);
+        assert_eq!(child.usage().used, 0);
+        assert_eq!(root.usage().peak, 768);
+        assert_eq!(child.usage().peak, 768);
+    }
+
+    #[test]
+    fn available_bytes_observes_siblings_all_ancestors_and_local_caps() {
+        let root = SharedMemoryBudget::new(128);
+        let middle = root.child(96);
+        let leaf = middle.child(64);
+        let competition = root.child(128).reserve(100).unwrap();
+        assert_eq!(leaf.available_bytes(), 28);
+        let exact = leaf.reserve(28).unwrap();
+        assert_eq!(leaf.available_bytes(), 0);
+        assert!(leaf.reserve(1).is_err());
+        drop(exact);
+        drop(competition);
+        assert_eq!(leaf.available_bytes(), 64);
+        let middle_owner = middle.reserve(80).unwrap();
+        assert_eq!(leaf.available_bytes(), 16);
+        drop(middle_owner);
+        let local = leaf.reserve(60).unwrap();
+        assert_eq!(leaf.available_bytes(), 4);
+        drop(local);
+        assert_eq!(root.usage().used, 0);
+    }
+
+    #[test]
+    fn available_prepaid_capacity_does_not_charge_the_full_sponsor_again() {
+        let root = SharedMemoryBudget::new(64);
+        let prepaid = root.reserve(64).unwrap().into_prepaid_budget();
+        let child = prepaid.child(128);
+        assert_eq!(root.available_bytes(), 0);
+        assert_eq!(child.available_bytes(), 64);
+        let observed = child.available_bytes();
+        let competing = prepaid.reserve(observed).unwrap();
+        assert!(child.reserve(observed).is_err());
+        assert_eq!(child.available_bytes(), 0);
+        drop(competing);
+        assert_eq!(child.available_bytes(), 64);
+        drop(child);
+        drop(prepaid);
+        assert_eq!(root.usage().used, 0);
+    }
 
     #[test]
     fn checked_reservations_and_last_owner_release() {
@@ -409,6 +569,37 @@ mod tests {
     }
 
     #[test]
+    fn absorbed_reservation_keeps_exact_parent_charge_until_last_owner_drops() {
+        let root = SharedMemoryBudget::new(128);
+        let child = root.child(96);
+        let mut owner = child.reserve(16).unwrap();
+        let prepared = child.reserve(24).unwrap();
+        owner.absorb(prepared).unwrap();
+        assert_eq!(owner.bytes(), 40);
+        assert_eq!(child.usage().used, 40);
+        assert_eq!(root.usage().used, 40);
+        drop(owner);
+        assert_eq!(child.usage().used, 0);
+        assert_eq!(root.usage().used, 0);
+    }
+
+    #[test]
+    fn absorbing_foreign_lineage_refuses_without_changing_first_owner() {
+        let root = SharedMemoryBudget::new(128);
+        let left = root.child(96);
+        let right = root.child(96);
+        let mut owner = left.reserve(16).unwrap();
+        assert_eq!(
+            owner.absorb(right.reserve(24).unwrap()).unwrap_err().code,
+            "MEMORY_RESERVATION_ABSORB"
+        );
+        assert_eq!(owner.bytes(), 16);
+        assert_eq!(left.usage().used, 16);
+        assert_eq!(right.usage().used, 0);
+        assert_eq!(root.usage().used, 16);
+    }
+
+    #[test]
     fn adjustable_reservation_shrink_overflow_and_unwind_are_exact() {
         let root = SharedMemoryBudget::new(96);
         let child = root.child(80);
@@ -511,5 +702,27 @@ mod tests {
         assert_eq!(leaf.usage().used, 0);
         assert_eq!(middle.usage().used, 0);
         assert_eq!(root.usage().used, 0);
+    }
+    #[test]
+    fn borrowed_transfer_failure_preserves_source_owner_until_dependent_data_is_dropped() {
+        let first = SharedMemoryBudget::new(64);
+        let second = SharedMemoryBudget::new(64);
+        let mut target = first.reserve(32).unwrap();
+        let mut source = second.reserve(48).unwrap();
+        assert!(target.absorb_from(&mut source).is_err());
+        assert_eq!((target.bytes(), source.bytes()), (32, 48));
+        assert_eq!((first.usage().used, second.usage().used), (32, 48));
+        drop(source);
+        assert_eq!(second.usage().used, 0);
+        let mut same = first.reserve(16).unwrap();
+        target.absorb_from(&mut same).unwrap();
+        assert_eq!(
+            (target.bytes(), same.bytes(), first.usage().used),
+            (48, 0, 48)
+        );
+        drop(same);
+        assert_eq!(first.usage().used, 48);
+        drop(target);
+        assert_eq!(first.usage().used, 0);
     }
 }

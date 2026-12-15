@@ -1,7 +1,17 @@
 //! Candidate allocations precede the durable receipt. Publication consumes them.
+use std::sync::atomic::Ordering;
+
 use cognivium_common::ExclusivePermit;
 
 use crate::*;
+
+mod detached;
+pub use detached::DetachedPreparedWrite;
+mod pressure;
+pub(crate) use pressure::stale as pressure_stale;
+pub use pressure::{EncryptedPrepare, EncryptedPreparePressure};
+mod published;
+pub use published::EncryptedPublishedCommit;
 
 struct Prepared {
     candidate: DeltaMemTable,
@@ -44,10 +54,30 @@ pub(crate) fn pending() -> StableError {
     }
 }
 
+pub(crate) fn maintenance_busy() -> StableError {
+    StableError {
+        code: "STORAGE_MAINTENANCE_BUSY".into(),
+        message: "storage maintenance is active; retry the original operation".into(),
+        retryable: true,
+    }
+}
+
+pub(crate) fn maintenance_lock_error<T>(error: std::sync::TryLockError<T>) -> StableError {
+    match error {
+        std::sync::TryLockError::WouldBlock => maintenance_busy(),
+        std::sync::TryLockError::Poisoned(_) => {
+            StableError::new("LOCK_POISONED", "storage maintenance lock poisoned")
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CandidateMode {
     DurableMaintenance,
+    DeferredMaintenance,
+    HeldDeferredMaintenance,
     MemoryOnlyReplay,
+    PressureContinuation,
 }
 
 impl LocalStorage {
@@ -71,12 +101,38 @@ impl LocalStorage {
         batch: &MutationBatch,
         mode: CandidateMode,
     ) -> Result<Box<dyn PreparedWrite>> {
+        match self.prepare_candidate_attempt(batch, mode, None)? {
+            EncryptedPrepare::Admitted(write) => Ok(write),
+            EncryptedPrepare::Pressure(_) => Err(pressure::invalid()),
+        }
+    }
+
+    fn prepare_candidate_attempt(
+        &self,
+        batch: &MutationBatch,
+        mode: CandidateMode,
+        expected: Option<(CommitSeq, &Arc<FileReadView>)>,
+    ) -> Result<EncryptedPrepare> {
         let _maintenance = self.lock_maintenance()?;
+        if mode == CandidateMode::MemoryOnlyReplay
+            && self.encrypted
+            && !self.read_only
+            && self.recovery_ready.load(Ordering::Acquire)
+        {
+            return Err(replay_complete());
+        }
         let permit = self.prepared_gate.try_acquire().ok_or_else(pending)?;
         self.validate_batch(batch)?;
-        let seq = self
-            .read_state()?
-            .head
+        let head = {
+            let state = self.read_state()?;
+            if expected.is_some_and(|(head, view)| {
+                state.head != head || !Arc::ptr_eq(&state.file_view, view)
+            }) {
+                return Err(pressure::stale());
+            }
+            state.head
+        };
+        let seq = head
             .0
             .checked_add(1)
             .map(CommitSeq)
@@ -105,20 +161,32 @@ impl LocalStorage {
             })();
             match built {
                 Ok((candidate, manifest_generation)) => {
-                    return Ok(Box::new(Prepared {
+                    return Ok(EncryptedPrepare::Admitted(Box::new(Prepared {
                         candidate,
                         seq,
                         manifest_generation,
                         mutation_count: rows.len(),
                         permit,
-                    }));
+                    })));
+                }
+                Err(error)
+                    if mode == CandidateMode::PressureContinuation
+                        && error.code == "STORAGE_BACKPRESSURE" =>
+                {
+                    // Capture while this very maintenance/permit admission
+                    // still excludes drift. No candidate or Delta snapshot
+                    // escapes; all failed candidate allocations drop first.
+                    return pressure::capture(self, batch, head, error)
+                        .map(|ticket| EncryptedPrepare::Pressure(Box::new(ticket)));
                 }
                 Err(error)
                     if mode == CandidateMode::DurableMaintenance
                         && error.code == "STORAGE_BACKPRESSURE"
                         && attempt == 0 =>
                 {
-                    self.compact_until_stable_locked()?;
+                    if !self.encrypted {
+                        self.compact_until_stable_locked()?;
+                    }
                     if !self.freeze_locked()? {
                         return Err(error);
                     }
@@ -136,6 +204,7 @@ impl LocalStorage {
     ) -> Result<()> {
         self.require_writable()?;
         self.publish_candidate_mode(write, receipt, CandidateMode::DurableMaintenance)
+            .map(|_| ())
     }
 
     pub(crate) fn publish_replay_candidate(
@@ -144,6 +213,19 @@ impl LocalStorage {
         receipt: CommitReceipt,
     ) -> Result<()> {
         self.publish_candidate_mode(write, receipt, CandidateMode::MemoryOnlyReplay)
+            .map(|_| ())
+    }
+
+    /// The encrypted coordinator must finish its original typed State/active
+    /// tail, release Engine, then call finish_encrypted_commit_maintenance.
+    pub fn publish_encrypted_commit_deferred(
+        &self,
+        write: Box<dyn PreparedWrite>,
+        receipt: CommitReceipt,
+    ) -> Result<()> {
+        self.require_encrypted_deferred()?;
+        self.publish_candidate_mode(write, receipt, CandidateMode::DeferredMaintenance)
+            .map(|_| ())
     }
 
     fn publish_candidate_mode(
@@ -151,9 +233,9 @@ impl LocalStorage {
         write: Box<dyn PreparedWrite>,
         receipt: CommitReceipt,
         mode: CandidateMode,
-    ) -> Result<()> {
+    ) -> Result<Option<Box<Prepared>>> {
         self.ensure_write_healthy()?;
-        let prepared = write.into_any().downcast::<Prepared>().map_err(|_| {
+        let mut prepared = write.into_any().downcast::<Prepared>().map_err(|_| {
             StableError::new(
                 "INVALID_PREPARED_WRITE",
                 "prepared write belongs to a different provider",
@@ -165,8 +247,23 @@ impl LocalStorage {
                 "prepared write belongs to a different storage instance",
             ));
         }
-        let _maintenance = self.lock_maintenance_raw()?;
+        // A previously admitted encrypted writer already owns the gate. Every
+        // physical publisher excludes new admission with maintenance and checks
+        // this gate; it cannot change a manifest until this writer releases it.
+        // Waiting for maintenance here would invert that ordering after WAL.
+        let maintenance = if !self.encrypted || mode == CandidateMode::MemoryOnlyReplay {
+            Some(self.lock_maintenance_raw()?)
+        } else {
+            None
+        };
         self.ensure_write_healthy()?;
+        if mode == CandidateMode::MemoryOnlyReplay
+            && self.encrypted
+            && !self.read_only
+            && self.recovery_ready.load(Ordering::Acquire)
+        {
+            return Err(replay_complete());
+        }
         let mut state = self
             .state
             .write()
@@ -186,6 +283,15 @@ impl LocalStorage {
                 "receipt is not durable or prepared view changed",
             ));
         }
+        if mode == CandidateMode::HeldDeferredMaintenance {
+            // Keep exactly the admitted Box, gate and charged old Delta. No
+            // allocation or new admission follows this actual publication.
+            std::mem::swap(&mut state.delta, &mut prepared.candidate);
+            state.head = receipt.commit_seq;
+            drop(state);
+            drop(maintenance);
+            return Ok(Some(prepared));
+        }
         let Prepared {
             candidate, permit, ..
         } = *prepared;
@@ -195,17 +301,32 @@ impl LocalStorage {
             || state.delta.logical_bytes() >= self.config.freeze_bytes;
         drop(state);
         drop(permit);
+        drop(maintenance);
         // Committed visibility is not rolled back if optional file maintenance fails.
         if mode == CandidateMode::DurableMaintenance
             && should_freeze
-            && let Err(error) = self
-                .freeze_locked()
-                .and_then(|_| self.compact_until_stable_locked().map(|_| ()))
+            && let Err(error) = (|| {
+                let _maintenance = self.lock_maintenance()?;
+                self.freeze_locked().and_then(|_| {
+                    if self.encrypted {
+                        Ok(())
+                    } else {
+                        self.compact_until_stable_locked().map(|_| ())
+                    }
+                })
+            })()
         {
             self.record_maintenance_error(&error)?;
         }
-        Ok(())
+        Ok(None)
     }
+}
+
+fn replay_complete() -> StableError {
+    StableError::new(
+        "STORAGE_REPLAY_MODE",
+        "encrypted writable replay already completed",
+    )
 }
 
 #[cfg(test)]

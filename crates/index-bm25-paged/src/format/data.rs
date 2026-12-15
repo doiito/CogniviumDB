@@ -11,6 +11,7 @@ use cognivium_types::CommitSeq;
 use crate::config::{MAX_STRING_BYTES, PagedFullTextConfig};
 use crate::metrics::PagedFullTextMetrics;
 use crate::model::{MemoryBase, Posting, TenantStatistics};
+use crate::query_terms::{DecodedPosting, TermHit};
 
 use super::bytes::{
     SliceReader, overwrite_u32, put_u16, put_u32, put_u64, put_var_u32, read_source, read_var_u32,
@@ -20,6 +21,9 @@ use super::directory::{DirectoryEntry, EntryKey, EntryKind};
 use super::{ReadBudget, corrupt, incompatible, limit};
 
 mod scrub;
+
+#[cfg(test)]
+mod posting_tests;
 
 const MAGIC: &[u8; 8] = b"CGFTDAT1";
 const PAGE_MAGIC: &[u8; 8] = b"CGFTPAG1";
@@ -286,27 +290,26 @@ impl DataIndex {
         Ok(Self { source, shape })
     }
 
-    pub(crate) fn postings(
+    /// Visit into temporary query state only: a later page can still fail.
+    /// Callers must discard all visited records unless the full scan succeeds.
+    pub(crate) fn visit_postings(
         &self,
-        key: &EntryKey,
         entry: &DirectoryEntry,
         budget: &mut ReadBudget<'_>,
         codecs: &PageCodecRuntime,
         metrics: &PagedFullTextMetrics,
         with_positions: bool,
-    ) -> Result<Vec<Posting>> {
-        if key.kind != EntryKind::Term || entry.key != *key {
+        mut visitor: impl FnMut(DecodedPosting),
+    ) -> Result<()> {
+        let key = &entry.key;
+        if key.kind != EntryKind::Term {
             return Err(corrupt("posting lookup directory key is invalid"));
         }
-        let mut output = Vec::new();
-        output
-            .try_reserve_exact(entry.record_count as usize)
-            .map_err(|_| limit("posting result allocation failed"))?;
+        let mut records = 0_u64;
         let mut previous: Option<String> = None;
         self.scan_pages(key, entry, budget, codecs, metrics, |header, decoded| {
             let mut reader = SliceReader::new(decoded);
             let mut page_first = None::<String>;
-            let mut page_last = None::<String>;
             for _ in 0..header.record_count {
                 let posting = decode_posting(&mut reader, with_positions)?;
                 if previous
@@ -316,22 +319,24 @@ impl DataIndex {
                     return Err(corrupt("posting records are not strictly ordered"));
                 }
                 page_first.get_or_insert_with(|| posting.document_id.clone());
-                page_last = Some(posting.document_id.clone());
                 previous = Some(posting.document_id.clone());
-                metrics.examined(1, posting.positions.len());
-                output.push(posting);
+                metrics.examined(1, posting.hit.frequency);
+                records = records
+                    .checked_add(1)
+                    .ok_or_else(|| corrupt("posting record count overflow"))?;
+                visitor(posting);
             }
             if page_first.as_deref() != Some(header.first_id.as_str())
-                || page_last.as_deref() != Some(header.last_id.as_str())
+                || previous.as_deref() != Some(header.last_id.as_str())
             {
                 return Err(corrupt("posting page fences disagree with its records"));
             }
             reader.finish()
         })?;
-        if output.len() as u64 != entry.record_count {
+        if records != entry.record_count {
             return Err(corrupt("posting record count disagrees with directory"));
         }
-        Ok(output)
+        Ok(())
     }
 
     pub(crate) fn document(
@@ -1008,7 +1013,7 @@ pub(super) fn encode_posting(posting: &Posting) -> Result<Vec<u8>> {
     Ok(output)
 }
 
-fn decode_posting(reader: &mut SliceReader<'_>, with_positions: bool) -> Result<Posting> {
+fn decode_posting(reader: &mut SliceReader<'_>, with_positions: bool) -> Result<DecodedPosting> {
     let id_bytes = usize::from(reader.u16()?);
     let document_id = string(reader, id_bytes, "posting document ID")?;
     let source_commit = CommitSeq(reader.u64()?);
@@ -1041,17 +1046,14 @@ fn decode_posting(reader: &mut SliceReader<'_>, with_positions: bool) -> Result<
         }
         previous = position;
     }
-    if !with_positions {
-        positions
-            .try_reserve_exact(position_count)
-            .map_err(|_| limit("posting frequency allocation failed"))?;
-        positions.resize(position_count, 0);
-    }
-    Ok(Posting {
+    Ok(DecodedPosting {
         document_id,
         source_commit,
-        document_length,
-        positions,
+        hit: TermHit {
+            document_length,
+            frequency: position_count,
+            positions,
+        },
     })
 }
 

@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "proto": "proto/cognivium/query/v1/query.proto",
+  "sha256": "27c7d397d5eaa4610717837b21206866faebb99f53e6c7b995ae6af8363cca65",
+  "method": "/cognivium.query.v1.QueryService/StreamPages",
+  "golden": {
+    "query_json_utf8": "{\"cypher\":\"RETURN 1\"}",
+    "page_rows": 1000,
+    "execution": 1,
+    "request_hex": "0a157b22637970686572223a2252455455524e2031227d10e8071801",
+    "page_json_utf8": "{\"rows\":[],\"continuation\":null,\"complete\":true}",
+    "response_hex": "0a2f7b22726f7773223a5b5d2c22636f6e74696e756174696f6e223a6e756c6c2c22636f6d706c657465223a747275657d"
+  }
+}

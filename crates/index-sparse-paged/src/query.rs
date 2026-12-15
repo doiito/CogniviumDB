@@ -18,7 +18,9 @@ use crate::posting_reader::{PostingExtentReadLimits, PostingExtentReader};
 use crate::query_memory::PagedSparseQueryMemory;
 use crate::semantic_scrub::SparseSemanticScrubReport;
 use crate::source_io::{PagedSparseReadBudget, read_source};
-use crate::term_directory::{TermDirectory, TermDirectoryLimits, TermKey};
+use crate::term_directory::{TermDirectory, TermDirectoryLimits};
+
+mod rank;
 
 pub const SPARSE_META_FILE: &str = "sparse.meta.json";
 pub const SPARSE_TERMS_FILE: &str = "sparse.terms.bin";
@@ -280,13 +282,12 @@ impl PagedSparseBase {
             let mut read_budget =
                 PagedSparseReadBudget::new(budget, self.limits.maximum_query_io_bytes)?;
             let mut scores = BTreeMap::<ResourceId, (f64, CommitSeq)>::new();
-            for query_entry in &query.entries {
+            let mut terms = self.terms.query_cursor(tenant);
+            let mut postings = self.postings.run_reader();
+            let mut remaining = query.entries.iter();
+            while let Some(query_entry) = remaining.next() {
                 read_budget.check_deadline()?;
-                let key = TermKey {
-                    tenant: tenant.clone(),
-                    term_id: query_entry.term_id,
-                };
-                let Some(extent) = self.terms.lookup(&key, &mut read_budget)? else {
+                let Some(extent) = terms.lookup(query_entry.term_id, &mut read_budget)? else {
                     for posting in overlay_postings
                         .get(&query_entry.term_id)
                         .into_iter()
@@ -302,16 +303,56 @@ impl PagedSparseBase {
                     }
                     continue;
                 };
-                for posting in self.postings.read(&key, &extent, &mut read_budget)? {
-                    read_budget.check_deadline()?;
-                    if !changed_documents.contains(&posting.resource_id) {
-                        accumulate_posting(
-                            &mut scores,
-                            &posting,
-                            query_entry.weight,
-                            candidate_cap,
-                        )?;
-                    }
+                // Reader validation used to complete before any score or
+                // candidate error. Keep that priority while consuming records.
+                let mut consumer_error = None;
+                let available = candidate_cap.saturating_sub(scores.len() as u64);
+                postings.visit(
+                    terms.key(),
+                    &extent,
+                    || {
+                        // Treat every base and overlay record as a possible new
+                        // candidate. Deduplication and masking can only lower it.
+                        let overlay_len =
+                            |id| overlay_postings.get(&id).map_or(0, |v| v.len() as u64);
+                        let mut left = available
+                            .saturating_sub(u64::from(extent.posting_count))
+                            .saturating_sub(overlay_len(query_entry.term_id));
+                        terms
+                            .following(remaining.as_slice().iter().map(|next| next.term_id))
+                            .map_while(move |(id, span)| {
+                                left = left
+                                    .checked_sub(u64::from(span.posting_count))?
+                                    .checked_sub(overlay_len(id))?;
+                                Some(span)
+                            })
+                    },
+                    terms.leaf_charge(),
+                    &mut read_budget,
+                    |posting, reader_budget| {
+                        if consumer_error.is_some() {
+                            return;
+                        }
+                        consumer_error = reader_budget
+                            .check_deadline()
+                            .and_then(|()| {
+                                if changed_documents.contains(&posting.resource_id) {
+                                    Ok(())
+                                } else {
+                                    accumulate_posting(
+                                        &mut scores,
+                                        &posting,
+                                        query_entry.weight,
+                                        candidate_cap,
+                                    )
+                                }
+                            })
+                            .err();
+                    },
+                )?;
+                read_budget.check_deadline()?;
+                if let Some(error) = consumer_error {
+                    return Err(error);
                 }
                 for posting in overlay_postings
                     .get(&query_entry.term_id)
@@ -325,28 +366,7 @@ impl PagedSparseBase {
             scores
         };
         budget.consume_candidates(scores.len())?;
-        let mut hits = scores
-            .into_iter()
-            .map(|(resource_id, (score, source_commit))| {
-                let score = score as f32;
-                if !score.is_finite() || score <= 0.0 {
-                    return Err(corrupt("paged sparse score is outside finite f32 range"));
-                }
-                Ok(SparseSearchHit {
-                    resource_id,
-                    score,
-                    source_commit,
-                })
-            })
-            .collect::<Result<Vec<_>>>()?;
-        hits.sort_by(|left, right| {
-            right
-                .score
-                .total_cmp(&left.score)
-                .then_with(|| left.resource_id.cmp(&right.resource_id))
-        });
-        hits.truncate(limit);
-        Ok(hits)
+        rank::select_hits(scores, limit)
     }
 }
 
@@ -484,6 +504,9 @@ fn contract(message: impl Into<String>) -> StableError {
 
 #[cfg(test)]
 mod tests {
+    mod rank_tests;
+    mod term_leaf_batch;
+
     use std::io;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -842,4 +865,6 @@ mod tests {
         );
         assert_eq!(base.sources.terms.source.usage().read_calls, reads_before);
     }
+
+    mod streaming_tests;
 }

@@ -104,14 +104,42 @@ pub(crate) fn find_ordinal(
     Ok((count, found))
 }
 
-/// Finds a strictly increasing batch of dictionary values in one validating pass.
-pub(crate) fn find_ordinals(
+/// Allocation-free shape validation, including entries unused by row ordinals.
+pub(crate) fn maximum_value_bytes(
     bytes: &[u8],
-    needles: &[&str],
     max_values: usize,
     max_value_bytes: usize,
-) -> Result<(usize, Vec<Option<u32>>)> {
-    if needles.windows(2).any(|pair| pair[0] >= pair[1]) {
+) -> Result<usize> {
+    let mut cursor = 0;
+    let count = read_u32(bytes, &mut cursor)? as usize;
+    if count > max_values {
+        return Err(limit());
+    }
+    let mut previous = None;
+    let mut maximum = 0;
+    for _ in 0..count {
+        let value = read_value(bytes, &mut cursor, max_value_bytes)?;
+        if previous.is_some_and(|prior| prior >= value) {
+            return Err(corrupt("dictionary is not in canonical order"));
+        }
+        previous = Some(value);
+        maximum = maximum.max(value.len());
+    }
+    if cursor != bytes.len() {
+        return Err(corrupt("dictionary has trailing bytes"));
+    }
+    Ok(maximum)
+}
+
+/// Returns only matched (dictionary ordinal, request index) pairs in order.
+/// The dictionary is validated through its last byte even for an empty match.
+pub(crate) fn find_ordinals<'a>(
+    bytes: &[u8],
+    needles: impl Iterator<Item = &'a str> + Clone,
+    max_values: usize,
+    max_value_bytes: usize,
+) -> Result<(usize, Vec<(u32, usize)>)> {
+    if !needles.clone().is_sorted_by(|a, b| a < b) {
         return Err(corrupt("dictionary batch needles are not strictly ordered"));
     }
     let mut cursor = 0;
@@ -119,20 +147,19 @@ pub(crate) fn find_ordinals(
     if count > max_values {
         return Err(limit());
     }
-    let mut found = vec![None; needles.len()];
-    let mut needle = 0usize;
+    let mut found = Vec::new();
+    let mut requests = needles.enumerate().peekable();
     let mut previous = None;
     for ordinal in 0..count {
         let value = read_value(bytes, &mut cursor, max_value_bytes)?;
         if previous.is_some_and(|prior| prior >= value) {
             return Err(corrupt("dictionary is not in canonical order"));
         }
-        while needle < needles.len() && needles[needle] < value {
-            needle += 1;
+        while requests.peek().is_some_and(|(_, key)| *key < value) {
+            requests.next();
         }
-        if needle < needles.len() && needles[needle] == value {
-            found[needle] = Some(u32::try_from(ordinal).map_err(|_| limit())?);
-            needle += 1;
+        if let Some((index, _)) = requests.next_if(|(_, key)| *key == value) {
+            found.push((u32::try_from(ordinal).map_err(|_| limit())?, index));
         }
         previous = Some(value);
     }
@@ -218,6 +245,21 @@ pub(crate) fn value_at(
     selected.ok_or_else(limit)
 }
 
+/// Validate the entire dictionary for a one-row group without copying its value.
+/// An empty dictionary is legal here. The ordinal decoder will reject it.
+pub(crate) fn single_value(bytes: &[u8], max_value_bytes: usize) -> Result<Option<&str>> {
+    let mut cursor = 0;
+    let value = match read_u32(bytes, &mut cursor)? {
+        0 => None,
+        1 => Some(read_value(bytes, &mut cursor, max_value_bytes)?),
+        _ => return Err(limit()),
+    };
+    if cursor != bytes.len() {
+        return Err(corrupt("dictionary has trailing bytes"));
+    }
+    Ok(value)
+}
+
 pub(crate) fn entry_count(bytes: &[u8], max_values: usize) -> Result<usize> {
     let mut cursor = 0;
     let count = read_u32(bytes, &mut cursor)? as usize;
@@ -227,6 +269,7 @@ pub(crate) fn entry_count(bytes: &[u8], max_values: usize) -> Result<usize> {
     Ok(count)
 }
 
+#[inline(always)]
 fn read_value<'a>(bytes: &'a [u8], cursor: &mut usize, max_value_bytes: usize) -> Result<&'a str> {
     let length = read_u32(bytes, cursor)? as usize;
     if length == 0 || length > max_value_bytes {

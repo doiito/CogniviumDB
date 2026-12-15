@@ -130,21 +130,18 @@ impl Database {
 
     pub fn outbox(&self, tenant: &str, after_seq: u64, limit: usize) -> Result<Vec<OutboxEvent>> {
         let state = self.state.read().map_err(lock_error)?;
-        Ok(state
-            .delivery
-            .outbox
-            .iter()
-            .filter(|item| item.tenant_id == tenant && item.commit_seq > after_seq)
-            .take(limit.min(10_000))
-            .cloned()
-            .collect())
+        outbox_page::page(&state.delivery.outbox, tenant, after_seq, limit)
     }
 
     pub fn audit(&self, tenant: &str, after_seq: u64, limit: usize) -> Result<Vec<AuditEvent>> {
         let state = self.state.read().map_err(lock_error)?;
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
         Ok(state
             .delivery
             .audits
+            .candidate_suffix(after_seq)
             .iter()
             .filter(|item| item.tenant_id == tenant && item.commit_seq > after_seq)
             .take(limit.min(10_000))
@@ -209,6 +206,10 @@ impl Database {
         let memory_consolidation_replay_memory = self.memory_consolidation_replay_memory.snapshot();
         let query_pages = self.query_pages.snapshot()?;
         let ordered_identities = self.ordered_identities.snapshot().map_err(index_error)?;
+        let ordered_relationship_targets = query::ordered_identity::relationship_snapshot(
+            self.ordered_identities.as_ref(),
+            &self.config.ordered_identity_provider,
+        )?;
         let paged_vector_query_memory = self.paged_vector_query_memory.snapshot();
         let paged_vector_io = self.paged_vector_metrics.snapshot();
         let paged_fulltext_query_memory = self.paged_fulltext_query_memory.snapshot();
@@ -353,6 +354,15 @@ impl Database {
             query_wire_memory_rejections: query_wire_memory.rejections,
             query_wire_encoded_responses_total: query_wire_memory.encoded_responses,
             query_wire_encoded_bytes_total: query_wire_memory.encoded_bytes,
+            query_egress_handoffs_total: self.metrics.query_egress_handoffs.load(Ordering::Relaxed),
+            query_egress_handoff_bytes_total: self
+                .metrics
+                .query_egress_handoff_bytes
+                .load(Ordering::Relaxed),
+            query_egress_continuations_total: self
+                .metrics
+                .query_egress_continuations
+                .load(Ordering::Relaxed),
             query_wire_allocation_failures_total: query_wire_memory.allocation_failures,
             query_wire_serialization_failures_total: query_wire_memory.serialization_failures,
             query_wire_contract_failures_total: query_wire_memory.contract_failures,
@@ -399,6 +409,23 @@ impl Database {
                 .metrics
                 .ordered_identity_startup_degradations
                 .load(Ordering::Relaxed),
+            ordered_relationship_target_available: ordered_relationship_targets
+                .as_ref()
+                .is_some_and(|snapshot| snapshot.watermark.0 == state.commit_seq),
+            ordered_relationship_target_watermark: ordered_relationship_targets
+                .as_ref()
+                .map_or(0, |snapshot| snapshot.watermark.0),
+            ordered_relationship_target_entries: ordered_relationship_targets
+                .as_ref()
+                .map_or(0, |snapshot| snapshot.entries),
+            ordered_relationship_target_sync_failures_total: self
+                .metrics
+                .ordered_relationship_target_sync_failures
+                .load(Ordering::Relaxed),
+            ordered_relationship_target_startup_degradations_total: self
+                .metrics
+                .ordered_relationship_target_startup_degradations
+                .load(Ordering::Relaxed),
             paged_vector_query_memory: paged_vector_query_memory.memory,
             paged_vector_query_memory_admissions_total: paged_vector_query_memory.admissions,
             paged_vector_query_memory_rejections: paged_vector_query_memory.rejections,
@@ -409,6 +436,12 @@ impl Database {
             paged_fulltext_io,
             learned_sparse_inference,
             retention_runtime,
+            retention_catalog_limits: self.config.retention_catalog_limits,
+            retention_catalog: state
+                .catalog
+                .retention_catalog
+                .summary()
+                .map_err(retention_catalog::catalog_error)?,
             index_generations_reclaimed_total: self
                 .metrics
                 .index_generations_reclaimed
@@ -701,6 +734,36 @@ impl Database {
             storage_row_group_cache_groups: storage.row_group_cache_groups,
             storage_row_group_cache_estimated_bytes: storage.row_group_cache_estimated_bytes,
             storage_row_group_cache_pinned_groups: storage.row_group_cache_pinned_groups,
+            storage_row_group_cache_authority_metadata_entries: storage
+                .row_group_cache_authority_metadata_entries,
+            storage_row_group_cache_authority_metadata_bytes: storage
+                .row_group_cache_authority_metadata_bytes,
+            storage_row_group_cache_authority_metadata_pinned_entries: storage
+                .row_group_cache_authority_metadata_pinned_entries,
+            storage_row_group_cache_authority_metadata_hits: storage
+                .row_group_cache_authority_metadata_hits,
+            storage_row_group_cache_authority_metadata_misses: storage
+                .row_group_cache_authority_metadata_misses,
+            storage_row_group_cache_authority_metadata_insertions: storage
+                .row_group_cache_authority_metadata_insertions,
+            storage_row_group_cache_authority_metadata_evictions: storage
+                .row_group_cache_authority_metadata_evictions,
+            storage_row_group_cache_authority_metadata_oversized_bypasses: storage
+                .row_group_cache_authority_metadata_oversized_bypasses,
+            storage_row_group_cache_authority_metadata_capacity_bypasses: storage
+                .row_group_cache_authority_metadata_capacity_bypasses,
+            storage_row_group_cache_authority_metadata_duplicate_loads: storage
+                .row_group_cache_authority_metadata_duplicate_loads,
+            storage_row_group_cache_authority_metadata_pinned_eviction_skips: storage
+                .row_group_cache_authority_metadata_pinned_eviction_skips,
+            storage_row_group_cache_authority_metadata_resident_loads: storage
+                .row_group_cache_authority_metadata_resident_loads,
+            storage_row_group_cache_authority_metadata_transient_loads: storage
+                .row_group_cache_authority_metadata_transient_loads,
+            storage_row_group_cache_authority_metadata_loader_failures: storage
+                .row_group_cache_authority_metadata_loader_failures,
+            storage_row_group_cache_authority_metadata_memory_rejections: storage
+                .row_group_cache_authority_metadata_memory_rejections,
             storage_row_group_cache_hits: storage.row_group_cache_hits,
             storage_row_group_cache_misses: storage.row_group_cache_misses,
             storage_row_group_cache_insertions: storage.row_group_cache_insertions,
@@ -857,6 +920,11 @@ impl Database {
         verification::check_deadline(deadline)?;
         {
             let state = self.state.read().map_err(lock_error)?;
+            authority::verify_identity_coverage(
+                &self.storage,
+                state.commit_seq,
+                deadline.unwrap_or_else(|| Deadline::after(Duration::from_secs(30))),
+            )?;
             match deadline {
                 Some(deadline) => observation_quarantine::verify_persistent_schedule_with_deadline(
                     &self.storage,
@@ -871,6 +939,8 @@ impl Database {
             &self.config,
             &expected,
             recovery::VerifyResources {
+                storage: &self.storage,
+                catalog_memory: self.resource_governor.retained_memory(),
                 device_io: self.resource_governor.device_io(),
                 recovery_memory: &recovery_memory,
                 page_codecs: &self.page_codecs,

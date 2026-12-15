@@ -1,31 +1,47 @@
-use crate::{RecoveryPackConfig, format::corrupt};
+use crate::{RecoveryPackConfig, format::corrupt, resources::RecoveryPackIo};
 use cognivium_common::Result;
-use cognivium_resource_governor::{DeviceIoGovernor, IoContext};
 use std::path::{Path, PathBuf};
 
 pub fn prepare(
     directory: &Path,
     config: &RecoveryPackConfig,
-    governor: &DeviceIoGovernor,
-    context: IoContext,
-    counters: Option<&crate::RecoveryPackNamespaceCounters>,
+    io: RecoveryPackIo<'_>,
 ) -> Result<(crate::namespace::Inventory, bool)> {
-    let created = if crate::namespace::path_exists(directory, governor, context, counters)? {
+    prepare_inner(directory, config, io, false)
+}
+
+pub(crate) fn prepare_encrypted(
+    directory: &Path,
+    config: &RecoveryPackConfig,
+    io: RecoveryPackIo<'_>,
+) -> Result<(crate::namespace::Inventory, bool)> {
+    prepare_inner(directory, config, io, true)
+}
+
+fn prepare_inner(
+    directory: &Path,
+    config: &RecoveryPackConfig,
+    io: RecoveryPackIo<'_>,
+    encrypted: bool,
+) -> Result<(crate::namespace::Inventory, bool)> {
+    let created = if crate::namespace::path_exists(directory, io)? {
         false
     } else {
         let parent = directory
             .parent()
             .ok_or_else(|| corrupt("recovery directory has no parent"))?;
-        crate::namespace::ensure_directory(parent, governor, context, counters)?;
-        crate::namespace::create_directory(directory, governor, context, counters)?;
-        sync_directory(parent, governor, context, counters)?;
+        crate::namespace::ensure_directory(parent, io)?;
+        crate::namespace::create_directory(directory, io)?;
+        sync_directory(parent, io)?;
         true
     };
-    crate::namespace::ensure_directory(directory, governor, context, counters)?;
-    Ok((
-        crate::namespace::inventory(directory, config, governor, context, counters)?,
-        created,
-    ))
+    crate::namespace::ensure_directory(directory, io)?;
+    let inventory = if encrypted {
+        crate::namespace::inventory_encrypted(directory, config, io)?
+    } else {
+        crate::namespace::inventory(directory, config, io)?
+    };
+    Ok((inventory, created))
 }
 
 pub fn pack_name(id: u64) -> String {
@@ -35,6 +51,12 @@ pub fn parse_pack_name(name: &str) -> Option<u64> {
     let value = name.strip_prefix("PACK-")?.strip_suffix(".cvpack")?;
     let id = value.parse().ok()?;
     (id > 0 && name == pack_name(id)).then_some(id)
+}
+pub(crate) fn encrypted_pack_name(id: u64) -> String {
+    format!("{}.enc", pack_name(id))
+}
+pub(crate) fn parse_encrypted_pack_name(name: &str) -> Option<u64> {
+    parse_pack_name(name.strip_suffix(".enc")?)
 }
 pub fn temporary_name(id: u64) -> String {
     let nanos = std::time::SystemTime::now()
@@ -56,11 +78,6 @@ pub fn descriptor_path(directory: &Path, name: &str) -> Result<PathBuf> {
     parse_pack_name(name).ok_or_else(|| corrupt("noncanonical recovery pack name"))?;
     Ok(directory.join(name))
 }
-pub fn sync_directory(
-    path: &Path,
-    governor: &DeviceIoGovernor,
-    context: IoContext,
-    counters: Option<&crate::RecoveryPackNamespaceCounters>,
-) -> Result<()> {
-    crate::namespace::sync_directory(path, governor, context, counters)
+pub(crate) fn sync_directory(path: &Path, io: RecoveryPackIo<'_>) -> Result<()> {
+    crate::namespace::sync_directory(path, io)
 }

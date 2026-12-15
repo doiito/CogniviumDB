@@ -17,6 +17,8 @@ pub struct ExternalSortIoStats {
     pub flush_calls: u64,
     pub metadata_calls: u64,
     pub file_sync_calls: u64,
+    /// Completed run flushes whose plan explicitly permits restart rebuild.
+    pub recomputable_run_sync_skips: u64,
     pub directory_sync_calls: u64,
     pub workspaces_created: u64,
     pub workspaces_removed: u64,
@@ -67,6 +69,10 @@ impl ExternalSortIoTelemetry {
     pub(crate) fn file_sync<T>(&self, operation: impl FnOnce() -> Result<T>) -> Result<T> {
         self.increment(|stats| &mut stats.file_sync_calls)?;
         operation()
+    }
+
+    pub(crate) fn recomputable_run_sync_skipped(&self) -> Result<()> {
+        self.increment(|stats| &mut stats.recomputable_run_sync_skips)
     }
 
     pub(crate) fn directory_sync<T>(&self, operation: impl FnOnce() -> Result<T>) -> Result<T> {
@@ -253,6 +259,10 @@ impl<R> MeteredReader<R> {
         self.inner.take().expect("metered reader owns its inner")
     }
 
+    pub(crate) fn inner_ref(&self) -> &R {
+        self.inner.as_ref().expect("metered reader is live")
+    }
+
     fn publish(&mut self) {
         self.telemetry.merge_data(std::mem::take(&mut self.local));
     }
@@ -319,6 +329,22 @@ impl<W> MeteredWriter<W> {
 impl<W> Drop for MeteredWriter<W> {
     fn drop(&mut self) {
         self.publish();
+    }
+}
+
+impl<W: Read> Read for MeteredWriter<W> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if buffer.is_empty() {
+            return Ok(0);
+        }
+        LocalDataIo::increment(&mut self.local.read_calls)?;
+        let read = self
+            .inner
+            .as_mut()
+            .expect("metered writer is live")
+            .read(buffer)?;
+        LocalDataIo::add(&mut self.local.read_bytes, read)?;
+        Ok(read)
     }
 }
 

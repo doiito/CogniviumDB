@@ -7,9 +7,76 @@ use cognivium_common::{Deadline, Digest, Result, StableError, stream_io::DigestW
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+mod containers;
+use containers::ExpansionBudget;
+pub use containers::{CONTAINER_PROFILE, FLATTENED_PROFILE, ProcessingProfile};
+mod context_memory;
+mod datatype;
+pub use datatype::{DATATYPE_EXPORT_PROFILE, DATATYPE_PROFILE};
+mod direction;
+mod language;
+pub use direction::{DIRECTION_EXPORT_PROFILE, DIRECTION_PROFILE, DirectionMapping};
+use language::ContextRules;
+pub use language::{LANGUAGE_EXPORT_PROFILE, LANGUAGE_PROFILE, compile_registered_context};
+mod document_memory;
 mod export;
+mod flatten;
+mod inference_memory;
+mod ontology_compilation_memory;
+mod projection_compilation_memory;
+mod projection_memory;
+mod shape;
+mod shape_schema;
+mod shape_values;
+pub use shape::{
+    ShapeProfile, compile_shapes, compile_shapes_for_profile, validate_node, validate_semantic_node,
+};
+use shape::{
+    compile_shapes_at_deadline, matches_datatype, matches_node_kind, visit_node_violations,
+};
+use shape_values::{ShapeInput, ShapeValue};
+mod rdf_literal;
+mod shape_compilation_memory;
+mod shape_memory;
+mod shape_properties;
+mod shape_terms;
+pub use context_memory::{
+    BoundedActiveContext, ContextCompilationPlan, active_context_cloned_retained_bytes,
+    plan_context_compilation, plan_registered_context_compilation,
+};
+pub use document_memory::{
+    BoundedProcessedDocument, DocumentProcessingPlan, json_value_cloned_retained_bytes,
+    json_value_retained_bytes, plan_document_processing, plan_document_processing_for_profile,
+    processed_document_cloned_retained_bytes, processed_document_retained_bytes,
+};
 pub use export::{
-    SEMANTIC_EXPORT_PROFILE, compact_document, export_compacted_json_ld, export_nquads,
+    CONTAINER_EXPORT_PROFILE, NUMERIC_EXPORT_PROFILE, SEMANTIC_EXPORT_PROFILE, compact_document,
+    export_compacted_json_ld, export_nquads, semantic_export_profile,
+};
+pub use inference_memory::{
+    BoundedDerivedStatements, InferenceExecutionPlan, derived_statement_cloned_retained_bytes,
+    derived_statement_retained_bytes, derived_statements_retained_bytes,
+    inference_planning_memory_bytes, plan_inference_execution,
+};
+pub use ontology_compilation_memory::{
+    BoundedCompiledOntology, OntologyCompilationPlan, compiled_ontology_retained_bytes,
+    plan_ontology_compilation,
+};
+pub use projection_compilation_memory::{
+    BoundedCompiledProjectionSet, ProjectionCompilationPlan,
+    compiled_projection_set_retained_bytes, plan_projection_compilation,
+};
+pub use projection_memory::{
+    BoundedProjectionRows, ProjectionExecutionPlan, plan_projection_execution,
+    projected_row_retained_bytes, projected_rows_retained_bytes, projection_planning_memory_bytes,
+};
+pub use shape_compilation_memory::{
+    BoundedCompiledShapeSet, ShapeCompilationPlan, compiled_shape_set_retained_bytes,
+    plan_shape_compilation, plan_shape_compilation_for_profile,
+};
+pub use shape_memory::{
+    BoundedShapeValidation, ShapeValidationPlan, plan_semantic_shape_validation,
+    plan_shape_validation,
 };
 
 pub const SEMANTIC_PROFILE: &str = "cognivium-jsonld-safe-1";
@@ -44,6 +111,10 @@ pub struct TermDefinition {
     pub iri: String,
     pub type_mapping: Option<String>,
     pub language: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub language_reset: bool,
+    #[serde(default, skip_serializing_if = "DirectionMapping::inherited")]
+    pub direction: DirectionMapping,
     pub container: Option<String>,
     pub prefix: bool,
     pub protected: bool,
@@ -55,7 +126,11 @@ pub struct ActiveContext {
     pub vocab: Option<String>,
     pub base: Option<String>,
     pub default_language: Option<String>,
+    #[serde(default, skip_serializing_if = "DirectionMapping::inherited")]
+    pub default_direction: DirectionMapping,
     pub protected: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub legacy_protected_language_conflict: bool,
     pub canonical_document: String,
     pub digest: Digest,
 }
@@ -93,8 +168,25 @@ pub fn canonical_json_digest(value: &Value, limits: SemanticLimits) -> Result<Di
 }
 
 pub fn compile_context(document: &Value, limits: SemanticLimits) -> Result<ActiveContext> {
+    compile_context_at_deadline(
+        document,
+        limits,
+        Deadline::unbounded(),
+        ContextRules::Current,
+    )
+}
+
+pub(crate) fn compile_context_at_deadline(
+    document: &Value,
+    limits: SemanticLimits,
+    deadline: Deadline,
+    rules: ContextRules,
+) -> Result<ActiveContext> {
+    deadline.check()?;
     validate_limits(document, limits)?;
+    deadline.check()?;
     let canonical_document = canonical_json(document, limits)?;
+    deadline.check()?;
     let root = document
         .as_object()
         .ok_or_else(|| error("INVALID_CONTEXT", "context document must be an object"))?;
@@ -102,18 +194,21 @@ pub fn compile_context(document: &Value, limits: SemanticLimits) -> Result<Activ
         .get("@context")
         .ok_or_else(|| error("INVALID_CONTEXT", "context document requires @context"))?;
     let mut builder = ContextBuilder::default();
-    builder.apply(local, limits)?;
+    builder.apply(local, limits, deadline, rules)?;
     if builder.terms.len() > limits.max_terms {
         return Err(error("CONTEXT_LIMIT", "context term budget exceeded"));
     }
-    validate_context_graph(&builder)?;
+    validate_context_graph(&builder, deadline)?;
+    deadline.check()?;
     let digest = Digest::blake3(canonical_document.as_bytes());
     Ok(ActiveContext {
         terms: builder.terms,
         vocab: builder.vocab,
         base: builder.base,
         default_language: builder.default_language,
+        default_direction: builder.default_direction,
         protected: builder.protected,
+        legacy_protected_language_conflict: builder.legacy_protected_language_conflict,
         canonical_document,
         digest,
     })
@@ -125,6 +220,23 @@ pub fn process_document(
     limits: SemanticLimits,
     deadline: Deadline,
 ) -> Result<ProcessedDocument> {
+    process_document_for_profile(
+        document,
+        context,
+        limits,
+        deadline,
+        ProcessingProfile::for_context(context),
+    )
+}
+
+pub fn process_document_for_profile(
+    document: &Value,
+    context: &ActiveContext,
+    limits: SemanticLimits,
+    deadline: Deadline,
+    profile: ProcessingProfile,
+) -> Result<ProcessedDocument> {
+    ProcessingProfile::registered(profile.name(), context)?;
     validate_limits(document, limits)?;
     deadline.check()?;
     if !document.is_object()
@@ -143,16 +255,19 @@ pub fn process_document(
             "documents must reference a registered context hash",
         ));
     }
-    let mut values = 0_usize;
+    let mut values = ExpansionBudget::new(profile, limits);
     let expanded = expand_value(document, context, None, 0, &mut values, limits, deadline)?;
-    let flattened = match &expanded {
-        Value::Array(items) => items.clone(),
-        Value::Null => Vec::new(),
-        value => vec![value.clone()],
-    };
     let canonical_json = canonical_json(&expanded, limits)?;
+    let flattened = match profile {
+        p if p.uses_flattening() => flatten::flatten(&expanded, limits, deadline)?,
+        _ => match &expanded {
+            Value::Array(items) => items.clone(),
+            Value::Null => Vec::new(),
+            value => vec![value.clone()],
+        },
+    };
     Ok(ProcessedDocument {
-        profile: SEMANTIC_PROFILE.into(),
+        profile: profile.name().into(),
         context_digest: context.digest.clone(),
         expanded,
         flattened,
@@ -163,15 +278,25 @@ pub fn process_document(
 
 #[derive(Debug, Default)]
 struct ContextBuilder {
+    iri_growth: usize,
     terms: BTreeMap<String, TermDefinition>,
     vocab: Option<String>,
     base: Option<String>,
     default_language: Option<String>,
+    default_direction: DirectionMapping,
     protected: bool,
+    legacy_protected_language_conflict: bool,
 }
 
 impl ContextBuilder {
-    fn apply(&mut self, local: &Value, limits: SemanticLimits) -> Result<()> {
+    fn apply(
+        &mut self,
+        local: &Value,
+        limits: SemanticLimits,
+        deadline: Deadline,
+        rules: ContextRules,
+    ) -> Result<()> {
+        deadline.check()?;
         match local {
             Value::Null => {
                 if self.terms.values().any(|term| term.protected) {
@@ -185,15 +310,16 @@ impl ContextBuilder {
                     return Err(error("CONTEXT_LIMIT", "context array is too large"));
                 }
                 for value in values {
+                    deadline.check()?;
                     if value.is_string() {
                         return Err(remote_context());
                     }
-                    self.apply(value, limits)?;
+                    self.apply(value, limits, deadline, rules)?;
                 }
                 Ok(())
             }
             Value::String(_) => Err(remote_context()),
-            Value::Object(definitions) => self.apply_map(definitions),
+            Value::Object(definitions) => self.apply_map(definitions, limits, deadline, rules),
             _ => Err(error(
                 "INVALID_CONTEXT",
                 "@context must be an object, array or null",
@@ -201,7 +327,14 @@ impl ContextBuilder {
         }
     }
 
-    fn apply_map(&mut self, definitions: &Map<String, Value>) -> Result<()> {
+    fn apply_map(
+        &mut self,
+        definitions: &Map<String, Value>,
+        limits: SemanticLimits,
+        deadline: Deadline,
+        rules: ContextRules,
+    ) -> Result<()> {
+        deadline.check()?;
         if definitions.contains_key("@import") {
             return Err(remote_context());
         }
@@ -222,10 +355,8 @@ impl ContextBuilder {
         if definitions.contains_key("@language") {
             self.default_language = optional_string(definitions.get("@language"), "@language")?;
         }
-        if let Some(direction) = definitions.get("@direction")
-            && !matches!(direction.as_str(), Some("ltr" | "rtl"))
-        {
-            return Err(error("INVALID_CONTEXT", "@direction must be ltr or rtl"));
+        if definitions.contains_key("@direction") {
+            self.default_direction = DirectionMapping::parse(definitions.get("@direction"))?;
         }
         if let Some(protected) = definitions.get("@protected") {
             self.protected = protected
@@ -233,6 +364,7 @@ impl ContextBuilder {
                 .ok_or_else(|| error("INVALID_CONTEXT", "@protected must be boolean"))?;
         }
         for (term, definition) in definitions {
+            deadline.check()?;
             if term.starts_with('@') {
                 if !matches!(
                     term.as_str(),
@@ -263,13 +395,30 @@ impl ContextBuilder {
                 self.terms.remove(term);
                 continue;
             }
-            let compiled = compile_term(definition, self.protected)?;
-            if self
-                .terms
-                .get(term)
-                .is_some_and(|current| current.protected && current != &compiled)
-            {
-                return Err(error("PROTECTED_TERM", "protected term cannot be changed"));
+            let mut compiled = compile_term(definition, self.protected, deadline, rules)?;
+            if rules == ContextRules::Current {
+                datatype::bind_term(
+                    &mut compiled,
+                    definition,
+                    datatype::Vocabulary {
+                        terms: &self.terms,
+                        definitions: Some(definitions),
+                        vocab: self.vocab.as_deref(),
+                    },
+                    limits,
+                    &mut self.iri_growth,
+                )?;
+            }
+            if let Some(current) = self.terms.get(term).filter(|term| term.protected) {
+                let reset = compiled.language_reset;
+                if rules == ContextRules::Legacy && reset != current.language_reset {
+                    self.legacy_protected_language_conflict = true;
+                    compiled.language_reset = current.language_reset;
+                }
+                if current != &compiled {
+                    return Err(error("PROTECTED_TERM", "protected term cannot be changed"));
+                }
+                compiled.language_reset = reset;
             }
             self.terms.insert(term.clone(), compiled);
         }
@@ -277,12 +426,20 @@ impl ContextBuilder {
     }
 }
 
-fn compile_term(value: &Value, inherited_protected: bool) -> Result<TermDefinition> {
+fn compile_term(
+    value: &Value,
+    inherited_protected: bool,
+    deadline: Deadline,
+    rules: ContextRules,
+) -> Result<TermDefinition> {
+    deadline.check()?;
     if let Some(iri) = value.as_str() {
         return Ok(TermDefinition {
             iri: validate_iri_mapping(iri)?,
             type_mapping: None,
             language: None,
+            language_reset: false,
+            direction: DirectionMapping::Inherit,
             container: None,
             prefix: false,
             protected: inherited_protected,
@@ -295,9 +452,10 @@ fn compile_term(value: &Value, inherited_protected: bool) -> Result<TermDefiniti
         )
     })?;
     for key in object.keys() {
+        deadline.check()?;
         if !matches!(
             key.as_str(),
-            "@id" | "@type" | "@language" | "@container" | "@prefix" | "@protected"
+            "@id" | "@type" | "@language" | "@direction" | "@container" | "@prefix" | "@protected"
         ) {
             return Err(error(
                 "UNSUPPORTED_CONTEXT_FEATURE",
@@ -310,9 +468,10 @@ fn compile_term(value: &Value, inherited_protected: bool) -> Result<TermDefiniti
         .and_then(Value::as_str)
         .ok_or_else(|| error("INVALID_TERM_DEFINITION", "term object requires string @id"))?;
     let type_mapping = optional_string(object.get("@type"), "@type")?;
-    if type_mapping
-        .as_deref()
-        .is_some_and(|value| !matches!(value, "@id" | "@vocab") && !is_absolute_iri(value))
+    if rules != ContextRules::Current
+        && type_mapping
+            .as_deref()
+            .is_some_and(|value| !matches!(value, "@id" | "@vocab") && !is_absolute_iri(value))
     {
         return Err(error(
             "INVALID_TERM_DEFINITION",
@@ -333,6 +492,8 @@ fn compile_term(value: &Value, inherited_protected: bool) -> Result<TermDefiniti
         iri: validate_iri_mapping(iri)?,
         type_mapping,
         language: optional_string(object.get("@language"), "@language")?,
+        language_reset: object.get("@language").is_some_and(Value::is_null),
+        direction: DirectionMapping::parse(object.get("@direction"))?,
         container,
         prefix: object.get("@prefix").map_or(Ok(false), |value| {
             value
@@ -349,9 +510,10 @@ fn compile_term(value: &Value, inherited_protected: bool) -> Result<TermDefiniti
     })
 }
 
-fn validate_context_graph(builder: &ContextBuilder) -> Result<()> {
+fn validate_context_graph(builder: &ContextBuilder, deadline: Deadline) -> Result<()> {
     let mut iris = BTreeMap::<&str, &str>::new();
     for (term, definition) in &builder.terms {
+        deadline.check()?;
         if let Some(previous) = iris.insert(&definition.iri, term)
             && previous != term
         {
@@ -375,7 +537,7 @@ fn expand_value(
     context: &ActiveContext,
     active_property: Option<&TermDefinition>,
     depth: usize,
-    values: &mut usize,
+    values: &mut ExpansionBudget,
     limits: SemanticLimits,
     deadline: Deadline,
 ) -> Result<Value> {
@@ -383,14 +545,31 @@ fn expand_value(
     if depth > limits.max_depth {
         return Err(error("SEMANTIC_LIMIT", "expansion depth exceeded"));
     }
-    *values = values
-        .checked_add(1)
-        .ok_or_else(|| error("SEMANTIC_LIMIT", "expanded value count overflow"))?;
-    if *values > limits.max_values {
-        return Err(error("SEMANTIC_LIMIT", "expanded value budget exceeded"));
-    }
+    values.consume()?;
     match value {
         Value::Null => Ok(Value::Null),
+        Value::Array(items) if values.profile.uses_flattening() => {
+            let mut expanded = Vec::with_capacity(items.len());
+            for item in items {
+                let member = expand_value(
+                    item,
+                    context,
+                    active_property,
+                    depth + 1,
+                    values,
+                    limits,
+                    deadline,
+                )?;
+                if is_null_item(&member) {
+                    continue;
+                }
+                match member {
+                    Value::Array(nested) => expanded.extend(nested),
+                    member => expanded.push(member),
+                }
+            }
+            Ok(Value::Array(expanded))
+        }
         Value::Array(items) => items
             .iter()
             .map(|item| {
@@ -407,15 +586,19 @@ fn expand_value(
             .collect::<Result<Vec<_>>>()
             .map(Value::Array),
         Value::Object(object) => expand_object(object, context, depth, values, limits, deadline),
-        scalar => expand_scalar(scalar, active_property, context),
+        scalar => expand_scalar(scalar, active_property, context, values.profile),
     }
+}
+
+fn is_null_item(item: &Value) -> bool {
+    item.is_null() || item.get("@value").is_some_and(Value::is_null)
 }
 
 fn expand_object(
     object: &Map<String, Value>,
     context: &ActiveContext,
     depth: usize,
-    values: &mut usize,
+    values: &mut ExpansionBudget,
     limits: SemanticLimits,
     deadline: Deadline,
 ) -> Result<Value> {
@@ -435,6 +618,19 @@ fn expand_object(
                     .ok_or_else(|| error("INVALID_JSONLD", "@id must be a string"))?,
                 context,
             )?),
+            "@type"
+                if values.profile == ProcessingProfile::Typed
+                    && (object.contains_key("@value")
+                        || object
+                            .keys()
+                            .any(|k| context.terms.get(k).is_some_and(|t| t.iri == "@value"))) =>
+            {
+                if value.is_null() {
+                    Value::Null
+                } else {
+                    datatype::explicit_type(value, context, limits)?
+                }
+            }
             "@type" => expand_types(value, context)?,
             "@value" => {
                 if !value.is_string()
@@ -445,6 +641,15 @@ fn expand_object(
                     return Err(error("INVALID_JSONLD", "@value must be scalar"));
                 }
                 value.clone()
+            }
+            "@direction" if values.profile.uses_direction() => {
+                let text = value
+                    .as_str()
+                    .filter(|dir| direction::valid(dir))
+                    .ok_or_else(|| {
+                        error("INVALID_JSONLD", "value @direction must be ltr or rtl")
+                    })?;
+                Value::String(text.into())
             }
             "@language" => Value::String(
                 value
@@ -461,20 +666,70 @@ fn expand_object(
             }
             _ => {
                 let term = context.terms.get(key);
-                expand_value(value, context, term, depth + 1, values, limits, deadline)?
+                let container = term.and_then(|term| term.container.as_deref());
+                if values.profile.uses_containers()
+                    && container == Some("@language")
+                    && let Some(map) = value.as_object()
+                {
+                    let direction = (values.profile.uses_direction())
+                        .then(|| direction::effective(context, term))
+                        .flatten();
+                    values.language_map(map, direction, deadline)?
+                } else {
+                    let expanded =
+                        expand_value(value, context, term, depth + 1, values, limits, deadline)?;
+                    if values.profile.uses_containers() && container == Some("@graph") {
+                        let mut graphs = Vec::new();
+                        values.graph_items(expanded, deadline, &mut graphs)?;
+                        Value::Array(graphs)
+                    } else {
+                        expanded
+                    }
+                }
             }
         };
+        if values.profile.uses_flattening()
+            && !expanded_key.starts_with('@')
+            && (value.is_null() || is_null_item(&expanded_value))
+        {
+            continue;
+        }
         merge_expanded(&mut result, expanded_key, expanded_value)?;
     }
-    if result.contains_key("@value")
-        && result
-            .keys()
-            .any(|key| !matches!(key.as_str(), "@value" | "@type" | "@language"))
+    if values.profile == ProcessingProfile::Typed && result.get("@type").is_some_and(Value::is_null)
+    {
+        result.remove("@type");
+    }
+    if values.profile == ProcessingProfile::Typed
+        && result.contains_key("@value")
+        && result.contains_key("@type")
+        && result.contains_key("@language")
     {
         return Err(error(
             "INVALID_JSONLD",
-            "value objects may contain only @value, @type and @language",
+            "a typed literal cannot have a language",
         ));
+    }
+    if result.contains_key("@direction")
+        && (result.contains_key("@type")
+            || !result
+                .get("@value")
+                .is_some_and(|v| v.is_string() || v.is_null()))
+    {
+        return Err(error(
+            "INVALID_JSONLD",
+            "direction requires an untyped string literal",
+        ));
+    }
+    if result.contains_key("@value")
+        && result.keys().any(|key| {
+            !matches!(
+                key.as_str(),
+                "@value" | "@type" | "@language" | "@direction"
+            )
+        })
+    {
+        return Err(error("INVALID_JSONLD", "unsupported value object member"));
     }
     Ok(Value::Object(result.into_iter().collect()))
 }
@@ -483,6 +738,7 @@ fn expand_scalar(
     value: &Value,
     term: Option<&TermDefinition>,
     context: &ActiveContext,
+    profile: ProcessingProfile,
 ) -> Result<Value> {
     if let Some(term) = term
         && matches!(term.type_mapping.as_deref(), Some("@id" | "@vocab"))
@@ -501,15 +757,20 @@ fn expand_scalar(
     object.insert("@value".into(), value.clone());
     if let Some(datatype) = term.and_then(|definition| definition.type_mapping.as_ref()) {
         object.insert("@type".into(), Value::String(datatype.clone()));
-    } else if let Some(language) = term
-        .and_then(|definition| definition.language.as_ref())
-        .or(context.default_language.as_ref())
+    } else if let Some(language) = language::effective(context, term, profile)
         && value.is_string()
     {
         object.insert(
             "@language".into(),
             Value::String(language.to_ascii_lowercase()),
         );
+    }
+    if profile.uses_direction()
+        && value.is_string()
+        && !object.contains_key("@type")
+        && let Some(direction) = direction::effective(context, term)
+    {
+        object.insert("@direction".into(), Value::String(direction.into()));
     }
     Ok(Value::Object(object))
 }
@@ -915,8 +1176,34 @@ pub fn infer_document(
     limits: SemanticLimits,
     deadline: Deadline,
 ) -> Result<Vec<DerivedStatement>> {
-    deadline.check()?;
     let mut derived = BTreeMap::<String, DerivedStatement>::new();
+    walk_inference_candidates(document, ontology, limits, deadline, |candidate| {
+        let statement = build_derived_statement(candidate, ontology, limits)?;
+        derived
+            .entry(statement.statement_id.clone())
+            .or_insert(statement);
+        Ok(())
+    })?;
+    Ok(derived.into_values().collect())
+}
+
+pub(crate) struct InferenceCandidate<'a> {
+    pub(crate) subject: &'a str,
+    pub(crate) predicate: &'a str,
+    pub(crate) object: Value,
+    pub(crate) rule: &'static str,
+    pub(crate) premises: Vec<String>,
+}
+
+pub(crate) fn walk_inference_candidates(
+    document: &ProcessedDocument,
+    ontology: &CompiledOntology,
+    limits: SemanticLimits,
+    deadline: Deadline,
+    mut emit: impl FnMut(InferenceCandidate<'_>) -> Result<()>,
+) -> Result<usize> {
+    deadline.check()?;
+    let mut candidates = 0_usize;
     for node in &document.flattened {
         deadline.check()?;
         let object = node
@@ -929,25 +1216,22 @@ pub fn infer_document(
         let canonical_subject = ontology
             .same_as
             .get(subject)
-            .cloned()
-            .unwrap_or_else(|| subject.to_owned());
+            .map_or(subject, String::as_str);
         for explicit_type in string_values(object.get("@type"))? {
             if let Some(superclasses) = ontology.superclasses.get(explicit_type) {
                 for superclass in superclasses {
-                    insert_derived(
-                        &mut derived,
-                        &canonical_subject,
-                        RDF_TYPE,
-                        Value::String(superclass.clone()),
-                        "subclass",
-                        vec![fact_digest(
+                    admit_inference_candidate(&mut candidates, limits, deadline)?;
+                    emit(InferenceCandidate {
+                        subject: canonical_subject,
+                        predicate: RDF_TYPE,
+                        object: Value::String(superclass.clone()),
+                        rule: "subclass",
+                        premises: vec![fact_digest(
                             subject,
                             RDF_TYPE,
                             &Value::String(explicit_type.into()),
                         )?],
-                        ontology,
-                        limits,
-                    )?;
+                    })?;
                 }
             }
         }
@@ -962,46 +1246,40 @@ pub fn infer_document(
             let values = array_or_one(raw_values);
             if predicate != raw_predicate {
                 for value in &values {
-                    insert_derived(
-                        &mut derived,
-                        &canonical_subject,
+                    admit_inference_candidate(&mut candidates, limits, deadline)?;
+                    emit(InferenceCandidate {
+                        subject: canonical_subject,
                         predicate,
-                        (*value).clone(),
-                        "alias",
-                        vec![fact_digest(subject, raw_predicate, value)?],
-                        ontology,
-                        limits,
-                    )?;
+                        object: (*value).clone(),
+                        rule: "alias",
+                        premises: vec![fact_digest(subject, raw_predicate, value)?],
+                    })?;
                 }
             }
             if let Some(properties) = ontology.superproperties.get(predicate) {
                 for property in properties {
                     for value in &values {
-                        insert_derived(
-                            &mut derived,
-                            &canonical_subject,
-                            property,
-                            (*value).clone(),
-                            "subproperty",
-                            vec![fact_digest(subject, raw_predicate, value)?],
-                            ontology,
-                            limits,
-                        )?;
+                        admit_inference_candidate(&mut candidates, limits, deadline)?;
+                        emit(InferenceCandidate {
+                            subject: canonical_subject,
+                            predicate: property,
+                            object: (*value).clone(),
+                            rule: "subproperty",
+                            premises: vec![fact_digest(subject, raw_predicate, value)?],
+                        })?;
                     }
                 }
             }
             if let Some(domains) = ontology.domains.get(predicate) {
                 for domain in domains {
-                    insert_derived(
-                        &mut derived,
-                        &canonical_subject,
-                        RDF_TYPE,
-                        Value::String(domain.clone()),
-                        "domain",
-                        vec![fact_digest(subject, raw_predicate, raw_values)?],
-                        ontology,
-                        limits,
-                    )?;
+                    admit_inference_candidate(&mut candidates, limits, deadline)?;
+                    emit(InferenceCandidate {
+                        subject: canonical_subject,
+                        predicate: RDF_TYPE,
+                        object: Value::String(domain.clone()),
+                        rule: "domain",
+                        premises: vec![fact_digest(subject, raw_predicate, raw_values)?],
+                    })?;
                 }
             }
             if let Some(ranges) = ontology.ranges.get(predicate) {
@@ -1014,38 +1292,65 @@ pub fn infer_document(
                         continue;
                     };
                     for range in ranges {
-                        insert_derived(
-                            &mut derived,
-                            target,
-                            RDF_TYPE,
-                            Value::String(range.clone()),
-                            "range",
-                            vec![fact_digest(subject, raw_predicate, value)?],
-                            ontology,
-                            limits,
-                        )?;
+                        admit_inference_candidate(&mut candidates, limits, deadline)?;
+                        emit(InferenceCandidate {
+                            subject: target,
+                            predicate: RDF_TYPE,
+                            object: Value::String(range.clone()),
+                            rule: "range",
+                            premises: vec![fact_digest(subject, raw_predicate, value)?],
+                        })?;
                     }
                 }
             }
             deadline.check()?;
         }
     }
-    Ok(derived.into_values().collect())
+    Ok(candidates)
+}
+
+fn admit_inference_candidate(
+    candidates: &mut usize,
+    limits: SemanticLimits,
+    deadline: Deadline,
+) -> Result<()> {
+    *candidates = candidates
+        .checked_add(1)
+        .ok_or_else(|| error("ONTOLOGY_LIMIT", "inference candidate count overflow"))?;
+    if *candidates > limits.max_values {
+        return Err(error(
+            "ONTOLOGY_LIMIT",
+            "inference candidate work budget exceeded",
+        ));
+    }
+    deadline.check()
 }
 
 pub fn compile_projection(
     document: &Value,
     limits: SemanticLimits,
 ) -> Result<CompiledProjectionSet> {
+    compile_projection_at_deadline(document, limits, Deadline::unbounded())
+}
+
+pub(crate) fn compile_projection_at_deadline(
+    document: &Value,
+    limits: SemanticLimits,
+    deadline: Deadline,
+) -> Result<CompiledProjectionSet> {
+    deadline.check()?;
     validate_limits(document, limits)?;
+    deadline.check()?;
     let parsed: ProjectionDocument = serde_json::from_value(document.clone())
         .map_err(|err| error("INVALID_PROJECTION", err.to_string()))?;
+    deadline.check()?;
     if parsed.rules.len() > 1_024 {
         return Err(error("PROJECTION_LIMIT", "projection rule budget exceeded"));
     }
     let mut rules = parsed.rules;
     let mut rule_ids = BTreeSet::new();
     for rule in &mut rules {
+        deadline.check()?;
         validate_identifier(&rule.rule_id, "rule_id")?;
         validate_identifier(&rule.target_kind, "target_kind")?;
         if !rule_ids.insert(rule.rule_id.clone()) {
@@ -1062,6 +1367,7 @@ pub fn compile_projection(
         }
         let mut targets = BTreeSet::new();
         for field in &rule.fields {
+            deadline.check()?;
             if !matches!(field.source.as_str(), "@id" | "@type") {
                 validate_named_iri(&field.source, "projection source")?;
             }
@@ -1075,9 +1381,13 @@ pub fn compile_projection(
         }
         rule.fields.sort();
     }
+    deadline.check()?;
     rules.sort_by(|left, right| left.rule_id.cmp(&right.rule_id));
     let normalized = serde_json::json!({"rules": rules});
-    let digest = Digest::blake3(canonical_json(&normalized, limits)?.as_bytes());
+    deadline.check()?;
+    let canonical = canonical_json(&normalized, limits)?;
+    deadline.check()?;
+    let digest = Digest::blake3(canonical.as_bytes());
     Ok(CompiledProjectionSet {
         profile: PROJECTION_PROFILE.into(),
         digest,
@@ -1378,43 +1688,43 @@ fn inherit_property_constraints(
     Ok(output)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn insert_derived(
-    output: &mut BTreeMap<String, DerivedStatement>,
-    subject: &str,
-    predicate: &str,
-    object: Value,
-    rule: &str,
-    premises: Vec<String>,
+pub(crate) fn build_derived_statement(
+    candidate: InferenceCandidate<'_>,
     ontology: &CompiledOntology,
     limits: SemanticLimits,
-) -> Result<()> {
-    if output.len() >= limits.max_values {
-        return Err(error("ONTOLOGY_LIMIT", "derived statement budget exceeded"));
+) -> Result<DerivedStatement> {
+    if candidate.subject.starts_with("_:")
+        || candidate
+            .object
+            .get("@id")
+            .and_then(Value::as_str)
+            .is_some_and(|id| id.starts_with("_:"))
+    {
+        return Err(error(
+            "INVALID_ONTOLOGY_IRI",
+            "document-local blank nodes cannot identify derived statements",
+        ));
     }
     let identity = serde_json::json!({
-        "subject": subject,
-        "predicate": predicate,
-        "object": object,
-        "rule": rule,
-        "premises": premises,
+        "subject": candidate.subject,
+        "predicate": candidate.predicate,
+        "object": candidate.object,
+        "rule": candidate.rule,
+        "premises": candidate.premises,
         "ontology": ontology.digest,
     });
     let statement_id = digest_text(&Digest::blake3(
         canonical_json(&identity, limits)?.as_bytes(),
     ));
-    output
-        .entry(statement_id.clone())
-        .or_insert(DerivedStatement {
-            statement_id,
-            subject: subject.into(),
-            predicate: predicate.into(),
-            object,
-            rule: rule.into(),
-            premises,
-            ontology_digest: ontology.digest.clone(),
-        });
-    Ok(())
+    Ok(DerivedStatement {
+        statement_id,
+        subject: candidate.subject.into(),
+        predicate: candidate.predicate.into(),
+        object: candidate.object,
+        rule: candidate.rule.into(),
+        premises: candidate.premises,
+        ontology_digest: ontology.digest.clone(),
+    })
 }
 
 fn fact_digest(subject: &str, predicate: &str, object: &Value) -> Result<String> {
@@ -1565,320 +1875,6 @@ fn validate_identifier(value: &str, field: &str) -> Result<()> {
 
 fn digest_text(digest: &Digest) -> String {
     format!("{}:{}", digest.algorithm, digest.value)
-}
-
-pub fn compile_shapes(document: &Value, limits: SemanticLimits) -> Result<CompiledShapeSet> {
-    validate_limits(document, limits)?;
-    let mut shapes: Vec<NodeShape> = serde_json::from_value(
-        document
-            .get("shapes")
-            .cloned()
-            .ok_or_else(|| error("INVALID_SHAPE", "shape document requires shapes"))?,
-    )
-    .map_err(|error| StableError::new("INVALID_SHAPE", error.to_string()))?;
-    if shapes.is_empty() || shapes.len() > 1_024 {
-        return Err(error("SHAPE_LIMIT", "shape count must be within 1..1024"));
-    }
-    shapes.sort_by(|left, right| left.shape_id.cmp(&right.shape_id));
-    let mut ids = BTreeSet::new();
-    for shape in &mut shapes {
-        shape
-            .properties
-            .sort_by(|left, right| left.path.cmp(&right.path));
-        validate_shape(shape)?;
-        if !ids.insert(&shape.shape_id) {
-            return Err(error("INVALID_SHAPE", "shape IDs must be unique"));
-        }
-    }
-    let normalized = serde_json::json!({"shapes": shapes});
-    let canonical_document = canonical_json(&normalized, limits)?;
-    let shapes = serde_json::from_value(
-        normalized
-            .get("shapes")
-            .cloned()
-            .ok_or_else(|| error("INVALID_SHAPE", "normalized shapes are missing"))?,
-    )
-    .map_err(|error| StableError::new("INVALID_SHAPE", error.to_string()))?;
-    Ok(CompiledShapeSet {
-        profile: "cognivium-shape-core-1".into(),
-        shapes,
-        digest: Digest::blake3(canonical_document.as_bytes()),
-        canonical_document,
-    })
-}
-
-pub fn validate_node(
-    shapes: &CompiledShapeSet,
-    target: ShapeTarget,
-    node: &Value,
-    limits: SemanticLimits,
-    deadline: Deadline,
-) -> Result<ValidationReport> {
-    validate_limits(node, limits)?;
-    let object = node
-        .as_object()
-        .ok_or_else(|| error("INVALID_FOCUS_NODE", "focus node must be an object"))?;
-    let mut report = ValidationReport {
-        conforms: true,
-        checked_values: 0,
-        violations: Vec::new(),
-    };
-    for shape in shapes.shapes.iter().filter(|shape| shape.target == target) {
-        deadline.check()?;
-        if shape.closed {
-            let allowed: BTreeSet<_> = shape
-                .properties
-                .iter()
-                .map(|property| property.path.as_str())
-                .chain(shape.ignored_properties.iter().map(String::as_str))
-                .collect();
-            for key in object.keys().filter(|key| !allowed.contains(key.as_str())) {
-                add_violation(
-                    &mut report,
-                    shape,
-                    key,
-                    "closed",
-                    "property is not allowed by the closed shape",
-                );
-            }
-        }
-        for property in &shape.properties {
-            deadline.check()?;
-            let values = property_values(object.get(&property.path));
-            report.checked_values = report
-                .checked_values
-                .checked_add(values.len())
-                .ok_or_else(|| error("SHAPE_LIMIT", "checked value count overflow"))?;
-            if report.checked_values > limits.max_values {
-                return Err(error("SHAPE_LIMIT", "checked value budget exceeded"));
-            }
-            validate_property(&mut report, shape, property, &values);
-        }
-    }
-    report.conforms = report.violations.is_empty();
-    Ok(report)
-}
-
-fn validate_shape(shape: &NodeShape) -> Result<()> {
-    if shape.shape_id.trim().is_empty() || shape.shape_id.len() > 1_024 {
-        return Err(error(
-            "INVALID_SHAPE",
-            "shape_id must contain 1..1024 bytes",
-        ));
-    }
-    if shape.properties.len() > 4_096 {
-        return Err(error("SHAPE_LIMIT", "property shape count exceeded"));
-    }
-    let mut paths = BTreeSet::new();
-    for property in &shape.properties {
-        if property.path.is_empty()
-            || property.path.len() > 1_024
-            || property.path.contains('.')
-            || property.path.starts_with('@')
-        {
-            return Err(error(
-                "UNSUPPORTED_SHAPE_PATH",
-                "only direct property paths are supported",
-            ));
-        }
-        if !paths.insert(&property.path) {
-            return Err(error("INVALID_SHAPE", "property paths must be unique"));
-        }
-        if property
-            .min_count
-            .zip(property.max_count)
-            .is_some_and(|(min, max)| min > max)
-            || property
-                .min_length
-                .zip(property.max_length)
-                .is_some_and(|(min, max)| min > max)
-            || property
-                .min_inclusive
-                .zip(property.max_inclusive)
-                .is_some_and(|(min, max)| !min.is_finite() || !max.is_finite() || min > max)
-            || property
-                .min_inclusive
-                .is_some_and(|value| !value.is_finite())
-            || property
-                .max_inclusive
-                .is_some_and(|value| !value.is_finite())
-            || property.allowed_values.len() > 4_096
-            || property
-                .message
-                .as_ref()
-                .is_some_and(|value| value.len() > 4_096)
-        {
-            return Err(error(
-                "INVALID_SHAPE",
-                "property constraint is inconsistent",
-            ));
-        }
-    }
-    Ok(())
-}
-
-fn property_values(value: Option<&Value>) -> Vec<&Value> {
-    match value {
-        None | Some(Value::Null) => Vec::new(),
-        Some(Value::Array(values)) => values.iter().collect(),
-        Some(value) => vec![value],
-    }
-}
-
-fn validate_property(
-    report: &mut ValidationReport,
-    shape: &NodeShape,
-    property: &PropertyShape,
-    values: &[&Value],
-) {
-    if property.min_count.is_some_and(|min| values.len() < min) {
-        add_property_violation(report, shape, property, "min_count", "too few values");
-    }
-    if property.max_count.is_some_and(|max| values.len() > max) {
-        add_property_violation(report, shape, property, "max_count", "too many values");
-    }
-    for value in values {
-        if property
-            .datatype
-            .is_some_and(|datatype| !matches_datatype(value, datatype))
-        {
-            add_property_violation(
-                report,
-                shape,
-                property,
-                "datatype",
-                "value has wrong datatype",
-            );
-        }
-        if property
-            .node_kind
-            .is_some_and(|kind| !matches_node_kind(value, kind))
-        {
-            add_property_violation(
-                report,
-                shape,
-                property,
-                "node_kind",
-                "value has wrong node kind",
-            );
-        }
-        if property
-            .min_length
-            .is_some_and(|min| value.as_str().is_none_or(|text| text.chars().count() < min))
-        {
-            add_property_violation(report, shape, property, "min_length", "string is too short");
-        }
-        if property
-            .max_length
-            .is_some_and(|max| value.as_str().is_none_or(|text| text.chars().count() > max))
-        {
-            add_property_violation(report, shape, property, "max_length", "string is too long");
-        }
-        if property
-            .min_inclusive
-            .is_some_and(|min| value.as_f64().is_none_or(|number| number < min))
-        {
-            add_property_violation(
-                report,
-                shape,
-                property,
-                "min_inclusive",
-                "number is below minimum",
-            );
-        }
-        if property
-            .max_inclusive
-            .is_some_and(|max| value.as_f64().is_none_or(|number| number > max))
-        {
-            add_property_violation(
-                report,
-                shape,
-                property,
-                "max_inclusive",
-                "number is above maximum",
-            );
-        }
-        if !property.allowed_values.is_empty() && !property.allowed_values.contains(value) {
-            add_property_violation(
-                report,
-                shape,
-                property,
-                "in",
-                "value is not in the allowed set",
-            );
-        }
-    }
-    if property
-        .has_value
-        .as_ref()
-        .is_some_and(|required| !values.contains(&required))
-    {
-        add_property_violation(
-            report,
-            shape,
-            property,
-            "has_value",
-            "required value is missing",
-        );
-    }
-}
-
-fn matches_datatype(value: &Value, datatype: ValueDatatype) -> bool {
-    match datatype {
-        ValueDatatype::String => value.is_string(),
-        ValueDatatype::Integer => value.as_i64().is_some() || value.as_u64().is_some(),
-        ValueDatatype::Number => value.is_number(),
-        ValueDatatype::Boolean => value.is_boolean(),
-        ValueDatatype::Object => value.is_object(),
-        ValueDatatype::Array => value.is_array(),
-        ValueDatatype::Iri => value.as_str().is_some_and(is_absolute_iri),
-    }
-}
-
-fn matches_node_kind(value: &Value, kind: NodeKind) -> bool {
-    let iri = value.as_str().is_some_and(is_absolute_iri)
-        || value
-            .as_object()
-            .and_then(|object| object.get("@id"))
-            .and_then(Value::as_str)
-            .is_some_and(is_absolute_iri);
-    match kind {
-        NodeKind::Iri => iri,
-        NodeKind::Literal => !iri && !value.is_object() && !value.is_array(),
-        NodeKind::IriOrLiteral => iri || (!value.is_object() && !value.is_array()),
-    }
-}
-
-fn add_property_violation(
-    report: &mut ValidationReport,
-    shape: &NodeShape,
-    property: &PropertyShape,
-    constraint: &str,
-    fallback: &str,
-) {
-    add_violation(
-        report,
-        shape,
-        &property.path,
-        constraint,
-        property.message.as_deref().unwrap_or(fallback),
-    );
-}
-
-fn add_violation(
-    report: &mut ValidationReport,
-    shape: &NodeShape,
-    path: &str,
-    constraint: &str,
-    message: &str,
-) {
-    report.violations.push(ValidationViolation {
-        shape_id: shape.shape_id.clone(),
-        path: path.into(),
-        constraint: constraint.into(),
-        severity: "violation".into(),
-        message: message.into(),
-    });
 }
 
 fn validate_limits(value: &Value, limits: SemanticLimits) -> Result<usize> {
@@ -2046,6 +2042,15 @@ fn validate_term_name(term: &str) -> Result<()> {
 
 fn is_security_term(term: &str) -> bool {
     matches!(term, "tenant_id" | "security_labels" | "acl" | "purpose")
+}
+
+fn valid_named_iri(path: &str) -> bool {
+    is_absolute_iri(path)
+        && !path.chars().any(|ch| {
+            ch.is_whitespace()
+                || ch.is_control()
+                || matches!(ch, '<' | '>' | '"' | '{' | '}' | '|' | '\\' | '^' | '`')
+        })
 }
 
 fn is_absolute_iri(value: &str) -> bool {
@@ -2229,6 +2234,25 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn shape_direct_paths_distinguish_iri_dots_from_nested_local_paths() {
+        let document = |path| {
+            serde_json::json!({"shapes":[{"shape_id":"s","target":"observation",
+            "properties":[{"path":path,"min_count":1}]}]})
+        };
+        for path in ["name", "https://schema.example/name", "urn:vocab:full.name"] {
+            assert!(compile_shapes(&document(path), SemanticLimits::default()).is_ok());
+        }
+        for path in ["parent.name", "urn:vocab:a b.c", "@not.a.property"] {
+            assert_eq!(
+                compile_shapes(&document(path), SemanticLimits::default())
+                    .unwrap_err()
+                    .code,
+                "UNSUPPORTED_SHAPE_PATH"
+            );
+        }
     }
 
     #[test]

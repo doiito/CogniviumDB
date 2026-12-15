@@ -21,72 +21,28 @@ impl Database {
         if let Some(response) = self.integration_replay(tenant, idempotency_key)? {
             return Ok(response);
         }
+        let deadline = Deadline::after(Duration::from_secs(30));
         let state = self.state.read().map_err(lock_error)?;
-        for provenance_id in &request.provenance_ids {
-            if state
-                .resource
-                .provenance
-                .get(provenance_id)
-                .is_none_or(|item| item.tenant_id != tenant)
-            {
-                return Err(Error::InvalidInput(
-                    "memory provenance reference does not exist in tenant".into(),
-                ));
-            }
-        }
         let id = request
             .id
             .clone()
             .unwrap_or_else(|| resource_id(tenant, "memory"));
-        if state
-            .resource
-            .memories
-            .get(&id)
-            .is_some_and(|item| item.tenant_id != tenant)
-        {
-            return Err(Error::NotFound);
-        }
-        let existing = state
-            .resource
-            .memories
-            .get(&id)
-            .filter(|item| item.tenant_id == tenant);
-        let version = match (existing, request.expected_version) {
-            (None, None) => 1,
-            (Some(item), Some(expected)) if !item.deleted && item.version == expected => {
-                expected + 1
-            }
-            (None, Some(_)) => return Err(Error::NotFound),
-            _ => return Err(Error::Conflict("memory expected_version mismatch".into())),
-        };
         let seq = next_sequence(&state)?;
+        let plan = memory_authority::plan_upsert(&state, tenant, id, request, seq)?;
         drop(state);
-        let memory = MemoryRecord {
-            id: id.clone(),
-            tenant_id: tenant.to_owned(),
-            kind: request.kind,
-            agent_id: request.agent_id.clone(),
-            content: request.content.clone(),
-            text: request.text.clone(),
-            source_digest: request.source_digest.clone(),
-            provenance_ids: request.provenance_ids.clone(),
-            event_time: request.event_time,
-            expires_at: request.expires_at,
-            version,
-            system_from: seq,
-            system_to: None,
-            deleted: false,
-            derivation: None,
-        };
-        self.commit_integration(
+        self.commit_integration_as_with_request_digest(
             tenant,
             idempotency_key,
-            IntegrationOperation::UpsertMemory { memory },
-            "memory.upsert",
-            "memory.changed",
-            &id,
-            version,
+            plan.operation,
+            plan.action,
+            plan.event_type,
+            &plan.id,
+            plan.version,
+            tenant,
+            None,
+            Some(deadline),
         )
+        .map(|(response, _)| response)
     }
 
     pub fn memories(&self, tenant: &str, agent_id: Option<&str>) -> Result<Vec<MemoryRecord>> {
@@ -213,30 +169,31 @@ impl Database {
                 selected.insert(id, memory);
             }
         } else {
-            for memory in &state.resource.memory_versions {
-                if memory.tenant_id != tenant {
-                    continue;
-                }
-                examined = examined.saturating_add(1);
-                if examined > request.max_candidates {
-                    return Err(memory_candidate_budget());
-                }
-                if examined & 63 == 0 && started.elapsed() >= deadline {
-                    return Err(Error::DeadlineExceeded);
-                }
-                if memory.system_from <= snapshot
-                    && memory.system_to.is_none_or(|end| snapshot < end)
-                    && selected.insert(memory.id.clone(), memory).is_some()
-                {
-                    return Err(Error::Corruption {
-                        offset: 0,
-                        reason: format!(
-                            "memory {} has overlapping versions at snapshot {snapshot}",
-                            memory.id
-                        ),
-                    });
-                }
-            }
+            examined = memory_authority::visit_authority_versions(
+                &state,
+                tenant,
+                snapshot,
+                request.max_candidates,
+                || {
+                    if started.elapsed() >= deadline {
+                        Err(Error::DeadlineExceeded)
+                    } else {
+                        Ok(())
+                    }
+                },
+                |memory| {
+                    if selected.insert(memory.id.clone(), memory).is_some() {
+                        return Err(Error::Corruption {
+                            offset: 0,
+                            reason: format!(
+                                "memory {} has overlapping versions at snapshot {snapshot}",
+                                memory.id
+                            ),
+                        });
+                    }
+                    Ok(())
+                },
+            )?;
         }
 
         let mut expired_filtered = 0_usize;
@@ -344,35 +301,24 @@ impl Database {
         if let Some(response) = self.integration_replay(tenant, idempotency_key)? {
             return Ok(response);
         }
+        let deadline = Deadline::after(Duration::from_secs(30));
         let state = self.state.read().map_err(lock_error)?;
-        let current = state
-            .resource
-            .memories
-            .get(id)
-            .filter(|item| item.tenant_id == tenant && !item.deleted)
-            .cloned()
-            .ok_or(Error::NotFound)?;
-        if current.version != request.expected_version {
-            return Err(Error::Conflict("memory expected_version mismatch".into()));
-        }
         let seq = next_sequence(&state)?;
+        let plan = memory_authority::plan_delete(&state, tenant, id, request, seq)?;
         drop(state);
-        let memory = MemoryRecord {
-            version: current.version + 1,
-            system_from: seq,
-            system_to: None,
-            deleted: true,
-            ..current
-        };
-        self.commit_integration(
+        self.commit_integration_as_with_request_digest(
             tenant,
             idempotency_key,
-            IntegrationOperation::DeleteMemory { memory },
-            "memory.delete",
-            "memory.deleted",
-            id,
-            request.expected_version + 1,
+            plan.operation,
+            plan.action,
+            plan.event_type,
+            &plan.id,
+            plan.version,
+            tenant,
+            None,
+            Some(deadline),
         )
+        .map(|(response, _)| response)
     }
 }
 

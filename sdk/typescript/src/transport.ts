@@ -68,6 +68,7 @@ export class TransportResponse {
 
 export interface Transport {
   execute(request: TransportRequest): Promise<TransportResponse>;
+  close?(): void;
 }
 
 export type FetchImplementation = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;

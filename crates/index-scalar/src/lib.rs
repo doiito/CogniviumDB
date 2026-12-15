@@ -3,7 +3,10 @@
 mod candidate_collector;
 mod memory;
 mod prefix;
+mod snapshot;
 mod temporal;
+
+pub use snapshot::{PERSISTENT_SCALAR_SNAPSHOT_PROVIDER, PersistentScalarSnapshotProvider};
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Bound;
@@ -134,13 +137,13 @@ impl Index for ScalarIndex {
             ));
         }
         let ids: Vec<String> = match query {
-            IndexQuery::Exact { field, value, .. } => data
-                .exact
-                .get(&(tenant.to_owned(), field.clone(), value.clone()))
-                .into_iter()
-                .flatten()
-                .cloned()
-                .collect(),
+            IndexQuery::Exact { field, value, .. } => {
+                let posting = data
+                    .exact
+                    .get(&(tenant.to_owned(), field.clone(), value.clone()));
+                budget.ensure_candidates(posting.map_or(0, BTreeSet::len))?;
+                posting.into_iter().flatten().cloned().collect()
+            }
             IndexQuery::Range {
                 field,
                 lower,
@@ -152,10 +155,10 @@ impl Index for ScalarIndex {
                 &data.ordered,
                 tenant,
                 field,
-                lower.as_ref(),
-                upper.as_ref(),
-                *include_lower,
-                *include_upper,
+                (lower.as_ref(), *include_lower),
+                (upper.as_ref(), *include_upper),
+                limit,
+                budget,
             )?,
             IndexQuery::Prefix { field, prefix, .. } => {
                 prefix::candidates(&data.ordered, tenant, field, prefix, limit, budget)?
@@ -571,10 +574,10 @@ fn ordered_range_ids(
     index: &BTreeMap<OrderedFieldKey, BTreeMap<OrderedScalar, BTreeSet<String>>>,
     tenant: &str,
     field: &str,
-    lower: Option<&OrderedScalar>,
-    upper: Option<&OrderedScalar>,
-    include_lower: bool,
-    include_upper: bool,
+    (lower, include_lower): (Option<&OrderedScalar>, bool),
+    (upper, include_upper): (Option<&OrderedScalar>, bool),
+    limit: usize,
+    budget: &ResourceBudget,
 ) -> Result<Vec<String>> {
     let value_type = lower.or(upper).ok_or_else(|| {
         StableError::new(
@@ -596,6 +599,10 @@ fn ordered_range_ids(
     }) {
         return Ok(Vec::new());
     }
+    let mut collector = candidate_collector::SortedPostingCollector::new(limit, budget)?;
+    if !collector.accepts_candidates() {
+        return Ok(Vec::new());
+    }
     let Some(postings) = index.get(&(tenant.to_owned(), field.to_owned())) else {
         return Ok(Vec::new());
     };
@@ -613,11 +620,14 @@ fn ordered_range_ids(
             Bound::Excluded(value)
         }
     });
-    Ok(postings
-        .range((lower_bound, upper_bound))
-        .filter(|(value, _)| value.same_type(value_type))
-        .flat_map(|(_, ids)| ids.iter().cloned())
-        .collect())
+    for (value, ids) in postings.range((lower_bound, upper_bound)) {
+        if value.same_type(value_type) {
+            collector.offer_posting(ids, budget)?;
+        } else {
+            budget.check_deadline()?;
+        }
+    }
+    collector.finish(budget)
 }
 
 fn ordered_scalar_size(value: &OrderedScalar) -> usize {
@@ -629,6 +639,8 @@ fn ordered_scalar_size(value: &OrderedScalar) -> usize {
 
 #[cfg(test)]
 mod tests {
+    mod bounded_scalar;
+
     use std::time::Duration;
 
     use cognivium_common::{Deadline, ResourceBudget};

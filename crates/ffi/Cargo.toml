@@ -11,9 +11,14 @@ name = "cognivium_ffi"
 crate-type = ["cdylib", "staticlib", "rlib"]
 
 [dependencies]
+arrow-array = { version = "=60.0.0", features = ["ffi"] }
+arrow-data = { version = "=60.0.0", features = ["ffi"] }
+arrow-schema = { version = "=60.0.0", features = ["ffi"] }
 cogniviumdb = { path = "../.." }
+libc = "0.2.175"
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.151"
+serde_json.workspace = true
+zeroize = "1.9.0"
 
 [dev-dependencies]
 tempfile = "3.27.0"

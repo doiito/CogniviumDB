@@ -80,6 +80,15 @@ pub trait RetentionOpenAlgorithm: Send + std::fmt::Debug {
 pub trait RetentionGenerationFactory: Send + Sync + std::fmt::Debug {
     fn provider_id(&self) -> &ProviderId;
     fn shares_parent_memory(&self, memory: &SharedMemoryBudget) -> bool;
+    /// Pure, identity-free normalization for exact public idempotency. The
+    /// registry prepays two bounded output buffers; larger private metadata
+    /// must reserve the same parent. No I/O. Default never guesses equivalence.
+    fn canonicalize_options(&self, _options: &[u8], _deadline: Deadline) -> Result<Vec<u8>> {
+        Err(cognivium_common::StableError::new(
+            "RETENTION_OPTIONS_UNSUPPORTED",
+            "retention factory does not support canonical public options",
+        ))
+    }
     /// Static validation precedes governed source profiling; preparation must
     /// not create scratch or final artifacts.
     fn prepare_build(

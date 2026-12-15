@@ -1,21 +1,30 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
+use zeroize::Zeroizing;
 
 use crate::failure::Failure;
 use crate::types::MAX_INFLIGHT_INPUT_BYTES;
 
 static INFLIGHT_BYTES: AtomicUsize = AtomicUsize::new(0);
 
-#[derive(Debug)]
 pub(crate) struct OwnedInput {
-    bytes: Vec<u8>,
+    bytes: Zeroizing<Vec<u8>>,
     _permit: InputPermit,
+}
+
+impl std::fmt::Debug for OwnedInput {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("OwnedInput")
+            .field("bytes", &"[REDACTED]")
+            .finish_non_exhaustive()
+    }
 }
 
 impl OwnedInput {
     pub fn copy_from(input: &[u8]) -> Result<Self, Failure> {
         let permit = InputPermit::acquire(input.len())?;
         Ok(Self {
-            bytes: input.to_vec(),
+            bytes: Zeroizing::new(input.to_vec()),
             _permit: permit,
         })
     }

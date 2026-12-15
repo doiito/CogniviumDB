@@ -8,6 +8,9 @@ use cognivium_recovery_pack_local::{
 use cognivium_resource_governor::{DeviceIoGovernor, IoContext};
 use cognivium_wal::WalRetentionAnchor;
 
+#[allow(dead_code)] // Internal until v4 WAL retention publication consumes this binding.
+pub(super) mod encrypted_anchor;
+
 pub(super) const PROVIDER: &str = "cognivium.recovery-pack.local.v1";
 const DIRECTORY: &str = "recovery";
 
@@ -148,7 +151,7 @@ pub(super) fn publish(
 }
 
 pub(super) fn provider_error(error: StableError) -> Error {
-    if error.code == "DEVICE_CAPACITY" || (error.retryable && error.code.starts_with("IO_")) {
+    if error.retryable || error.code == "DEVICE_CAPACITY" {
         Error::Backpressure {
             code: error.code,
             message: error.message,

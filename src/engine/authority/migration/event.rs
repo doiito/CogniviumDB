@@ -30,6 +30,21 @@ pub(super) struct ObservationExpirationEvent {
     pub(super) expected_policy_version: u32,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct MemoryExpirationEvent {
+    pub(super) tenant_id: String,
+    pub(super) cutoff: TimestampMillis,
+    pub(super) transition: MemoryExpiryTransition,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct IdentityAssertion {
+    pub target: identity::IdentityEvent,
+    pub label_commit: u64,
+}
+
 #[derive(Debug, Clone)]
 pub(super) enum MigrationEvent {
     Resource(ResourceObject),
@@ -39,6 +54,10 @@ pub(super) enum MigrationEvent {
     Claim(Claim),
     ClaimTransition(ClaimTransitionEvent),
     Contradiction(ContradictionRelation),
+    Memory(MemoryRecord),
+    MemoryExpiration(MemoryExpirationEvent),
+    Identity(identity::IdentityEvent),
+    IdentityAssertion(IdentityAssertion),
 }
 
 impl MigrationEvent {
@@ -49,6 +68,9 @@ impl MigrationEvent {
             Self::Evidence(_) => 3,
             Self::Claim(_) | Self::ClaimTransition(_) => 4,
             Self::Contradiction(_) => 5,
+            Self::Identity(_) => 6,
+            Self::IdentityAssertion(_) => 6,
+            Self::Memory(_) | Self::MemoryExpiration(_) => 7,
         }
     }
 
@@ -61,6 +83,10 @@ impl MigrationEvent {
             Self::Claim(value) => value.system_from,
             Self::ClaimTransition(_) => 0,
             Self::Contradiction(value) => value.system_from,
+            Self::Memory(value) => value.system_from,
+            Self::MemoryExpiration(_) => 0,
+            Self::Identity(value) => value.identity.commit_seq,
+            Self::IdentityAssertion(value) => value.label_commit,
         }
     }
 
@@ -73,6 +99,10 @@ impl MigrationEvent {
             Self::Claim(value) => (&value.tenant_id, &value.id),
             Self::ClaimTransition(value) => (&value.tenant_id, &value.claim_id),
             Self::Contradiction(value) => (&value.tenant_id, &value.id),
+            Self::Memory(value) => (&value.tenant_id, &value.id),
+            Self::MemoryExpiration(value) => (&value.tenant_id, &value.transition.memory_id),
+            Self::Identity(value) => (&value.tenant, &value.id),
+            Self::IdentityAssertion(value) => (&value.target.tenant, &value.target.id),
         }
     }
 
@@ -85,6 +115,10 @@ impl MigrationEvent {
             Self::Claim(value) => Ok(serde_json::to_vec(value)?),
             Self::ClaimTransition(value) => Ok(serde_json::to_vec(value)?),
             Self::Contradiction(value) => Ok(serde_json::to_vec(value)?),
+            Self::Memory(value) => Ok(serde_json::to_vec(value)?),
+            Self::MemoryExpiration(value) => Ok(serde_json::to_vec(value)?),
+            Self::Identity(value) => Ok(serde_json::to_vec(value)?),
+            Self::IdentityAssertion(value) => Ok(serde_json::to_vec(value)?),
         }
     }
 
@@ -97,8 +131,23 @@ impl MigrationEvent {
             Self::Claim(value) => canonical_body_len(value)?,
             Self::ClaimTransition(value) => canonical_body_len(value)?,
             Self::Contradiction(value) => canonical_body_len(value)?,
+            Self::Memory(value) => canonical_body_len(value)?,
+            Self::MemoryExpiration(value) => canonical_body_len(value)?,
+            Self::Identity(value) => canonical_body_len(value)?,
+            Self::IdentityAssertion(value) => canonical_body_len(value)?,
         };
         usize::try_from(bytes).map_err(|_| corrupt_message("migration event body exceeds usize"))
+    }
+
+    fn identity_hash(&self) -> Result<[u8; 32]> {
+        match self {
+            Self::Identity(value) => value.digest(),
+            Self::IdentityAssertion(value) => value.target.digest(),
+            _ => {
+                let (tenant, id) = self.identity();
+                Ok(identity_digest(tenant, id))
+            }
+        }
     }
 }
 
@@ -199,12 +248,23 @@ pub(super) fn decode(record: &SortRecord) -> Result<(u64, MigrationEvent)> {
         3 => MigrationEvent::Evidence(decode_body(body)?),
         4 if body.first() == Some(&b'{') => decode_claim_event(body)?,
         5 => MigrationEvent::Contradiction(decode_body(body)?),
+        7 => decode_memory_event(body)?,
+        6 => {
+            let value: serde_json::Value = serde_json::from_slice(body).map_err(json_corruption)?;
+            if value.get("label_commit").is_some() {
+                MigrationEvent::IdentityAssertion(
+                    serde_json::from_value(value).map_err(json_corruption)?,
+                )
+            } else {
+                MigrationEvent::Identity(serde_json::from_value(value).map_err(json_corruption)?)
+            }
+        }
         _ => return Err(corrupt_message("migration event kind is unknown")),
     };
     let (tenant, id) = event.identity();
     if tenant.is_empty()
         || id.is_empty()
-        || key[1..33] != identity_digest(tenant, id)
+        || key[1..33] != event.identity_hash()?
         || event.sequence() != 0 && event.sequence() != seq
     {
         return Err(corrupt_message(
@@ -212,6 +272,19 @@ pub(super) fn decode(record: &SortRecord) -> Result<(u64, MigrationEvent)> {
         ));
     }
     Ok((seq, event))
+}
+
+fn decode_memory_event(body: &[u8]) -> Result<MigrationEvent> {
+    let value: serde_json::Value = serde_json::from_slice(body).map_err(json_corruption)?;
+    if value.get("transition").is_some() {
+        Ok(MigrationEvent::MemoryExpiration(
+            serde_json::from_value(value).map_err(json_corruption)?,
+        ))
+    } else {
+        Ok(MigrationEvent::Memory(
+            serde_json::from_value(value).map_err(json_corruption)?,
+        ))
+    }
 }
 
 fn decode_claim_event(body: &[u8]) -> Result<MigrationEvent> {
@@ -285,7 +358,7 @@ pub(super) fn encode(event: MigrationEvent, seq: u64) -> Result<SortRecord> {
     key.try_reserve_exact(EVENT_KEY_BYTES)
         .map_err(|_| corrupt_message("migration event key allocation failed"))?;
     key.push(kind);
-    key.extend_from_slice(&identity_digest(tenant, id));
+    key.extend_from_slice(&event.identity_hash()?);
     key.extend_from_slice(&seq.to_be_bytes());
     SortRecord::new(key, value).map_err(integration_corruption)
 }
@@ -405,13 +478,61 @@ fn visit_record_events(
             _ => {}
         },
         DurableRecord::Integration(record) => {
-            if let IntegrationOperation::UpsertResource { object }
-            | IntegrationOperation::DeleteResource { object } = &record.operation
+            if let IntegrationOperation::CreateLabeledResource { object, .. }
+            | IntegrationOperation::UpsertResource { object }
+            | IntegrationOperation::DeleteResource { object }
+            | IntegrationOperation::WriteAuthorizedResource { object, .. } = &record.operation
             {
                 sink(MigrationEvent::Resource(object.clone()), seq)?;
             }
+            match &record.operation {
+                IntegrationOperation::UpsertMemory { memory }
+                | IntegrationOperation::DeleteMemory { memory } => {
+                    sink(MigrationEvent::Memory(memory.clone()), seq)?;
+                }
+                IntegrationOperation::ExpireMemoryBatch { batch } => {
+                    memory_ttl::validate_batch_envelope(record)?;
+                    for transition in &batch.transitions {
+                        sink(
+                            MigrationEvent::MemoryExpiration(MemoryExpirationEvent {
+                                tenant_id: record.tenant_id.clone(),
+                                cutoff: batch.cutoff,
+                                transition: transition.clone(),
+                            }),
+                            seq,
+                        )?;
+                    }
+                }
+                IntegrationOperation::ConsolidateMemory { memory, .. } => {
+                    sink(MigrationEvent::Memory(memory.as_ref().clone()), seq)?;
+                }
+                _ => {}
+            }
         }
     }
+    if let DurableRecord::Integration(record) = record
+        && let IntegrationOperation::UpdateObjectLabels { application: app } = &record.operation
+    {
+        sink(
+            MigrationEvent::IdentityAssertion(IdentityAssertion {
+                target: identity::IdentityEvent {
+                    tenant: record.tenant_id.clone(),
+                    id: app.value.target.id.clone(),
+                    identity: identity::ObjectIdentity {
+                        kind: app.value.target.kind,
+                        version: app.value.object_version,
+                        commit_seq: app.value.object_commit,
+                        deleted: false,
+                    },
+                },
+                label_commit: seq,
+            }),
+            seq,
+        )?;
+    }
+    identity::visit(record, &mut |event| {
+        sink(MigrationEvent::Identity(event), seq)
+    })?;
     Ok(())
 }
 
@@ -528,6 +649,7 @@ mod tests {
                 outcome: "rejected".into(),
                 timestamp: 3,
                 commit_seq: 3,
+                hook: None,
             },
             outbox: OutboxEvent {
                 id: "outbox:batch-migration".into(),
@@ -536,6 +658,7 @@ mod tests {
                 aggregate_id,
                 commit_seq: 3,
                 created_at: 3,
+                hook: None,
             },
         }));
         let mut encoded = Vec::new();
@@ -544,7 +667,7 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        assert_eq!(encoded.len(), 2);
+        assert_eq!(encoded.len(), 4);
         let decoded = encoded
             .iter()
             .map(decode)
@@ -555,7 +678,11 @@ mod tests {
             .iter()
             .map(|(_, event)| event.identity().1)
             .collect::<Vec<_>>();
-        assert_eq!(ids, ["claim-1", "claim-2"]);
+        assert_eq!(ids, ["claim-1", "claim-2", "claim-1", "claim-2"]);
+        assert!(matches!(decoded[0].1, MigrationEvent::ClaimTransition(_)));
+        assert!(matches!(decoded[1].1, MigrationEvent::ClaimTransition(_)));
+        assert!(matches!(decoded[2].1, MigrationEvent::Identity(_)));
+        assert!(matches!(decoded[3].1, MigrationEvent::Identity(_)));
     }
 
     #[test]
@@ -569,5 +696,34 @@ mod tests {
             panic!("decoded the wrong migration event kind");
         };
         assert_eq!(decoded, relation);
+    }
+
+    #[test]
+    fn memory_expiration_event_round_trips_without_copying_memory_content() {
+        let expiration = MemoryExpirationEvent {
+            tenant_id: "tenant-a".into(),
+            cutoff: 20,
+            transition: MemoryExpiryTransition {
+                memory_id: "memory-1".into(),
+                expected_version: 3,
+                expected_expires_at: 20,
+            },
+        };
+        let encoded = encode(MigrationEvent::MemoryExpiration(expiration.clone()), 9).unwrap();
+        assert_eq!(encoded.key()[0], 7);
+        assert!(
+            !encoded
+                .value()
+                .windows(b"content".len())
+                .any(|window| window == b"content")
+        );
+        let (sequence, decoded) = decode(&encoded).unwrap();
+        assert_eq!(sequence, 9);
+        let MigrationEvent::MemoryExpiration(decoded) = decoded else {
+            panic!("decoded the wrong migration event kind");
+        };
+        assert_eq!(decoded.tenant_id, expiration.tenant_id);
+        assert_eq!(decoded.cutoff, expiration.cutoff);
+        assert_eq!(decoded.transition, expiration.transition);
     }
 }

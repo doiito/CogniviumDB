@@ -61,6 +61,13 @@ pub fn plan_locator_scratch(
             "retention data plan is invalid for locator scratch",
         ));
     }
+    locator_scratch_for_page_count(data.page_count, config)
+}
+
+pub(super) fn locator_scratch_for_page_count(
+    pages: u64,
+    config: LocatorScratchConfig,
+) -> Result<LocatorScratchPlan> {
     let maximum_entry = ENTRY_FIXED_BYTES
         .checked_add(
             MAX_KEY_BYTES
@@ -71,8 +78,7 @@ pub fn plan_locator_scratch(
     let per_locator = BLOCK_HEADER_BYTES
         .checked_add(maximum_entry)
         .ok_or_else(|| limit("retention locator scratch per-page bound overflow"))?;
-    let payload = data
-        .page_count
+    let payload = pages
         .checked_mul(
             u64::try_from(per_locator)
                 .map_err(|_| limit("retention locator scratch bound exceeds u64"))?,

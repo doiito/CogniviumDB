@@ -1,5 +1,6 @@
 mod config;
 mod model;
+mod publication;
 pub(crate) mod state;
 mod store;
 

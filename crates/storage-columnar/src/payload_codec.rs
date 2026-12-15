@@ -1,4 +1,6 @@
 //! Shared page validation for eager and deferred materialization.
+use std::borrow::Cow;
+
 use cognivium_common::{Result, StableError, checksum};
 use cognivium_page_codec::{BUILTIN_CODEC_VERSION, CODEC_RAW, PageCodecDecoderPool, PageCodecKey};
 #[cfg(test)]
@@ -23,13 +25,15 @@ pub(crate) struct PageDescriptor {
     pub decoded_crc32: u32,
 }
 
-pub(crate) fn decode_checked_accounted(
-    encoded: &[u8],
+/// Raw pages can be appended directly from the validated source. The returned
+/// slice cannot outlive that source. Decompressed pages own their output.
+pub(crate) fn decode_checked_accounted<'a>(
+    encoded: &'a [u8],
     page: PageDescriptor,
     limits: &ColumnarLimits,
     decoders: &mut PageCodecDecoderPool,
     usage: &mut PayloadCodecUsage,
-) -> Result<Vec<u8>> {
+) -> Result<Cow<'a, [u8]>> {
     if page.codec_id == PAGE_CODEC_RAW {
         usage.raw_pages = usage.raw_pages.saturating_add(1);
     } else {
@@ -98,17 +102,18 @@ pub(crate) fn decode_checked(
         decoders,
         &mut PayloadCodecUsage::default(),
     )
+    .map(Cow::into_owned)
 }
 
-// Byte decoding only. Callers reading storage use decode_checked, not this helper.
-fn decode_payload_page(
-    encoded: &[u8],
+// Storage callers use decode_checked_accounted for checksum validation.
+fn decode_payload_page<'a>(
+    encoded: &'a [u8],
     decoded_len: usize,
     codec_id: u16,
     codec_version: u16,
     limits: &ColumnarLimits,
     decoders: &mut PageCodecDecoderPool,
-) -> Result<Vec<u8>> {
+) -> Result<Cow<'a, [u8]>> {
     if codec_id == PAGE_CODEC_RAW && codec_version != PAGE_CODEC_VERSION {
         return Err(StableError::new(
             "INCOMPATIBLE_FORMAT",
@@ -125,17 +130,19 @@ fn decode_payload_page(
         return Err(limit("v3 payload page expansion exceeds configured limits"));
     }
     let decoded = match codec_id {
-        PAGE_CODEC_RAW if encoded.len() == decoded_len => encoded.to_vec(),
+        PAGE_CODEC_RAW if encoded.len() == decoded_len => Cow::Borrowed(encoded),
         PAGE_CODEC_RAW => return Err(corrupt("v3 raw payload page length is invalid")),
-        _ => decoders
-            .decode(
-                PageCodecKey::new(codec_id, codec_version),
-                encoded,
-                decoded_len,
-                limits.payload_page_bytes,
-                limits.max_page_expansion_ratio,
-            )
-            .map_err(codec_error)?,
+        _ => Cow::Owned(
+            decoders
+                .decode(
+                    PageCodecKey::new(codec_id, codec_version),
+                    encoded,
+                    decoded_len,
+                    limits.payload_page_bytes,
+                    limits.max_page_expansion_ratio,
+                )
+                .map_err(codec_error)?,
+        ),
     };
     if decoded.len() != decoded_len {
         return Err(corrupt("v3 decoded payload page length is invalid"));
@@ -165,7 +172,7 @@ fn codec_error(error: StableError) -> StableError {
     }
 }
 
-fn recorded_error(usage: &mut PayloadCodecUsage, error: StableError) -> Result<Vec<u8>> {
+fn recorded_error<T>(usage: &mut PayloadCodecUsage, error: StableError) -> Result<T> {
     usage.errors = usage.errors.saturating_add(1);
     Err(error)
 }

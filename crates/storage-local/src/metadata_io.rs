@@ -163,6 +163,15 @@ pub(crate) fn file_metadata(
     metadata_operation(governor, context, || file.metadata())
 }
 
+/// Query the borrowed original backing under this operation's metadata budget.
+pub(crate) fn physical_metadata(
+    input: &dyn cognivium_common::positioned_io::PositionedRead,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+) -> Result<Metadata> {
+    metadata_operation(governor, context, || input.physical_metadata())
+}
+
 pub(crate) fn open_read(
     path: &Path,
     governor: &DeviceIoGovernor,
@@ -177,6 +186,36 @@ pub(crate) fn create_dir_all(
     context: IoContext,
 ) -> Result<()> {
     metadata_operation(governor, context, || fs::create_dir_all(path))
+}
+
+/// Atomic no-overwrite move; unsupported platforms never emulate with rename.
+pub(crate) fn rename_no_replace(
+    source: &Path,
+    target: &Path,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+) -> Result<()> {
+    metadata_result_operation(governor, context, || {
+        #[cfg(target_os = "linux")]
+        {
+            rustix::fs::renameat_with(
+                rustix::fs::CWD,
+                source,
+                rustix::fs::CWD,
+                target,
+                rustix::fs::RenameFlags::NOREPLACE,
+            )
+            .map_err(|error| io_error(std::io::Error::from_raw_os_error(error.raw_os_error())))
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (source, target);
+            Err(StableError::new(
+                "STORAGE_RECLAIM_UNSUPPORTED",
+                "atomic no-overwrite move is unavailable",
+            ))
+        }
+    })
 }
 
 pub(crate) fn create_dir(
@@ -289,6 +328,52 @@ pub(crate) fn try_fold_directory_bounded(
             visitor(entry)?;
         }
         drop(reservation);
+        if finished {
+            return Ok(());
+        }
+    }
+}
+
+pub(crate) struct DirectoryScanWork {
+    _memory: MemoryReservation,
+}
+
+impl DirectoryScanWork {
+    pub(crate) fn new(memory: &SharedMemoryBudget) -> Result<Self> {
+        let bytes = chunk_memory_bytes(DIRECTORY_ENTRY_QUANTUM)
+            .ok_or_else(|| limit("storage metadata chunk memory estimate overflow"))?;
+        Ok(Self {
+            _memory: memory.reserve(bytes)?,
+        })
+    }
+}
+
+/// The caller's original fee remains held across every sequential quantum.
+pub(crate) fn try_fold_directory_prepaid(
+    path: &Path,
+    maximum: usize,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+    _work: &DirectoryScanWork,
+    mut visitor: impl FnMut(MetadataEntry) -> Result<()>,
+) -> Result<()> {
+    let mut iterator = metadata_operation(governor, context, || fs::read_dir(path))?;
+    let mut observed = 0usize;
+    loop {
+        let quantum = maximum
+            .saturating_sub(observed)
+            .saturating_add(1)
+            .min(DIRECTORY_ENTRY_QUANTUM);
+        let (chunk, finished) = read_directory_quantum(&mut iterator, quantum, governor, context)?;
+        observed = observed
+            .checked_add(chunk.len())
+            .ok_or_else(|| limit("storage directory count overflow"))?;
+        if observed > maximum {
+            return Err(limit("storage directory entry limit exceeded"));
+        }
+        for entry in chunk {
+            visitor(entry)?;
+        }
         if finished {
             return Ok(());
         }

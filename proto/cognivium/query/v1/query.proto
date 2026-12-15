@@ -1,0 +1,24 @@
+syntax = "proto3";
+package cognivium.query.v1;
+
+// The JSON payload is the versioned Query Language contract. Protobuf framing
+// provides bounded server-streaming without a second query grammar.
+service QueryService {
+  rpc StreamPages(StreamPagesRequest) returns (stream QueryPage);
+}
+
+message StreamPagesRequest {
+  bytes query_json = 1;
+  uint32 page_rows = 2;
+  enum Execution {
+    EXECUTION_UNSPECIFIED = 0;
+    MATERIALIZED = 1;
+    STREAMING = 2;
+    AUTO = 3;
+  }
+  Execution execution = 3;
+}
+
+message QueryPage {
+  bytes page_json = 1;
+}

@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::source_io::{PagedSparseReadBudget, read_source};
 
+mod query_leaf;
+
 const FILE_MAGIC: &[u8; 8] = b"CVSPTD01";
 const LEAF_MAGIC: &[u8; 8] = b"CVSPTL01";
 const FORMAT_MAJOR: u16 = 1;
@@ -63,6 +65,28 @@ pub struct PostingExtent {
     pub first_previous_page_crc: u32,
     pub first_resource_id: ResourceId,
     pub last_resource_id: ResourceId,
+}
+
+/// Fixed fields needed to bound a read before decoding the ID fences.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PostingSpan {
+    pub(crate) offset: u64,
+    pub(crate) length: u64,
+    pub(crate) posting_count: u32,
+    pub(crate) page_count: u32,
+    pub(crate) first_page_ordinal: u64,
+}
+
+impl PostingExtent {
+    pub(crate) fn span(&self) -> PostingSpan {
+        PostingSpan {
+            offset: self.offset,
+            length: self.length,
+            posting_count: self.posting_count,
+            page_count: self.page_count,
+            first_page_ordinal: self.first_page_ordinal,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -300,23 +324,33 @@ impl TermDirectory {
         Ok(bytes.saturating_add(256))
     }
 
+    fn root_for(&self, key: &TermKey) -> Result<Option<&RootEntry>> {
+        validate_key(key, self.limits)?;
+        let index = self.roots.partition_point(|root| root.last_key < *key);
+        Ok(self.roots.get(index).filter(|root| key >= &root.first_key))
+    }
+
+    fn read_leaf(
+        &self,
+        root: &RootEntry,
+        budget: &mut PagedSparseReadBudget<'_>,
+    ) -> Result<Vec<u8>> {
+        let leaf = read_source(&*self.source, root.offset, root.length as usize, budget)?;
+        if checksum::hash(&leaf) != root.leaf_crc {
+            return Err(corrupt("term directory leaf root CRC mismatch"));
+        }
+        Ok(leaf)
+    }
+
     pub fn lookup(
         &self,
         key: &TermKey,
         budget: &mut PagedSparseReadBudget<'_>,
     ) -> Result<Option<PostingExtent>> {
-        validate_key(key, self.limits)?;
-        let index = self.roots.partition_point(|root| root.last_key < *key);
-        let Some(root) = self.roots.get(index) else {
+        let Some(root) = self.root_for(key)? else {
             return Ok(None);
         };
-        if key < &root.first_key {
-            return Ok(None);
-        }
-        let leaf = read_source(&*self.source, root.offset, root.length as usize, budget)?;
-        if checksum::hash(&leaf) != root.leaf_crc {
-            return Err(corrupt("term directory leaf root CRC mismatch"));
-        }
+        let leaf = self.read_leaf(root, budget)?;
         let entries = decode_leaf(&leaf, root, self.limits)?;
         match entries.binary_search_by(|entry| entry.key.cmp(key)) {
             Ok(found) => Ok(Some(entries[found].extent.clone())),
@@ -332,21 +366,32 @@ impl TermDirectory {
         budget: &mut PagedSparseReadBudget<'_>,
         mut visitor: impl FnMut(&TermDirectoryEntry, &mut PagedSparseReadBudget<'_>) -> Result<()>,
     ) -> Result<u64> {
+        self.visit_with_following(budget, |entry, _, budget| visitor(entry, budget))
+    }
+
+    /// The suffix is limited to the same fully verified leaf.
+    pub(crate) fn visit_with_following(
+        &self,
+        budget: &mut PagedSparseReadBudget<'_>,
+        mut visitor: impl FnMut(
+            &TermDirectoryEntry,
+            &[TermDirectoryEntry],
+            &mut PagedSparseReadBudget<'_>,
+        ) -> Result<()>,
+    ) -> Result<u64> {
         let mut previous_key: Option<TermKey> = None;
         let mut visited = 0_u64;
         for root in &self.roots {
             budget.check_deadline()?;
-            let leaf = read_source(&*self.source, root.offset, root.length as usize, budget)?;
-            if checksum::hash(&leaf) != root.leaf_crc {
-                return Err(corrupt("term directory leaf root CRC mismatch"));
-            }
-            for entry in decode_leaf(&leaf, root, self.limits)? {
+            let leaf = self.read_leaf(root, budget)?;
+            let mut entries = decode_leaf(&leaf, root, self.limits)?.into_iter();
+            while let Some(entry) = entries.next() {
                 if previous_key.as_ref().is_some_and(|key| key >= &entry.key) {
                     return Err(corrupt(
                         "term directory entries are not increasing across leaves",
                     ));
                 }
-                visitor(&entry, budget)?;
+                visitor(&entry, entries.as_slice(), budget)?;
                 previous_key = Some(entry.key);
                 visited = visited
                     .checked_add(1)
@@ -604,11 +649,7 @@ fn validate_roots(
     Ok(())
 }
 
-fn decode_leaf(
-    bytes: &[u8],
-    root: &RootEntry,
-    limits: TermDirectoryLimits,
-) -> Result<Vec<TermDirectoryEntry>> {
+fn leaf_payload<'a>(bytes: &'a [u8], root: &RootEntry) -> Result<&'a [u8]> {
     if bytes.len() < LEAF_HEADER_BYTES || bytes.get(..8) != Some(LEAF_MAGIC) {
         return Err(corrupt("term directory leaf magic or length is invalid"));
     }
@@ -633,9 +674,19 @@ fn decode_leaf(
         return Err(corrupt("term directory leaf header is invalid"));
     }
     let payload = &bytes[LEAF_HEADER_BYTES..];
-    if checksum::hash(payload) != encoded_crc || checksum::hash(payload) != decoded_crc {
+    if !crate::raw_crc::matches(payload, encoded_crc, decoded_crc) {
         return Err(corrupt("term directory leaf payload CRC mismatch"));
     }
+    Ok(payload)
+}
+
+fn decode_leaf(
+    bytes: &[u8],
+    root: &RootEntry,
+    limits: TermDirectoryLimits,
+) -> Result<Vec<TermDirectoryEntry>> {
+    let payload = leaf_payload(bytes, root)?;
+    let entry_count = root.entry_count as usize;
     let mut cursor = Cursor::new(payload);
     let mut entries = Vec::new();
     entries
@@ -679,27 +730,37 @@ fn validate_entries(
     let mut previous_key: Option<&TermKey> = None;
     let mut expected_posting_offset = first_posting_offset;
     for entry in entries {
-        validate_key(&entry.key, limits)?;
-        validate_id(&entry.extent.first_resource_id, limits)?;
-        validate_id(&entry.extent.last_resource_id, limits)?;
-        let end = entry
-            .extent
-            .offset
-            .checked_add(entry.extent.length)
-            .ok_or_else(|| limit("posting extent end overflows"))?;
-        if previous_key.is_some_and(|key| key >= &entry.key)
-            || entry.extent.offset != expected_posting_offset
-            || entry.extent.length == 0
-            || entry.extent.posting_count == 0
-            || entry.extent.page_count == 0
-            || entry.extent.first_resource_id > entry.extent.last_resource_id
-        {
-            return Err(limit("term directory entries are not canonical"));
-        }
+        expected_posting_offset =
+            validate_entry(entry, previous_key, expected_posting_offset, limits)?;
         previous_key = Some(&entry.key);
-        expected_posting_offset = end;
     }
     Ok(())
+}
+
+fn validate_entry(
+    entry: &TermDirectoryEntry,
+    previous_key: Option<&TermKey>,
+    expected_posting_offset: u64,
+    limits: TermDirectoryLimits,
+) -> Result<u64> {
+    validate_key(&entry.key, limits)?;
+    validate_id(&entry.extent.first_resource_id, limits)?;
+    validate_id(&entry.extent.last_resource_id, limits)?;
+    let end = entry
+        .extent
+        .offset
+        .checked_add(entry.extent.length)
+        .ok_or_else(|| limit("posting extent end overflows"))?;
+    if previous_key.is_some_and(|key| key >= &entry.key)
+        || entry.extent.offset != expected_posting_offset
+        || entry.extent.length == 0
+        || entry.extent.posting_count == 0
+        || entry.extent.page_count == 0
+        || entry.extent.first_resource_id > entry.extent.last_resource_id
+    {
+        return Err(limit("term directory entries are not canonical"));
+    }
+    Ok(end)
 }
 
 fn validate_key(key: &TermKey, limits: TermDirectoryLimits) -> Result<()> {
@@ -893,13 +954,25 @@ impl<'a> Cursor<'a> {
         })
     }
 
+    fn span(&mut self) -> Result<PostingSpan> {
+        Ok(PostingSpan {
+            offset: self.u64()?,
+            length: self.u64()?,
+            posting_count: self.u32()?,
+            page_count: self.u32()?,
+            first_page_ordinal: self.u64()?,
+        })
+    }
+
     fn entry(&mut self, limits: TermDirectoryLimits) -> Result<TermDirectoryEntry> {
         let key = self.key(limits)?;
-        let offset = self.u64()?;
-        let length = self.u64()?;
-        let posting_count = self.u32()?;
-        let page_count = self.u32()?;
-        let first_page_ordinal = self.u64()?;
+        let PostingSpan {
+            offset,
+            length,
+            posting_count,
+            page_count,
+            first_page_ordinal,
+        } = self.span()?;
         let first_previous_page_crc = self.u32()?;
         let first_resource_id = self.string(limits.maximum_resource_id_bytes, "resource ID")?;
         let first_resource_id = ResourceId::parse(first_resource_id)
@@ -1017,6 +1090,98 @@ mod tests {
 
     fn caller_budget(io: u64) -> ResourceBudget {
         ResourceBudget::new(100, io, Deadline::after(Duration::from_secs(2)))
+    }
+
+    #[test]
+    fn single_pass_crc_preserves_both_term_leaf_fields() {
+        let source = Arc::new(BytesSource {
+            bytes: build_term_directory(&fixture_entries(), limits()).unwrap(),
+            calls: AtomicU64::new(0),
+            bytes_read: AtomicU64::new(0),
+        });
+        let mut caller = caller_budget(1024 * 1024);
+        let mut request = PagedSparseReadBudget::new(&mut caller, 1024 * 1024).unwrap();
+        let directory = TermDirectory::open(source.clone(), limits(), &mut request).unwrap();
+        for root in &directory.roots {
+            let start = root.offset as usize;
+            let leaf = &source.bytes[start..start + root.length as usize];
+            assert_eq!(checksum::hash(leaf), root.leaf_crc);
+            crate::raw_crc::tests::check_fields(
+                leaf,
+                LEAF_HEADER_BYTES,
+                LEAF_HEADER_CRC_OFFSET,
+                "term directory leaf payload CRC mismatch",
+                |bytes| decode_leaf(bytes, root, limits()).map(|_| ()),
+            );
+        }
+        assert!(directory.roots.len() > 1);
+    }
+
+    #[test]
+    fn term_leaf_batch_rejects_resigned_damage_in_unrequested_entries() {
+        let entries = &fixture_entries()[..2];
+        let mut caller = caller_budget(1024 * 1024);
+        let mut request = PagedSparseReadBudget::new(&mut caller, 1024 * 1024).unwrap();
+        let original = TermDirectory::open(
+            Arc::new(BytesSource {
+                bytes: build_term_directory(entries, limits()).unwrap(),
+                calls: AtomicU64::new(0),
+                bytes_read: AtomicU64::new(0),
+            }),
+            limits(),
+            &mut request,
+        )
+        .unwrap();
+        assert_eq!(original.roots.len(), 1);
+        for case in 0..5 {
+            let mut altered = entries.to_vec();
+            match case {
+                0 => altered[1].extent.offset += 1,
+                1 => altered[1].key.term_id = 0,
+                2 => altered[1].extent.length += 1,
+                3 => altered[1].key.term_id += 1,
+                _ => {
+                    altered[0].extent.page_count = 0;
+                    altered[1].extent.last_resource_id = ResourceId::parse("bad").unwrap();
+                }
+            }
+            let (mut bytes, _) = encode_term_leaf_page(&altered, 0, limits()).unwrap();
+            if case == 4 {
+                // Invalid UTF-8 late in the page takes precedence over the
+                // earlier semantic defect, even after all CRCs are resealed.
+                *bytes.last_mut().unwrap() = 0xff;
+                let crc = checksum::hash(&bytes[LEAF_HEADER_BYTES..]);
+                overwrite_u32(&mut bytes, 32, crc).unwrap();
+                overwrite_u32(&mut bytes, 36, crc).unwrap();
+                let header =
+                    calculate_crc_with_zero(&bytes[..LEAF_HEADER_BYTES], LEAF_HEADER_CRC_OFFSET)
+                        .unwrap();
+                overwrite_u32(&mut bytes, LEAF_HEADER_CRC_OFFSET, header).unwrap();
+            }
+            let mut root = original.roots[0].clone();
+            root.offset = 0;
+            root.length = bytes.len() as u32;
+            root.leaf_crc = checksum::hash(&bytes);
+            let directory = TermDirectory {
+                roots: vec![root],
+                limits: limits(),
+                entry_count: 2,
+                postings_bytes: 200,
+                source: Arc::new(BytesSource {
+                    bytes,
+                    calls: AtomicU64::new(0),
+                    bytes_read: AtomicU64::new(0),
+                }),
+            };
+            let key = &entries[0].key;
+            let error = directory.lookup(key, &mut request).unwrap_err();
+            assert_eq!(error.code, "PAGED_SPARSE_CORRUPT");
+            if case == 4 {
+                assert!(error.message.contains("UTF-8"));
+            }
+            let mut cursor = directory.query_cursor(&key.tenant);
+            assert_eq!(cursor.lookup(key.term_id, &mut request).unwrap_err(), error);
+        }
     }
 
     #[test]

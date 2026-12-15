@@ -57,19 +57,51 @@ fn tail_boundary_is_empty(
         .current_failed_attempts
         .checked_add(1)
         .ok_or_else(|| corrupt("soak authority diagnostic boundary overflows"))?;
+    exact_tail_boundary_is_empty(
+        events,
+        diagnostics,
+        event_sequence,
+        diagnostic_attempt,
+        progress.last_diagnostic_identity,
+    )
+}
+
+fn exact_tail_boundary_is_empty(
+    events: &Path,
+    diagnostics: &Path,
+    event_sequence: u64,
+    diagnostic_attempt: u32,
+    last_diagnostic_identity: Option<(u64, u32)>,
+) -> Result<bool> {
     for path in [
         events.join(event_name(event_sequence)),
         events.join(pending_name(event_sequence)),
         diagnostics.join(diagnostic_name(event_sequence, diagnostic_attempt)),
         diagnostics.join(pending_diagnostic_name(event_sequence, diagnostic_attempt)),
     ] {
-        match fs::symlink_metadata(path) {
-            Ok(_) => return Ok(false),
-            Err(error) if error.kind() == ErrorKind::NotFound => {}
-            Err(error) => return Err(io("inspect soak authority tail boundary", error)),
+        if boundary_member_exists(&path)? {
+            return Ok(false);
         }
     }
+    if let Some(previous_sequence) = event_sequence.checked_sub(1)
+        && boundary_member_exists(&events.join(pending_name(previous_sequence)))?
+    {
+        return Ok(false);
+    }
+    if let Some((sequence, attempt)) = last_diagnostic_identity
+        && boundary_member_exists(&diagnostics.join(pending_diagnostic_name(sequence, attempt)))?
+    {
+        return Ok(false);
+    }
     Ok(true)
+}
+
+fn boundary_member_exists(path: &Path) -> Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(io("inspect soak authority tail boundary", error)),
+    }
 }
 
 pub(crate) fn replay_suffix(
@@ -250,5 +282,34 @@ fn require_suffix_file(path: &Path, missing: &str) -> Result<std::path::PathBuf>
         Ok(_) => Err(corrupt("soak authority suffix member is not a real file")),
         Err(error) if error.kind() == ErrorKind::NotFound => Err(corrupt(missing)),
         Err(error) => Err(io("inspect soak authority suffix member", error)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use tempfile::tempdir;
+
+    use super::exact_tail_boundary_is_empty;
+    use crate::store::{pending_diagnostic_name, pending_name};
+
+    #[test]
+    fn exact_tail_boundary_checks_just_committed_pending_members() {
+        let temporary = tempdir().unwrap();
+        let events = temporary.path().join("events");
+        let diagnostics = temporary.path().join("diagnostics");
+        fs::create_dir(&events).unwrap();
+        fs::create_dir(&diagnostics).unwrap();
+
+        assert!(exact_tail_boundary_is_empty(&events, &diagnostics, 1, 1, Some((0, 1))).unwrap());
+
+        let previous_event_pending = events.join(pending_name(0));
+        fs::write(&previous_event_pending, []).unwrap();
+        assert!(!exact_tail_boundary_is_empty(&events, &diagnostics, 1, 1, Some((0, 1))).unwrap());
+        fs::remove_file(previous_event_pending).unwrap();
+
+        fs::write(diagnostics.join(pending_diagnostic_name(0, 1)), []).unwrap();
+        assert!(!exact_tail_boundary_is_empty(&events, &diagnostics, 1, 1, Some((0, 1))).unwrap());
     }
 }

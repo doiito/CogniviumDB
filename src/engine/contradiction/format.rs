@@ -2,7 +2,7 @@ use super::*;
 use cognivium_storage_api::{Mutation, MutationOperation, SnapshotRow};
 use serde::Deserialize;
 
-pub(super) const RELATION_TYPE_URL: &str = "cognivium.contradiction.relation.v1";
+pub(in crate::engine) const RELATION_TYPE_URL: &str = "cognivium.contradiction.relation.v1";
 pub(super) const ENDPOINT_TYPE_URL: &str = "cognivium.contradiction.endpoint.v1";
 const RELATION_KEY_CONTEXT: &[u8] = b"cognivium.contradiction.storage-key.v1\0";
 const RELATION_ID_CONTEXT: &[u8] = b"cognivium.contradiction.identity.v1\0";
@@ -105,7 +105,7 @@ pub(in crate::engine) fn decode_relation(
     Ok(relation)
 }
 
-pub(super) fn decode_relation_row(row: &SnapshotRow) -> Result<ContradictionRelation> {
+pub(in crate::engine) fn decode_relation_row(row: &SnapshotRow) -> Result<ContradictionRelation> {
     let stored: StoredRelation = serde_json::from_slice(&row.payload)
         .map_err(|error| corrupt_message(format!("contradiction relation JSON: {error}")))?;
     validation::validate_relation(&stored.relation, true)?;

@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use cognivium_client::{
-    ClientError, SemanticExportFormat, SemanticExportOptions, TransportFailure,
+    ClientError, GrpcStatus, SemanticExportFormat, SemanticExportOptions, TransportFailure,
 };
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, Implementation, ListResourcesResult,
@@ -17,12 +17,22 @@ use serde_json::{Map, Value, json};
 
 use crate::adapter::CogniviumAdapter;
 use crate::admission::RequestGovernor;
+use crate::approval::{
+    ApprovalBroker, ApprovalError, ApprovalErrorKind, DELETION_HOLD_ESTABLISH_TOOL,
+    DELETION_HOLD_RELEASE_TOOL,
+};
 use crate::audit::AuditSpan;
 use crate::capabilities::{
     CAPABILITIES_URI, CapabilityCatalog, GRAPH_RAG_TOOL, HEALTH_URI, INGEST_TOOL,
     MEMORY_CONSOLIDATE_TOOL, MEMORY_FEEDBACK_RECORD_TOOL, MEMORY_FEEDBACK_REVIEWED_TOOL,
-    MEMORY_FEEDBACK_SEARCH_TOOL, MEMORY_SEARCH_TOOL, MEMORY_UPSERT_TOOL, QUERY_TOOL,
-    SEMANTIC_EXPORT_TOOL, TOOL_SCHEMAS_URI,
+    MEMORY_FEEDBACK_SEARCH_TOOL, MEMORY_SEARCH_TOOL, MEMORY_UPSERT_TOOL, QUERY_AUDIT_HISTORY_TOOL,
+    QUERY_TOOL, RETENTION_ACTIVATE_TOOL, RETENTION_BUILD_TOOL, RETENTION_FAIL_TOOL,
+    RETENTION_GENERATION_TOOL, RETENTION_GENERATIONS_TOOL, RETENTION_HEALTH_TOOL,
+    RETENTION_REGISTER_TOOL, RETENTION_ROLLBACK_TOOL, RETENTION_SCRUB_TOOL, SEMANTIC_EXPORT_TOOL,
+    TOOL_SCHEMAS_URI,
+};
+use crate::capabilities::{
+    RETENTION_DISCARD_FAILED_TOOL, RETENTION_RECLAIM_TOOL, RETENTION_RECLAMATION_PLAN_TOOL,
 };
 use crate::config::McpConfig;
 use crate::lifetime::ConnectionLifetime;
@@ -38,7 +48,20 @@ pub struct CogniviumMcpServer {
     max_json_depth: usize,
     max_json_nodes: usize,
     governor: RequestGovernor,
+    approval_broker: ApprovalBroker,
     connection: ConnectionLifetime,
+}
+
+#[derive(Debug)]
+enum ToolOperationError {
+    Client(ClientError),
+    Approval(ApprovalError),
+}
+
+impl From<ClientError> for ToolOperationError {
+    fn from(error: ClientError) -> Self {
+        Self::Client(error)
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -87,6 +110,7 @@ impl CogniviumMcpServer {
             max_json_depth: config.max_json_depth,
             max_json_nodes: config.max_json_nodes,
             governor: RequestGovernor::new(config.max_concurrent_requests),
+            approval_broker: config.approval_broker.clone(),
             connection: ConnectionLifetime::default(),
         }
     }
@@ -123,7 +147,87 @@ impl CogniviumMcpServer {
         }
 
         let operation = async {
-            match request.name.as_ref() {
+            if matches!(
+                request.name.as_ref(),
+                DELETION_HOLD_ESTABLISH_TOOL | DELETION_HOLD_RELEASE_TOOL
+            ) {
+                return crate::governance::dispatch(
+                    &self.adapter,
+                    &self.approval_broker,
+                    request.name.as_ref(),
+                    arguments,
+                )
+                .await
+                .map_err(|error| match error {
+                    crate::governance::GovernanceDispatchError::Approval(error) => {
+                        ToolOperationError::Approval(error)
+                    }
+                    crate::governance::GovernanceDispatchError::Client(error) => {
+                        ToolOperationError::Client(error)
+                    }
+                });
+            }
+            let result: Result<Value, ClientError> = match request.name.as_ref() {
+                crate::capabilities::RETENTION_CATCH_UP_TOOL
+                | crate::capabilities::RETENTION_CATCH_UP_STATUS_TOOL
+                | crate::capabilities::RETENTION_CATCH_UP_ADVANCE_TOOL
+                | crate::capabilities::RETENTION_CATCH_UP_ACTIVATE_TOOL
+                | crate::capabilities::RETENTION_CATCH_UP_ROLLBACK_TOOL
+                | crate::capabilities::RETENTION_CATCH_UP_REFRESH_TOOL
+                | crate::capabilities::RETENTION_CATCH_UP_CANCEL_TOOL => {
+                    crate::retention_catch_up::dispatch(
+                        &self.adapter,
+                        request.name.as_ref(),
+                        arguments,
+                    )
+                    .await
+                }
+                RETENTION_ACTIVATE_TOOL | RETENTION_ROLLBACK_TOOL => {
+                    crate::retention_switch::dispatch(
+                        &self.adapter,
+                        request.name.as_ref(),
+                        arguments,
+                    )
+                    .await
+                }
+                RETENTION_SCRUB_TOOL => {
+                    crate::retention_scrub::dispatch(&self.adapter, arguments).await
+                }
+                RETENTION_RECLAMATION_PLAN_TOOL
+                | RETENTION_RECLAIM_TOOL
+                | RETENTION_DISCARD_FAILED_TOOL => {
+                    crate::retention_reclamation::dispatch(
+                        &self.adapter,
+                        request.name.as_ref(),
+                        arguments,
+                    )
+                    .await
+                }
+                RETENTION_GENERATIONS_TOOL | RETENTION_GENERATION_TOOL | RETENTION_HEALTH_TOOL => {
+                    crate::retention_read::dispatch(&self.adapter, request.name.as_ref(), arguments)
+                        .await
+                }
+                QUERY_AUDIT_HISTORY_TOOL => {
+                    crate::query_audit_read::dispatch(&self.adapter, arguments).await
+                }
+                crate::memory_feedback_adjudication::MEMORY_FEEDBACK_ADJUDICATE_TOOL
+                | crate::memory_feedback_adjudication::MEMORY_FEEDBACK_ADJUDICATION_GET_TOOL
+                | crate::memory_feedback_adjudication::MEMORY_FEEDBACK_ADJUDICATIONS_SEARCH_TOOL => {
+                    crate::memory_feedback_adjudication::dispatch(
+                        &self.adapter,
+                        request.name.as_ref(),
+                        arguments,
+                    )
+                    .await
+                }
+                RETENTION_REGISTER_TOOL | RETENTION_BUILD_TOOL | RETENTION_FAIL_TOOL => {
+                    crate::retention_write::dispatch(
+                        &self.adapter,
+                        request.name.as_ref(),
+                        arguments,
+                    )
+                    .await
+                }
                 QUERY_TOOL => {
                     let args = decode_read(arguments)?;
                     self.adapter.query(&args.request).await
@@ -204,7 +308,8 @@ impl CogniviumMcpServer {
                     }))
                 }
                 _ => unreachable!("catalog membership checked before dispatch"),
-            }
+            };
+            result.map_err(ToolOperationError::Client)
         };
 
         let outcome = tokio::select! {
@@ -223,10 +328,24 @@ impl CogniviumMcpServer {
                 audit.finish("timeout", 0);
                 return Ok(tool_error("DEADLINE_EXCEEDED", true, None));
             }
-            Ok(Err(error)) => {
-                let result = client_error_result(&error);
+            Ok(Err(ToolOperationError::Client(error))) => {
+                let mut result = client_error_result(&error);
+                if request.name == RETENTION_BUILD_TOOL {
+                    result = crate::retention_write::decorate_error(result, &error);
+                }
                 let bytes = serde_json::to_vec(&result).map_or(0, |value| value.len());
+                if bytes > self.max_result_bytes {
+                    audit.finish("error_result_too_large", bytes);
+                    return Ok(tool_error("RESULT_TOO_LARGE", true, None));
+                }
                 audit.finish("error", bytes);
+                return Ok(result);
+            }
+            Ok(Err(ToolOperationError::Approval(error))) => {
+                let (code, retryable, status) = approval_error_contract(error.kind());
+                let result = tool_error(code, retryable, None);
+                let bytes = serde_json::to_vec(&result).map_or(0, |value| value.len());
+                audit.finish(status, bytes);
                 return Ok(result);
             }
             Ok(Ok(value)) => value,
@@ -241,6 +360,15 @@ impl CogniviumMcpServer {
         }
         audit.finish("ok", encoded_bytes);
         Ok(result)
+    }
+}
+
+fn approval_error_contract(kind: ApprovalErrorKind) -> (&'static str, bool, &'static str) {
+    match kind {
+        ApprovalErrorKind::InvalidRequest => ("INVALID_REQUEST", false, "invalid"),
+        ApprovalErrorKind::Denied => ("APPROVAL_DENIED", false, "approval_denied"),
+        ApprovalErrorKind::Busy => ("APPROVAL_BUSY", true, "approval_busy"),
+        ApprovalErrorKind::Unavailable => ("APPROVAL_UNAVAILABLE", true, "approval_unavailable"),
     }
 }
 
@@ -389,6 +517,15 @@ fn client_error_result(error: &ClientError) -> CallToolResult {
             true,
             None,
         ),
+        ClientError::Cancelled => tool_error("CANCELLED", false, None),
+        ClientError::DeadlineExceeded => tool_error("DEADLINE_EXCEEDED", true, None),
+        ClientError::GrpcServer(server) => tool_error(
+            server
+                .resource_code()
+                .unwrap_or_else(|| grpc_status_code(server.status())),
+            server.retryable(),
+            None,
+        ),
         ClientError::InvalidRequest(_) | ClientError::Json(_) => {
             tool_error("INVALID_REQUEST", false, None)
         }
@@ -397,6 +534,27 @@ fn client_error_result(error: &ClientError) -> CallToolResult {
         ClientError::Configuration(_) | ClientError::Protocol(_) => {
             tool_error("UPSTREAM_PROTOCOL", false, None)
         }
+    }
+}
+
+const fn grpc_status_code(status: GrpcStatus) -> &'static str {
+    match status {
+        GrpcStatus::Cancelled => "CANCELLED",
+        GrpcStatus::Unknown => "UNKNOWN",
+        GrpcStatus::InvalidArgument => "INVALID_ARGUMENT",
+        GrpcStatus::DeadlineExceeded => "DEADLINE_EXCEEDED",
+        GrpcStatus::NotFound => "NOT_FOUND",
+        GrpcStatus::AlreadyExists => "ALREADY_EXISTS",
+        GrpcStatus::PermissionDenied => "PERMISSION_DENIED",
+        GrpcStatus::ResourceExhausted => "RESOURCE_EXHAUSTED",
+        GrpcStatus::FailedPrecondition => "FAILED_PRECONDITION",
+        GrpcStatus::Aborted => "ABORTED",
+        GrpcStatus::OutOfRange => "OUT_OF_RANGE",
+        GrpcStatus::Unimplemented => "UNIMPLEMENTED",
+        GrpcStatus::Internal => "INTERNAL",
+        GrpcStatus::Unavailable => "UNAVAILABLE",
+        GrpcStatus::DataLoss => "DATA_LOSS",
+        GrpcStatus::Unauthenticated => "UNAUTHENTICATED",
     }
 }
 
@@ -438,5 +596,26 @@ mod tests {
         assert!(encoded.contains("trace-1"));
         assert!(!encoded.contains("secret database detail"));
         assert!(!encoded.contains("sensitive body"));
+    }
+
+    #[test]
+    fn cancellation_deadline_and_grpc_statuses_have_stable_low_cardinality_codes() {
+        let cancelled =
+            serde_json::to_string(&client_error_result(&ClientError::Cancelled)).unwrap();
+        assert!(cancelled.contains("CANCELLED"));
+        let deadline =
+            serde_json::to_string(&client_error_result(&ClientError::DeadlineExceeded)).unwrap();
+        assert!(deadline.contains("DEADLINE_EXCEEDED"));
+
+        let statuses = [
+            (GrpcStatus::Cancelled, "CANCELLED"),
+            (GrpcStatus::InvalidArgument, "INVALID_ARGUMENT"),
+            (GrpcStatus::ResourceExhausted, "RESOURCE_EXHAUSTED"),
+            (GrpcStatus::Unavailable, "UNAVAILABLE"),
+            (GrpcStatus::Unauthenticated, "UNAUTHENTICATED"),
+        ];
+        for (status, expected) in statuses {
+            assert_eq!(grpc_status_code(status), expected);
+        }
     }
 }

@@ -12,5 +12,8 @@ cognivium-resource-api = { path = "../resource-api" }
 cognivium-types = { path = "../types" }
 serde = { version = "1.0.229", features = ["derive"] }
 
+[dev-dependencies]
+serde_json.workspace = true
+
 [lints]
 workspace = true

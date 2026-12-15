@@ -8,6 +8,31 @@ use cognivium_resource_governor::{
 
 pub(super) mod view;
 
+pub(in crate::engine) fn hook_trust_snapshot_digest(
+    config: &DatabaseConfig,
+) -> Result<Option<Digest>> {
+    config
+        .hook_trust_snapshot
+        .as_ref()
+        .map(cognivium_hook_ir::HookTrustSnapshotV2::canonical_digest)
+        .transpose()
+        .map_err(|_| Error::InvalidInput("Hook trust snapshot identity is invalid".into()))
+}
+
+pub(in crate::engine) fn validate_hook_trust_snapshot(
+    manifest: &BackupManifest,
+    config: &DatabaseConfig,
+) -> Result<()> {
+    let expected = hook_trust_snapshot_digest(config)?;
+    if manifest.hook_trust_snapshot_digest != expected {
+        return Err(Error::CodedConflict {
+            code: "HOOK_TRUST_SNAPSHOT_MISMATCH".into(),
+            message: "backup and operator Hook trust snapshots differ".into(),
+        });
+    }
+    Ok(())
+}
+
 impl Database {
     pub fn backup(&self, output: &Path) -> Result<BackupManifest> {
         self.backup_inner(output, None)
@@ -123,7 +148,7 @@ fn add_artifact_generation(
     Ok(())
 }
 
-fn add_source(
+pub(in crate::engine) fn add_source(
     plan: &mut BackupPlan,
     name: String,
     source: PathBuf,

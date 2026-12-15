@@ -1,15 +1,14 @@
 use std::{
-    io::{self, Write},
+    io::{self, Read, Seek, SeekFrom, Write},
     path::Path,
     sync::atomic::{AtomicU64, Ordering},
 };
 
 use cognivium_common::{Result, StableError};
-use cognivium_resource_governor::{
-    DeviceCapacityPermit, DeviceIoGovernor, FilesystemCapacity, IoContext, filesystem_capacity,
-    stream_io::metadata_result_operation,
-};
+use cognivium_resource_governor::{DeviceCapacityPermit, FilesystemCapacity, filesystem_capacity};
 use serde::Serialize;
+
+use crate::resources::RecoveryPackIo;
 
 #[cfg(test)]
 mod bench;
@@ -134,13 +133,12 @@ impl NamespaceCapacityGuard {
 pub(crate) fn reserve_namespace(
     existing_parent: &Path,
     emergency_reserve_bytes: u64,
-    governor: &DeviceIoGovernor,
-    context: IoContext,
+    io: RecoveryPackIo<'_>,
     counters: Option<&RecoveryPackCapacityCounters>,
 ) -> Result<NamespaceCapacityGuard> {
-    let filesystem = observe(existing_parent, governor, context)?;
+    let filesystem = observe(existing_parent, io)?;
     let plan = RecoveryPackNamespaceCapacityPlan::new()?;
-    let permit = governor.reserve_capacity(
+    let permit = io.device_io.reserve_capacity(
         filesystem.available_bytes,
         plan.requested_bytes,
         emergency_reserve_bytes,
@@ -158,8 +156,7 @@ pub(crate) fn reserve_namespace(
 pub(crate) struct CapacityWriter<'a, W> {
     inner: W,
     directory: &'a Path,
-    governor: &'a DeviceIoGovernor,
-    context: IoContext,
+    io: RecoveryPackIo<'a>,
     emergency_reserve_bytes: u64,
     allocation_unit_bytes: u64,
     logical_bytes: u64,
@@ -170,8 +167,7 @@ impl<'a, W> CapacityWriter<'a, W> {
     pub(crate) fn new(
         inner: W,
         directory: &'a Path,
-        governor: &'a DeviceIoGovernor,
-        context: IoContext,
+        io: RecoveryPackIo<'a>,
         emergency_reserve_bytes: u64,
         allocation_unit_bytes: u64,
         counters: Option<&'a RecoveryPackCapacityCounters>,
@@ -179,8 +175,7 @@ impl<'a, W> CapacityWriter<'a, W> {
         Self {
             inner,
             directory,
-            governor,
-            context,
+            io,
             emergency_reserve_bytes,
             allocation_unit_bytes,
             logical_bytes: 0,
@@ -199,11 +194,12 @@ impl<W: Write> Write for CapacityWriter<'_, W> {
         if buffer.is_empty() {
             return Ok(0);
         }
-        let maximum = usize::try_from(self.governor.config().max_request_bytes).map_err(|_| {
-            stable_io_error(limit(
-                "recovery pack I/O request limit exceeds address space",
-            ))
-        })?;
+        let maximum =
+            usize::try_from(self.io.device_io.config().max_request_bytes).map_err(|_| {
+                stable_io_error(limit(
+                    "recovery pack I/O request limit exceeds address space",
+                ))
+            })?;
         let length = buffer.len().min(maximum);
         let offered = u64::try_from(length)
             .map_err(|_| stable_io_error(limit("recovery pack write length exceeds u64")))?;
@@ -221,8 +217,7 @@ impl<W: Write> Write for CapacityWriter<'_, W> {
                     self.directory,
                     plan,
                     self.emergency_reserve_bytes,
-                    self.governor,
-                    self.context,
+                    self.io,
                     self.counters,
                 )
                 .map_err(stable_io_error)?,
@@ -246,12 +241,25 @@ impl<W: Write> Write for CapacityWriter<'_, W> {
     }
 }
 
+// The encrypted immutable sink only appends physical bytes; its seeks and
+// reads authenticate staging frames and calculate the final file digest.
+impl<W: Read> Read for CapacityWriter<'_, W> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.inner.read(buffer)
+    }
+}
+
+impl<W: Seek> Seek for CapacityWriter<'_, W> {
+    fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
+        self.inner.seek(position)
+    }
+}
+
 fn reserve_growth(
     directory: &Path,
     plan: RecoveryPackGrowthCapacityPlan,
     emergency_reserve_bytes: u64,
-    governor: &DeviceIoGovernor,
-    context: IoContext,
+    io: RecoveryPackIo<'_>,
     counters: Option<&RecoveryPackCapacityCounters>,
 ) -> Result<DeviceCapacityPermit> {
     if plan.requested_bytes == 0 {
@@ -259,14 +267,14 @@ fn reserve_growth(
             "recovery pack zero growth does not require a capacity reservation",
         ));
     }
-    let filesystem = observe(directory, governor, context)?;
+    let filesystem = observe(directory, io)?;
     if filesystem.allocation_unit_bytes != plan.allocation_unit_bytes {
         return Err(StableError::new(
             "DEVICE_CAPACITY_OBSERVATION",
             "recovery pack filesystem allocation unit changed during publication",
         ));
     }
-    let permit = governor.reserve_capacity(
+    let permit = io.device_io.reserve_capacity(
         filesystem.available_bytes,
         plan.requested_bytes,
         emergency_reserve_bytes,
@@ -277,12 +285,8 @@ fn reserve_growth(
     permit
 }
 
-fn observe(
-    path: &Path,
-    governor: &DeviceIoGovernor,
-    context: IoContext,
-) -> Result<FilesystemCapacity> {
-    metadata_result_operation(governor, context, || filesystem_capacity(path))
+fn observe(path: &Path, io: RecoveryPackIo<'_>) -> Result<FilesystemCapacity> {
+    io.metadata_result(|| filesystem_capacity(path))
 }
 
 fn round_up(bytes: u64, unit: u64) -> Result<u64> {
@@ -322,6 +326,7 @@ fn limit(message: impl Into<String>) -> StableError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cognivium_resource_governor::{DeviceIoGovernor, IoContext};
 
     #[test]
     fn namespace_and_growth_plans_cover_boundaries_and_overflow() {
@@ -388,8 +393,7 @@ mod tests {
         let mut writer = CapacityWriter::new(
             ShortWriter(Vec::new()),
             root.path(),
-            &governor,
-            IoContext::maintenance(),
+            RecoveryPackIo::unbounded(&governor, IoContext::maintenance(), None),
             1,
             filesystem.allocation_unit_bytes,
             None,

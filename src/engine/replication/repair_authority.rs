@@ -163,6 +163,10 @@ pub(super) fn prove_repair_authority(
         ));
     }
     hasher.update(&query_oracle.version.to_be_bytes());
+    if verification.security_labels_checked != 0 {
+        hasher.update(b"cognivium.repair.security-labels.v1\0");
+        hasher.update(&verification.security_labels_checked.to_be_bytes());
+    }
     update_digest(&mut hasher, &query_oracle.digest)?;
     deadline.check().map_err(replication_error)?;
     Ok(RepairAuthorityProof {
@@ -225,6 +229,7 @@ mod tests {
             commit_seq: 7,
             claims: 2,
             evidence: 3,
+            security_labels_checked: 0,
             index_scrubs: vec![IndexScrubVerification {
                 index_id: IndexId::parse("resource-current").unwrap(),
                 generation: Generation(1),

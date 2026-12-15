@@ -17,6 +17,14 @@ struct PlannedTransition {
 pub(super) fn canonicalize_request(
     request: &ClaimBatchTransitionRequest,
 ) -> Result<Vec<ClaimBatchTransitionItem>> {
+    validate_request_fields(request)?;
+    let mut transitions = request.items.clone();
+    transitions.sort_by(|left, right| left.claim_id.cmp(&right.claim_id));
+    validate_shape(&transitions, request.new_status, &request.reason, false)?;
+    Ok(transitions)
+}
+
+fn validate_request_fields(request: &ClaimBatchTransitionRequest) -> Result<()> {
     if request.items.is_empty() || request.items.len() > MAX_BATCH_TRANSITIONS {
         return Err(Error::InvalidInput(format!(
             "claim batch must contain 1..{MAX_BATCH_TRANSITIONS} transitions"
@@ -39,10 +47,24 @@ pub(super) fn canonicalize_request(
             "actor and reason are required and exceed their allowed bounds".into(),
         ));
     }
-    let mut transitions = request.items.clone();
-    transitions.sort_by(|left, right| left.claim_id.cmp(&right.claim_id));
-    validate_shape(&transitions, request.new_status, &request.reason, false)?;
-    Ok(transitions)
+    Ok(())
+}
+
+fn validate_borrowed_request(request: &ClaimBatchTransitionRequest) -> Result<()> {
+    validate_request_fields(request)?;
+    let mut ordered = [&request.items[0]; MAX_BATCH_TRANSITIONS];
+    let ordered = &mut ordered[..request.items.len()];
+    for (slot, item) in ordered.iter_mut().zip(&request.items) {
+        *slot = item;
+    }
+    ordered.sort_unstable_by(|a, b| a.claim_id.cmp(&b.claim_id));
+    validate_shape_iter(
+        ordered.len(),
+        ordered.iter().copied(),
+        request.new_status,
+        &request.reason,
+        false,
+    )
 }
 
 pub(super) fn validate_durable_shape(
@@ -100,19 +122,40 @@ fn validate_shape(
     reason: &str,
     durable: bool,
 ) -> Result<()> {
-    let invalid = transitions.is_empty()
-        || transitions.len() > MAX_BATCH_TRANSITIONS
+    validate_shape_iter(
+        transitions.len(),
+        transitions.iter(),
+        new_status,
+        reason,
+        durable,
+    )
+}
+
+fn validate_shape_iter<'a>(
+    count: usize,
+    transitions: impl Iterator<Item = &'a ClaimBatchTransitionItem>,
+    new_status: ClaimStatus,
+    reason: &str,
+    durable: bool,
+) -> Result<()> {
+    let mut previous: Option<&str> = None;
+    let mut invalid = count == 0
+        || count > MAX_BATCH_TRANSITIONS
         || !matches!(new_status, ClaimStatus::Rejected | ClaimStatus::Expired)
         || reason.trim().is_empty()
-        || reason.len() > MAX_REASON_BYTES
-        || transitions.iter().any(|item| {
-            item.claim_id.trim().is_empty()
+        || reason.len() > MAX_REASON_BYTES;
+    if !invalid {
+        for item in transitions {
+            invalid |= item.claim_id.trim().is_empty()
                 || item.claim_id.len() > MAX_CLAIM_ID_BYTES
                 || item.expected_system_from == 0
-        })
-        || transitions
-            .windows(2)
-            .any(|pair| pair[0].claim_id >= pair[1].claim_id);
+                || previous.is_some_and(|id| id >= item.claim_id.as_str());
+            previous = Some(item.claim_id.as_str());
+            if invalid {
+                break;
+            }
+        }
+    }
     if !invalid {
         return Ok(());
     }
@@ -190,8 +233,10 @@ pub(super) fn batch_resource_id(
 
 fn validate_storage_rows(transitions: usize, maximum_rows: usize) -> Result<()> {
     let required = transitions
-        .checked_mul(2)
-        .and_then(|rows| rows.checked_add(2))
+        // Closure, object and fixed identity per Claim; durable record and
+        // the two independent coverage rows are transaction-wide.
+        .checked_mul(3)
+        .and_then(|rows| rows.checked_add(3))
         .ok_or_else(|| Error::Backpressure {
             code: "CLAIM_BATCH_STORAGE_LIMIT".into(),
             message: "claim batch storage row count overflows".into(),
@@ -271,25 +316,11 @@ pub(super) fn apply_explicit_durable(
             item.superseded_by.as_deref(),
         )
         .map_err(|violation| corrupt_message(violation.message(current.status, item.new_status)))?;
-        let history_indices = state
-            .knowledge
-            .claim_versions
-            .iter()
-            .enumerate()
-            .filter(|(_, claim)| {
-                claim.id == item.claim_id && claim.tenant_id == tenant && claim.system_to.is_none()
-            })
-            .map(|(index, _)| index)
-            .collect::<Vec<_>>();
-        if history_indices.len() != 1
-            || state.knowledge.claim_versions[history_indices[0]].system_from
-                != item.expected_system_from
-        {
-            return Err(corrupt_message(format!(
-                "batch transition target {} has inconsistent open history",
-                item.claim_id
-            )));
-        }
+        let history_index = state.knowledge.open_claim_ordinal(
+            tenant,
+            &item.claim_id,
+            item.expected_system_from,
+        )?;
         let before_statistics = claim_statistics_document(&current);
         let mut next = current;
         next.status = item.new_status;
@@ -307,7 +338,7 @@ pub(super) fn apply_explicit_durable(
             .map_err(integration_corruption)?;
         planned.push(PlannedTransition {
             claim_id: item.claim_id.clone(),
-            history_index: history_indices[0],
+            history_index,
             next,
             before_statistics,
             after_statistics,
@@ -337,11 +368,98 @@ pub(super) fn apply_explicit_durable(
             plan.before_statistics
         );
         debug_assert_eq!(claim_statistics_document(&plan.next), plan.after_statistics);
-        state.knowledge.claim_versions.push(plan.next.clone());
+        state.knowledge.append_claim_version(plan.next.clone())?;
         state.knowledge.claims.insert(plan.claim_id, plan.next);
     }
     state.catalog.statistics = statistics;
     Ok(())
+}
+
+pub(in crate::engine) fn validate_claim_batch_request(
+    tenant: &str,
+    idempotency_key: &str,
+    request: &ClaimBatchTransitionRequest,
+) -> Result<()> {
+    if tenant.trim().is_empty() || idempotency_key.is_empty() || idempotency_key.len() > 512 {
+        return Err(Error::InvalidInput(
+            "tenant and idempotency key are required; key max is 512 bytes".into(),
+        ));
+    }
+    validate_borrowed_request(request)
+}
+
+pub(in crate::engine) fn prepare_claim_batch_transition(
+    config: &DatabaseConfig,
+    state: &State,
+    tenant: &str,
+    idempotency_key: &str,
+    request: &ClaimBatchTransitionRequest,
+    admission: hook_rules::ManagementEventAdmission,
+) -> Result<ManagementRecord> {
+    validate_claim_batch_request(tenant, idempotency_key, request)?;
+    if state
+        .knowledge
+        .management_idempotency
+        .contains_key(&(tenant.to_owned(), idempotency_key.to_owned()))
+    {
+        return Err(Error::Conflict(
+            "committed claim batch transition must use the replay path".into(),
+        ));
+    }
+    let transitions = canonicalize_request(request)?;
+    validate_storage_rows(transitions.len(), config.storage.max_batch_rows)?;
+    validate_online_targets(
+        state,
+        tenant,
+        &transitions,
+        request.new_status,
+        config.retention_runtime.maximum_delta_mutations_per_commit,
+    )?;
+    let seq = state
+        .commit_seq
+        .checked_add(1)
+        .ok_or_else(|| Error::Conflict("commit sequence exhausted".into()))?;
+    let batch_id = batch_resource_id(tenant, &transitions, request.new_status)?;
+    let hook_rules::ManagementEventAdmission {
+        committed_at,
+        event,
+    } = admission;
+    let audit = AuditEvent {
+        id: resource_id(tenant, "audit"),
+        tenant_id: tenant.to_owned(),
+        action: "claim.batch_transition".into(),
+        subject: request.actor.clone(),
+        object_ids: transitions
+            .iter()
+            .map(|item| item.claim_id.clone())
+            .collect(),
+        outcome: format!("{:?}:{}", request.new_status, request.reason).to_lowercase(),
+        timestamp: committed_at,
+        commit_seq: seq,
+        hook: None,
+    };
+    Ok(ManagementRecord {
+        format_version: if event.is_some() { 3 } else { 1 },
+        commit_seq: seq,
+        committed_at,
+        tenant_id: tenant.to_owned(),
+        idempotency_key: idempotency_key.to_owned(),
+        operation: ManagementOperation::ClaimBatchTransition {
+            transitions,
+            new_status: request.new_status,
+            reason: request.reason.clone(),
+        },
+        audit,
+        outbox: OutboxEvent {
+            id: resource_id(tenant, "outbox"),
+            tenant_id: tenant.to_owned(),
+            event_type: "claim.batch_transitioned".into(),
+            aggregate_id: batch_id,
+            commit_seq: seq,
+            created_at: committed_at,
+            hook: event,
+        },
+    })
 }
 
 impl Database {
@@ -351,96 +469,56 @@ impl Database {
         idempotency_key: &str,
         request: &ClaimBatchTransitionRequest,
     ) -> Result<ManagementResponse> {
-        if tenant.trim().is_empty() || idempotency_key.is_empty() || idempotency_key.len() > 512 {
-            return Err(Error::InvalidInput(
-                "tenant and idempotency key are required; key max is 512 bytes".into(),
-            ));
-        }
-        let transitions = canonicalize_request(request)?;
+        validate_claim_batch_request(tenant, idempotency_key, request)?;
+        let deadline = Deadline::after(Duration::from_secs(30));
         let _commit_guard = self.lock_commit()?;
-        if let Some(response) = self
-            .state
-            .read()
-            .map_err(lock_error)?
+        let record = {
+            let state = self.state.read().map_err(lock_error)?;
+            if let Some(response) = knowledge::replay_management(&state, tenant, idempotency_key)? {
+                return Ok(response);
+            }
+            let now = now_millis();
+            let event =
+                hook_rules::route_claim_batch_transition_outbox(&state, tenant, deadline, now)?;
+            let record = prepare_claim_batch_transition(
+                &self.config,
+                &state,
+                tenant,
+                idempotency_key,
+                request,
+                hook_rules::ManagementEventAdmission {
+                    committed_at: now,
+                    event,
+                },
+            )?;
+            hook_rules::validate_management_outbox_route(&state, &record)?;
+            record
+        };
+        let seq = record.commit_seq;
+        let durable = DurableRecord::Management(Box::new(record.clone()));
+        let prepared_storage = self.prepare_storage_record(&durable)?;
+        self.append_wal_record(&durable)?;
+        self.publish_prepared_record(prepared_storage, seq)?;
+        let mut state = self.state.write().map_err(lock_error)?;
+        apply_management_record(&mut state, record)?;
+        let response = state
             .knowledge
             .management_idempotency
             .get(&(tenant.to_owned(), idempotency_key.to_owned()))
-        {
-            let mut replay = response.clone();
-            replay.idempotent_replay = true;
-            return Ok(replay);
-        }
-        validate_storage_rows(transitions.len(), self.config.storage.max_batch_rows)?;
-        let seq = {
-            let state = self.state.read().map_err(lock_error)?;
-            validate_online_targets(
-                &state,
-                tenant,
-                &transitions,
-                request.new_status,
-                self.config
-                    .retention_runtime
-                    .maximum_delta_mutations_per_commit,
-            )?;
-            state
-                .commit_seq
-                .checked_add(1)
-                .ok_or_else(|| Error::Conflict("commit sequence exhausted".into()))?
-        };
-        let batch_id = batch_resource_id(tenant, &transitions, request.new_status)?;
-        let now = now_millis();
-        let audit = AuditEvent {
-            id: resource_id(tenant, "audit"),
-            tenant_id: tenant.to_owned(),
-            action: "claim.batch_transition".into(),
-            subject: request.actor.clone(),
-            object_ids: transitions
-                .iter()
-                .map(|item| item.claim_id.clone())
-                .collect(),
-            outcome: format!("{:?}:{}", request.new_status, request.reason).to_lowercase(),
-            timestamp: now,
-            commit_seq: seq,
-        };
-        let outbox = OutboxEvent {
-            id: resource_id(tenant, "outbox"),
-            tenant_id: tenant.to_owned(),
-            event_type: "claim.batch_transitioned".into(),
-            aggregate_id: batch_id.clone(),
-            commit_seq: seq,
-            created_at: now,
-        };
-        let record = ManagementRecord {
-            format_version: 1,
-            commit_seq: seq,
-            committed_at: now,
-            tenant_id: tenant.to_owned(),
-            idempotency_key: idempotency_key.to_owned(),
-            operation: ManagementOperation::ClaimBatchTransition {
-                transitions,
-                new_status: request.new_status,
-                reason: request.reason.clone(),
-            },
-            audit: audit.clone(),
-            outbox,
-        };
-        let durable = DurableRecord::Management(Box::new(record.clone()));
-        let prepared = self.prepare_storage_record(&durable)?;
-        self.append_wal_record(&durable)?;
-        self.publish_prepared_record(prepared, seq);
-        let mut state = self.state.write().map_err(lock_error)?;
-        apply_management_record(&mut state, record)?;
+            .cloned()
+            .ok_or_else(|| Error::Corruption {
+                offset: 0,
+                reason: "durable claim batch response is absent after apply".into(),
+            })?;
         let index_sync_failed = self.synchronize_indexes_after_commit(&state, seq).is_err();
         drop(state);
         let retention_sync_failed = !self.synchronize_retention_after_commit(&durable, seq);
         if index_sync_failed || retention_sync_failed {
             self.metrics.ready.store(false, Ordering::Release);
         }
-        Ok(ManagementResponse {
-            commit_seq: seq,
-            resource_id: batch_id,
-            trace_id: audit.id,
-            idempotent_replay: false,
-        })
+        Ok(response)
     }
 }
+
+#[cfg(test)]
+mod borrowed_validation_tests;

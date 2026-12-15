@@ -143,9 +143,13 @@ impl ColumnCodecRegistry {
     /// This is used when persistent metadata cannot prove that a file's typed
     /// projection contract matches the current runtime.
     pub fn without_typed_projections(&self) -> Self {
-        let mut runtime = self.clone();
-        runtime.typed_projections = TypedProjectionRegistry::new();
-        runtime
+        Self {
+            codecs: self.codecs.clone(),
+            filters: self.filters.clone(),
+            page_codecs: self.page_codecs.clone(),
+            typed_projections: TypedProjectionRegistry::new(),
+            typed_predicates: self.typed_predicates.clone(),
+        }
     }
 
     pub fn typed_predicates(&self) -> &TypedPredicateRegistry {

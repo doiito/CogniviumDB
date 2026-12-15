@@ -3,21 +3,36 @@ use cognivium_types::{CommitSeq, ResourceId};
 
 use std::sync::Arc;
 
-use super::{SegmentReader, corrupt};
+use super::SegmentReader;
 use crate::PointLookup;
 use crate::codec::{
     decode_authority_visible_header, decode_authority_visible_headers_batch, decode_visible,
 };
-use crate::format_v3;
 use crate::lazy::{LazyPhysicalRow, LazyReadOperationObserver, LazyReadScope, PayloadPageReader};
 use crate::model::{GroupMetadata, GroupStorage, PhysicalRow};
 
 impl SegmentReader {
+    #[inline]
     pub fn visible(&self, id: &ResourceId, snapshot: CommitSeq) -> Result<Option<PhysicalRow>> {
-        self.visible_with_lookup(&PointLookup::new(id), snapshot)
+        if self.row_count == 0 {
+            return Ok(None);
+        }
+        self.visible_nonempty(&PointLookup::new(id), snapshot)
     }
 
+    #[inline]
     pub fn visible_with_lookup(
+        &self,
+        lookup: &PointLookup<'_>,
+        snapshot: CommitSeq,
+    ) -> Result<Option<PhysicalRow>> {
+        if self.row_count == 0 {
+            return Ok(None);
+        }
+        self.visible_nonempty(lookup, snapshot)
+    }
+
+    fn visible_nonempty(
         &self,
         lookup: &PointLookup<'_>,
         snapshot: CommitSeq,
@@ -32,35 +47,51 @@ impl SegmentReader {
         if groups.peek().is_none() {
             return Ok(None);
         }
-        let cache_decoded_groups = self.cache_can_hold_all();
+        if !self.cache_can_hold_all() {
+            return self.visible_uncached(lookup, snapshot, groups);
+        }
         for group in groups {
-            let candidate = if cache_decoded_groups {
-                let rows = if let Some(rows) = self.decoded_groups.get(&self.cache_key(group))? {
-                    rows
-                } else {
-                    if !self.filter_may_contain(group, lookup)? {
-                        continue;
-                    }
-                    self.decode_after_cache_miss(group)?
-                };
-                visible_in_rows(&rows, id, snapshot).cloned()
+            let rows = if let Some(rows) = self.decoded_groups.get(&self.cache_key(group))? {
+                rows
             } else {
                 if !self.filter_may_contain(group, lookup)? {
                     continue;
                 }
-                match &group.storage {
-                    GroupStorage::V2 => {
-                        let block = self.block(group)?;
-                        decode_visible(&block, &self.limits, id, snapshot)?
-                    }
-                    GroupStorage::V3(layout) => self
-                        .lazy_visible(group, layout, id, snapshot)?
-                        .map(|row| row.materialize())
-                        .transpose()?,
+                self.decode_after_cache_miss(group)?
+            };
+            // Groups are strictly ordered by (ID, commit). A newer group
+            // may still have no version of this ID at the requested snapshot.
+            if let Some(index) = visible_index_in_rows(&rows, id, snapshot) {
+                return Ok(Some(rows[index].clone()));
+            }
+        }
+        Ok(None)
+    }
+
+    // Keep block reads and lazy materialization out of the cache-hit frame.
+    #[inline(never)]
+    fn visible_uncached<'a>(
+        &self,
+        lookup: &PointLookup<'_>,
+        snapshot: CommitSeq,
+        groups: impl Iterator<Item = &'a GroupMetadata>,
+    ) -> Result<Option<PhysicalRow>> {
+        let id = lookup.id();
+        for group in groups {
+            if !self.filter_may_contain(group, lookup)? {
+                continue;
+            }
+            let candidate = match &group.storage {
+                GroupStorage::V2 => {
+                    let block = self.block(group)?;
+                    decode_visible(&block, &self.limits, id, snapshot)?
                 }
+                GroupStorage::V3(layout) => self
+                    .lazy_visible(group, layout, id, snapshot)?
+                    .map(|row| row.materialize())
+                    .transpose()?,
             };
             if candidate.is_some() {
-                // Open verified strict (ID, commit) order across all groups.
                 return Ok(candidate);
             }
         }
@@ -118,14 +149,15 @@ impl SegmentReader {
                 if let Some(deadline) = deadline {
                     deadline.check()?;
                 }
-                let start = ids.partition_point(|id| id.as_str() < group.min_id.as_str());
-                let end = ids.partition_point(|id| id.as_str() <= group.max_id.as_str());
+                let start = ids.partition_point(|id| group.min_id().cmp_str(id.as_str()).is_gt());
+                let end = ids.partition_point(|id| !group.max_id().cmp_str(id.as_str()).is_lt());
                 if start == end || output[start..end].iter().all(Option::is_some) {
                     continue;
                 }
                 if let Some(rows) = self.decoded_groups.get(&self.cache_key(group))? {
                     touched_groups += 1;
-                    fill_from_decoded(ids, start..end, snapshot, rows, &mut output);
+                    let candidates = (start..end).map(|index| (index, ids[index]));
+                    fill_candidates_from_decoded(candidates, snapshot, rows, &mut output);
                     continue;
                 }
                 let mut candidates = Vec::new();
@@ -158,7 +190,7 @@ impl SegmentReader {
                         }
                         None => self.decode_after_cache_miss(group)?,
                     };
-                    fill_candidates_from_decoded(&candidates, snapshot, rows, &mut output);
+                    fill_candidates_from_decoded(candidates, snapshot, rows, &mut output);
                     continue;
                 }
                 match &group.storage {
@@ -169,7 +201,7 @@ impl SegmentReader {
                             }
                             None => self.decode_uncached_rows(group)?,
                         };
-                        fill_candidates_from_decoded(&candidates, snapshot, rows, &mut output);
+                        fill_candidates_from_decoded(candidates, snapshot, rows, &mut output);
                     }
                     GroupStorage::V3(layout) => {
                         self.lazy_visible_batch_group(
@@ -204,61 +236,41 @@ impl SegmentReader {
         output: &mut [Option<LazyPhysicalRow>],
         operation: Option<&LazyReadOperationObserver>,
     ) -> Result<()> {
-        let metadata_bytes = layout.columns[7]
-            .range
-            .end
-            .checked_sub(layout.columns[0].range.start)
-            .ok_or_else(|| corrupt("point metadata extent range is invalid"))?;
-        let _metadata = self
-            .decoded_groups
-            .read_memory()
-            .reserve_lazy_decode(metadata_bytes)?;
-        let columns = format_v3::read_lazy_metadata_columns(
-            self.source.as_ref(),
-            self.region_start,
-            layout,
-            &self.limits,
-            self.decoded_groups.read_memory(),
-            operation.map(LazyReadOperationObserver::source),
-        )?;
-        self.lazy_counters.record_metadata(1, metadata_bytes);
+        let metadata = self.load_authority_metadata(group, layout, operation)?;
         self.lazy_counters
             .record_payload_available(layout.payload_logical_bytes);
         if let Some(operation) = operation {
-            operation.counters().record_metadata(1, metadata_bytes);
             operation
                 .counters()
                 .record_payload_available(layout.payload_logical_bytes);
         }
-        let refs = columns.each_ref().map(Vec::as_slice);
-        let ids = candidates.iter().map(|(_, id)| *id).collect::<Vec<_>>();
+        let refs = metadata.columns().each_ref().map(Box::as_ref);
         let selected = decode_authority_visible_headers_batch(
             refs,
             layout.payload_logical_bytes,
             group.row_count,
             &self.limits,
-            &ids,
+            candidates,
             snapshot,
         )?;
-        let page_reader = selected.iter().any(Option::is_some).then(|| {
-            PayloadPageReader::new(
-                Arc::clone(&self.source),
-                self.region_start,
-                Arc::clone(&layout.payload_pages),
-                &self.limits,
-                LazyReadScope::new(Arc::clone(&self.lazy_counters), operation.cloned()),
-                self.codec_registry.page_codec_runtime().clone(),
-                self.decoded_groups.read_memory().clone(),
-            )
-        });
-        for ((index, _), selected) in candidates.iter().zip(selected) {
-            if let Some((header, range)) = selected {
-                output[*index] = Some(LazyPhysicalRow::paged(
-                    header,
-                    Arc::clone(page_reader.as_ref().expect("selected row has page reader")),
-                    range,
-                ));
-            }
+        if selected.is_empty() {
+            return Ok(());
+        }
+        let page_reader = PayloadPageReader::new(
+            Arc::clone(&self.source),
+            self.region_start,
+            Arc::clone(&layout.payload_pages),
+            &self.limits,
+            LazyReadScope::new(Arc::clone(&self.lazy_counters), operation.cloned()),
+            self.codec_registry.page_codec_runtime().clone(),
+            self.decoded_groups.read_memory().clone(),
+        );
+        for row in selected {
+            output[row.output_index] = Some(LazyPhysicalRow::paged(
+                row.header,
+                Arc::clone(&page_reader),
+                row.payload_range,
+            ));
         }
         Ok(())
     }
@@ -269,27 +281,10 @@ impl SegmentReader {
         id: &ResourceId,
         snapshot: CommitSeq,
     ) -> Result<Option<LazyPhysicalRow>> {
-        let metadata_bytes = layout.columns[7]
-            .range
-            .end
-            .checked_sub(layout.columns[0].range.start)
-            .ok_or_else(|| corrupt("point metadata extent range is invalid"))?;
-        let _metadata = self
-            .decoded_groups
-            .read_memory()
-            .reserve_lazy_decode(metadata_bytes)?;
-        let columns = format_v3::read_lazy_metadata_columns(
-            self.source.as_ref(),
-            self.region_start,
-            layout,
-            &self.limits,
-            self.decoded_groups.read_memory(),
-            None,
-        )?;
-        self.lazy_counters.record_metadata(1, metadata_bytes);
+        let metadata = self.load_authority_metadata(group, layout, None)?;
         self.lazy_counters
             .record_payload_available(layout.payload_logical_bytes);
-        let refs = columns.each_ref().map(Vec::as_slice);
+        let refs = metadata.columns().each_ref().map(Box::as_ref);
         let Some((header, range)) = decode_authority_visible_header(
             refs,
             layout.payload_logical_bytes,
@@ -350,13 +345,8 @@ impl SegmentReader {
             .filter(|group| group.min_commit <= snapshot)
         {
             let candidate = if let Some(rows) = self.decoded_groups.get(&self.cache_key(group))? {
-                visible_in_rows(&rows, id, snapshot).map(|row| {
-                    let index = rows.partition_point(|candidate| {
-                        (&candidate.resource_id, candidate.commit_seq)
-                            < (&row.resource_id, row.commit_seq)
-                    });
-                    LazyPhysicalRow::shared(rows.clone(), index)
-                })
+                visible_index_in_rows(&rows, id, snapshot)
+                    .map(|index| LazyPhysicalRow::shared(rows, index))
             } else {
                 if !self.filter_may_contain(group, lookup)? {
                     continue;
@@ -378,56 +368,40 @@ impl SegmentReader {
     }
 }
 
-fn visible_in_rows<'a>(
-    rows: &'a [PhysicalRow],
-    id: &ResourceId,
-    snapshot: CommitSeq,
-) -> Option<&'a PhysicalRow> {
-    let first = rows.partition_point(|row| row.resource_id.as_str() < id.as_str());
-    let after = rows[first..].partition_point(|row| row.resource_id.as_str() == id.as_str());
-    let matching = &rows[first..first + after];
-    let visible_end = matching.partition_point(|row| row.commit_seq <= snapshot);
-    matching.get(..visible_end).and_then(|rows| rows.last())
-}
-
 fn visible_index_in_rows(
     rows: &[PhysicalRow],
     id: &ResourceId,
     snapshot: CommitSeq,
 ) -> Option<usize> {
-    let first = rows.partition_point(|row| row.resource_id.as_str() < id.as_str());
-    let after = rows[first..].partition_point(|row| row.resource_id.as_str() == id.as_str());
-    let matching = &rows[first..first + after];
-    let visible_end = matching.partition_point(|row| row.commit_seq <= snapshot);
-    (visible_end != 0).then_some(first + visible_end - 1)
+    if let [row] = rows {
+        return (row.commit_seq <= snapshot && &row.resource_id == id).then_some(0);
+    }
+    // Decoded rows are strictly ordered by (ID, commit). The predecessor
+    // may be absent or belong to the previous ID on an old snapshot.
+    let end = rows.partition_point(|row| (&row.resource_id, row.commit_seq) <= (id, snapshot));
+    let index = end.checked_sub(1)?;
+    (&rows[index].resource_id == id).then_some(index)
 }
 
-fn fill_from_decoded(
-    ids: &[&ResourceId],
-    range: std::ops::Range<usize>,
-    snapshot: CommitSeq,
-    rows: crate::cache::SharedDecodedRows,
-    output: &mut [Option<LazyPhysicalRow>],
-) {
-    let candidates = range
-        .filter(|index| output[*index].is_none())
-        .map(|index| (index, ids[index]))
-        .collect::<Vec<_>>();
-    fill_candidates_from_decoded(&candidates, snapshot, rows, output);
-}
-
-fn fill_candidates_from_decoded(
-    candidates: &[(usize, &ResourceId)],
+fn fill_candidates_from_decoded<'a>(
+    candidates: impl IntoIterator<Item = (usize, &'a ResourceId)>,
     snapshot: CommitSeq,
     rows: crate::cache::SharedDecodedRows,
     output: &mut [Option<LazyPhysicalRow>],
 ) {
     for (output_index, id) in candidates {
-        if let Some(row_index) = visible_index_in_rows(&rows, id, snapshot) {
-            output[*output_index] = Some(LazyPhysicalRow::shared(rows.clone(), row_index));
+        // A newer group may already have supplied a row, including a tombstone.
+        let slot = &mut output[output_index];
+        if slot.is_none()
+            && let Some(row_index) = visible_index_in_rows(&rows, id, snapshot)
+        {
+            *slot = Some(LazyPhysicalRow::shared(rows.clone(), row_index));
         }
     }
 }
+
+#[cfg(test)]
+mod batch_tests;
 
 #[cfg(test)]
 mod tests {
@@ -456,6 +430,314 @@ mod tests {
             schema_version: 1,
             operation: RowOperation::Put,
             payload: vec![id.as_bytes()[0]; bytes],
+        }
+    }
+
+    #[test]
+    fn empty_point_entries_skip_source_and_shared_cache() {
+        let limits = ColumnarLimits::default();
+        let legacy = crate::codec::encode_v2_fixture(Vec::new(), &limits).unwrap();
+        let (current, _) = SegmentReader::build(Vec::new(), limits.clone()).unwrap();
+        let id = ResourceId::parse("知识/".repeat(128)).unwrap();
+        let lookup = PointLookup::new(&id);
+        for bytes in [legacy, current] {
+            let reader = SegmentReader::open(bytes, limits.clone()).unwrap();
+            let cache = reader.cache_usage().unwrap();
+            let source = reader.source_usage();
+            for snapshot in [CommitSeq(0), CommitSeq(u64::MAX)] {
+                assert_eq!(reader.visible(&id, snapshot).unwrap(), None);
+                assert_eq!(reader.visible_with_lookup(&lookup, snapshot).unwrap(), None);
+            }
+            assert_eq!(reader.cache_usage().unwrap(), cache);
+            assert_eq!(reader.source_usage(), source);
+        }
+    }
+
+    #[test]
+    fn reused_lookup_returns_owned_history_without_pinning_or_skipping_a_group() {
+        let old = id_row("key", 2, 8_193);
+        let mut deleted = id_row("key", 4, 0);
+        deleted.operation = RowOperation::Delete;
+        let rows = vec![
+            id_row("a", 1, 1),
+            old.clone(),
+            deleted.clone(),
+            id_row("z", 1, 1),
+        ];
+        let lookup = PointLookup::new(&old.resource_id);
+        for cached in [false, true] {
+            let limits = ColumnarLimits {
+                row_group_rows: 2,
+                max_cached_row_groups: if cached { 2 } else { 1 },
+                ..Default::default()
+            };
+            let legacy = crate::codec::encode_v2_fixture(rows.clone(), &limits).unwrap();
+            let (current, _) = SegmentReader::build(rows.clone(), limits.clone()).unwrap();
+            for bytes in [legacy, current] {
+                let reader = SegmentReader::open(bytes, limits.clone()).unwrap();
+                assert_eq!(reader.point_working_set_fits_cache(), cached);
+                let read = |seq| reader.visible_with_lookup(&lookup, CommitSeq(seq)).unwrap();
+                // The right group is admitted by z, but its version of key is too new.
+                assert_eq!(
+                    reader.point_candidate_group_count(lookup.id(), CommitSeq(2)),
+                    2
+                );
+                let mut first = read(2).unwrap();
+                assert_eq!(first, old);
+                first.payload.fill(0);
+                first.type_url.clear();
+                let before = reader.cache_usage().unwrap();
+                let source = reader.source_usage();
+                assert_eq!(read(1), None);
+                assert_eq!(read(3).as_ref(), Some(&old));
+                assert_eq!(read(4).as_ref(), Some(&deleted));
+                let retained = read(2).unwrap();
+                let after = reader.cache_usage().unwrap();
+                assert_eq!(after.pinned_groups, 0);
+                if cached {
+                    assert_eq!(after.hits - before.hits, 7);
+                    assert_eq!(after.misses, before.misses);
+                    assert_eq!(reader.source_usage(), source);
+                } else {
+                    // V3 may retain authority metadata in the same pool.
+                    assert_eq!(after.groups, after.authority_metadata_entries);
+                    assert_eq!(after.groups, usize::from(reader.format_major == 3));
+                    assert_eq!(after.insertions, 0);
+                    assert_eq!(after.hits, 0);
+                }
+                drop(reader);
+                assert_eq!(retained, old);
+            }
+        }
+    }
+
+    #[test]
+    fn single_group_point_bounds_preserve_snapshots_and_warm_cache_hits() {
+        let prefix = "长前缀/".repeat(64);
+        let (left, right) = (format!("{prefix}甲"), format!("{prefix}界"));
+        assert!(left < right);
+        let only = id_row(&left, 2, 3);
+        let mut deleted = id_row(&left, 4, 0);
+        deleted.operation = RowOperation::Delete;
+        let keys = [
+            prefix.clone(),
+            format!("{prefix}乙"),
+            left.clone(),
+            format!("{left}~"),
+            right.clone(),
+            format!("{right}后"),
+        ]
+        .map(|key| ResourceId::parse(key).unwrap());
+        let limits = ColumnarLimits::default();
+        let mut checked = 0;
+        let mut candidates = 0;
+        for rows in [
+            vec![only.clone()],
+            vec![only.clone(), deleted],
+            vec![only, id_row(&right, 3, 1)],
+        ] {
+            let legacy = SegmentReader::open(
+                crate::codec::encode_v2_fixture(rows.clone(), &limits).unwrap(),
+                limits.clone(),
+            )
+            .unwrap();
+            let (_, current) = SegmentReader::build(rows.clone(), limits.clone()).unwrap();
+            for reader in [legacy, current] {
+                assert_eq!(reader.all_rows().unwrap(), rows);
+                let before = reader.cache_usage().unwrap();
+                let mut hits = 0;
+                for seq in [0, 1, 2, 3, 4, u64::MAX] {
+                    let snapshot = CommitSeq(seq);
+                    for id in &keys {
+                        let inside = rows[0].commit_seq <= snapshot
+                            && rows[0].resource_id <= *id
+                            && *id <= rows.last().unwrap().resource_id;
+                        assert_eq!(
+                            reader.point_candidate_group_count(id, snapshot),
+                            usize::from(inside)
+                        );
+                        let expected = rows
+                            .iter()
+                            .rfind(|row| &row.resource_id == id && row.commit_seq <= snapshot)
+                            .cloned();
+                        assert_eq!(reader.visible(id, snapshot).unwrap(), expected);
+                        let lazy = reader.visible_lazy(id, snapshot).unwrap();
+                        assert_eq!(lazy.map(|row| row.materialize().unwrap()), expected);
+                        checked += 1;
+                        candidates += usize::from(inside);
+                        hits += 2 * u64::from(inside);
+                    }
+                }
+                let after = reader.cache_usage().unwrap();
+                assert_eq!(after.hits - before.hits, hits);
+                assert_eq!(after.misses, before.misses);
+                assert_eq!(after.pinned_groups, 0);
+            }
+        }
+        println!(
+            "checked={checked} candidates={candidates} cache_hits={}",
+            2 * candidates
+        );
+    }
+
+    #[test]
+    fn warm_batch_keeps_newer_winners_across_wide_gaps() {
+        let ids: Vec<_> = (0..4096)
+            .map(|i| ResourceId::parse(format!("中文-{i:04}")).unwrap())
+            .collect();
+        let refs: Vec<_> = ids.iter().collect();
+        let mut rows = vec![
+            id_row(ids[0].as_str(), 1, 8),
+            id_row(ids[2048].as_str(), 1, 8),
+            id_row(ids[2048].as_str(), 3, 0),
+            id_row(ids[4095].as_str(), 1, 8),
+        ];
+        rows[2].operation = RowOperation::Delete;
+        let limits = ColumnarLimits {
+            row_group_rows: 2,
+            ..Default::default()
+        };
+        let legacy = crate::codec::encode_v2_fixture(rows.clone(), &limits).unwrap();
+        let (current, _) = SegmentReader::build(rows.clone(), limits.clone()).unwrap();
+        for bytes in [legacy, current] {
+            let cache = RowGroupCachePool::from_limits(&limits).unwrap();
+            let reader =
+                SegmentReader::open_with_cache(bytes, limits.clone(), cache.clone()).unwrap();
+            assert_eq!(reader.all_rows().unwrap(), rows);
+            let mut batches = Vec::new();
+            for seq in [2, 3] {
+                let before = cache.usage().unwrap();
+                let observer = LazyReadOperationObserver::new();
+                let batch = reader
+                    .visible_lazy_batch_observed(&refs, CommitSeq(seq), None, observer.clone())
+                    .unwrap();
+                let receipt = observer.receipt();
+                assert_eq!(receipt.source, Default::default());
+                assert_eq!(receipt.lazy.point_batch_calls, 1);
+                assert_eq!(receipt.lazy.point_batch_ids, 4096);
+                assert_eq!(receipt.lazy.point_batch_groups, 2);
+                assert_eq!(receipt.lazy.metadata_read_calls, 0);
+                assert_eq!(receipt.lazy.payload_read_pages, 0);
+                assert_eq!(cache.usage().unwrap().hits, before.hits + 2);
+                assert_eq!(cache.usage().unwrap().pinned_groups, 2);
+                batches.push(batch);
+            }
+            drop(reader);
+            for (batch, middle) in batches.into_iter().zip([1, 2]) {
+                assert_eq!(batch.len(), ids.len());
+                for (index, selected) in batch.into_iter().enumerate() {
+                    let expected = match index {
+                        0 => Some(&rows[0]),
+                        2048 => Some(&rows[middle]),
+                        4095 => Some(&rows[3]),
+                        _ => None,
+                    };
+                    assert_eq!(
+                        selected.map(|r| r.materialize().unwrap()).as_ref(),
+                        expected
+                    );
+                }
+            }
+            assert_eq!(cache.usage().unwrap().pinned_groups, 0);
+        }
+    }
+
+    #[test]
+    fn decoded_batch_skips_first_key_newer_than_snapshot() {
+        let rows = vec![id_row("a", 3, 8), id_row("b", 1, 8)];
+        let (_, reader) = SegmentReader::build(rows.clone(), ColumnarLimits::default()).unwrap();
+        reader.all_rows().unwrap();
+        let before = reader.cache_usage().unwrap();
+        let ids = [&rows[0].resource_id, &rows[1].resource_id];
+        let selected = reader.visible_lazy_batch(&ids, CommitSeq(2), None).unwrap();
+        assert_eq!(reader.cache_usage().unwrap().hits, before.hits + 1);
+        assert!(selected[0].is_none());
+        assert_eq!(
+            selected[1].as_ref().unwrap().materialize().unwrap(),
+            rows[1]
+        );
+    }
+
+    #[test]
+    fn decoded_index_matches_reverse_scan_for_all_small_histories() {
+        let prefix = "历史版本".repeat(32);
+        let ids = ["a", "b", "c", "d", "e", "f", "g"]
+            .map(|suffix| ResourceId::parse(format!("{prefix}{suffix}")).unwrap());
+        let mut versions = Vec::new();
+        for id in [&ids[1], &ids[3], &ids[5]] {
+            for seq in [1, 3, u64::MAX] {
+                let mut row = id_row(id.as_str(), seq, 1);
+                if seq == 3 {
+                    row.operation = RowOperation::Delete;
+                    row.payload.clear();
+                }
+                versions.push(row);
+            }
+        }
+        for mask in 0..1usize << versions.len() {
+            let rows: Vec<_> = versions
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| mask & (1 << index) != 0)
+                .map(|(_, row)| row.clone())
+                .collect();
+            for id in &ids {
+                for seq in [0, 1, 2, 3, u64::MAX - 1, u64::MAX] {
+                    let expected = rows
+                        .iter()
+                        .rposition(|row| &row.resource_id == id && row.commit_seq.0 <= seq);
+                    assert_eq!(
+                        visible_index_in_rows(&rows, id, CommitSeq(seq)),
+                        expected,
+                        "mask {mask}, id {id:?}, snapshot {seq}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn decoded_first_key_miss_and_neighbor_tombstone_agree_across_readers() {
+        let mut rows = vec![
+            id_row("a", 5, 8),
+            id_row("b", 1, 8),
+            id_row("b", 3, 0),
+            id_row("d", 2, 8),
+        ];
+        rows[2].operation = RowOperation::Delete;
+        let ids = ["a", "b", "c", "d"].map(|id| ResourceId::parse(id).unwrap());
+        let refs = ids.each_ref();
+        for cached in [false, true] {
+            let limits = ColumnarLimits {
+                row_group_rows: 4,
+                max_cached_row_group_bytes: if cached { 1024 * 1024 } else { 1 },
+                ..Default::default()
+            };
+            let legacy = SegmentReader::open(
+                crate::codec::encode_v2_fixture(rows.clone(), &limits).unwrap(),
+                limits.clone(),
+            )
+            .unwrap();
+            let (_, current) = SegmentReader::build(rows.clone(), limits).unwrap();
+            for reader in [&legacy, &current] {
+                if cached {
+                    reader.all_rows().unwrap();
+                }
+                for seq in [0, 1, 2, 3, 4, 5, u64::MAX] {
+                    let snapshot = CommitSeq(seq);
+                    let batch = reader.visible_lazy_batch(&refs, snapshot, None).unwrap();
+                    for (id, selected) in ids.iter().zip(batch) {
+                        let expected = rows
+                            .iter()
+                            .rfind(|row| &row.resource_id == id && row.commit_seq <= snapshot)
+                            .cloned();
+                        assert_eq!(reader.visible(id, snapshot).unwrap(), expected);
+                        let lazy = reader.visible_lazy(id, snapshot).unwrap();
+                        assert_eq!(lazy.map(|r| r.materialize().unwrap()), expected);
+                        assert_eq!(selected.map(|r| r.materialize().unwrap()), expected);
+                    }
+                }
+            }
         }
     }
 
@@ -509,6 +791,62 @@ mod tests {
             reader.lazy_usage().payload_read_pages,
             before.payload_read_pages
         );
+    }
+
+    #[test]
+    fn lazy_batches_reuse_bounded_authority_metadata_without_source_reads() {
+        let config = ColumnarLimits {
+            row_group_rows: 16,
+            max_cached_row_group_bytes: 4 * 1024,
+            payload_page_bytes: 32 * 1024,
+            point_filter: PointFilterPolicy::Off,
+            ..Default::default()
+        };
+        let rows = ["a", "b", "c", "d"]
+            .into_iter()
+            .map(|id| id_row(id, 1, 4_096))
+            .collect::<Vec<_>>();
+        let (_, reader) = SegmentReader::build(rows, config).unwrap();
+        assert!(!reader.point_working_set_fits_cache());
+        let ids = ["a", "b", "c"].map(|id| ResourceId::parse(id).unwrap());
+        let references = ids.iter().collect::<Vec<_>>();
+        let first_operation = LazyReadOperationObserver::new();
+        drop(
+            reader
+                .visible_lazy_batch_observed(
+                    &references,
+                    CommitSeq(1),
+                    None,
+                    first_operation.clone(),
+                )
+                .unwrap(),
+        );
+        let first = first_operation.receipt();
+        assert_eq!(first.lazy.metadata_read_calls, 1);
+        assert_eq!(first.source.resident_calls, 1);
+        let second_operation = LazyReadOperationObserver::new();
+        drop(
+            reader
+                .visible_lazy_batch_observed(
+                    &references,
+                    CommitSeq(1),
+                    None,
+                    second_operation.clone(),
+                )
+                .unwrap(),
+        );
+        let second = second_operation.receipt();
+        assert_eq!(second.lazy.metadata_read_calls, 0);
+        assert_eq!(second.source.resident_calls, 0);
+        assert_eq!(second.source.source_calls, 0);
+        assert_eq!(reader.lazy_usage().metadata_read_calls, 1);
+        let usage = reader.cache_usage().unwrap();
+        assert_eq!(usage.groups, 1);
+        assert_eq!(usage.authority_metadata_entries, 1);
+        assert_eq!(usage.authority_metadata_misses, 1);
+        assert_eq!(usage.authority_metadata_hits, 1);
+        assert_eq!(usage.authority_metadata_insertions, 1);
+        assert!(usage.authority_metadata_bytes <= 4 * 1024);
     }
 
     #[test]

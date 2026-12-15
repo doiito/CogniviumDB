@@ -229,27 +229,138 @@ impl ColumnarLimits {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct GroupMetadata {
+/// Validated non-key fields, held while a source caller checks temporary rows.
+#[derive(Debug)]
+pub(crate) struct GroupMetadataFields {
     pub offset: usize,
     pub length: usize,
     pub first_row: usize,
     pub row_count: usize,
     pub decoded_estimated_bytes: usize,
+    pub governed_header_memory: Option<crate::cursor_memory::HeaderMemoryPlan>,
     pub min_commit: CommitSeq,
     pub max_commit: CommitSeq,
+    pub unique_resource_ids: bool,
+    pub storage: GroupStorage,
+}
+
+impl GroupMetadataFields {
+    #[inline]
+    pub(crate) fn into_metadata(
+        self,
+        homogeneous_put_type: Option<Box<str>>,
+        source_schema_summary: crate::source_schema_summary::SourceSchemaSummary,
+    ) -> GroupMetadata<()> {
+        GroupMetadata {
+            offset: self.offset,
+            length: self.length,
+            first_row: self.first_row,
+            row_count: self.row_count,
+            decoded_estimated_bytes: self.decoded_estimated_bytes,
+            governed_header_memory: self.governed_header_memory,
+            min_commit: self.min_commit,
+            max_commit: self.max_commit,
+            fences: (),
+            unique_resource_ids: self.unique_resource_ids,
+            homogeneous_put_type,
+            source_schema_summary,
+            storage: self.storage,
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+#[cfg_attr(test, derive(Clone))]
+pub(crate) struct OwnedFenceStrings {
     pub min_id: String,
     pub max_id: String,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+#[cfg_attr(test, derive(Clone))]
+pub(crate) struct GroupMetadata<K = crate::fence_directory::FenceBounds> {
+    pub offset: usize,
+    pub length: usize,
+    pub first_row: usize,
+    pub row_count: usize,
+    pub decoded_estimated_bytes: usize,
+    /// Validated metadata-only header allocation plan; V2 has no such port.
+    pub governed_header_memory: Option<crate::cursor_memory::HeaderMemoryPlan>,
+    pub min_commit: CommitSeq,
+    pub max_commit: CommitSeq,
+    pub fences: K,
     pub unique_resource_ids: bool,
-    pub homogeneous_put_type: Option<String>,
+    pub homogeneous_put_type: Option<Box<str>>,
     pub source_schema_summary: crate::source_schema_summary::SourceSchemaSummary,
     pub storage: GroupStorage,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+impl GroupMetadata {
+    #[inline]
+    pub(crate) fn min_id(&self) -> crate::fence_directory::FenceKey<'_> {
+        self.fences.min()
+    }
+    #[inline]
+    pub(crate) fn max_id(&self) -> crate::fence_directory::FenceKey<'_> {
+        self.fences.max()
+    }
+}
+
+impl<K> GroupMetadata<K> {
+    #[inline]
+    pub(crate) fn with_fences<F>(self, fences: F) -> GroupMetadata<F> {
+        self.map_fences_with(|old| {
+            drop(old);
+            (fences, ())
+        })
+        .0
+    }
+
+    #[inline]
+    pub(crate) fn map_fences_with<F, T>(
+        self,
+        operation: impl FnOnce(K) -> (F, T),
+    ) -> (GroupMetadata<F>, T) {
+        let Self {
+            offset,
+            length,
+            first_row,
+            row_count,
+            decoded_estimated_bytes,
+            governed_header_memory,
+            min_commit,
+            max_commit,
+            fences: old,
+            unique_resource_ids,
+            homogeneous_put_type,
+            source_schema_summary,
+            storage,
+        } = self;
+        let (fences, result) = operation(old);
+        let metadata = GroupMetadata {
+            offset,
+            length,
+            first_row,
+            row_count,
+            decoded_estimated_bytes,
+            governed_header_memory,
+            min_commit,
+            max_commit,
+            fences,
+            unique_resource_ids,
+            homogeneous_put_type,
+            source_schema_summary,
+            storage,
+        };
+        (metadata, result)
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+#[cfg_attr(test, derive(Clone))]
 pub(crate) enum GroupStorage {
     V2,
-    V3(Arc<V3GroupLayout>),
+    V3(Box<V3GroupLayout>),
 }
 
 impl GroupStorage {
@@ -262,10 +373,11 @@ impl GroupStorage {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
+#[cfg_attr(test, derive(Clone))]
 pub(crate) struct V3GroupLayout {
-    pub columns: Arc<[V3ColumnLocation]>,
-    pub payload_pages: Arc<[V3PayloadPage]>,
+    pub columns: Box<[V3ColumnLocation]>,
+    pub payload_pages: Arc<crate::page_directory::PageDirectory>,
     pub payload_logical_bytes: usize,
     pub membership_digest: Option<[u8; 32]>,
 }

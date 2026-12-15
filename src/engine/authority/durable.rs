@@ -12,6 +12,7 @@ impl LocalAuthoritySnapshot {
         after: CommitSeq,
         through: CommitSeq,
         batch_rows: usize,
+        memory: &SharedMemoryBudget,
         deadline: Deadline,
         visitor: &mut AuthorityDurableRecordVisitor<'_>,
     ) -> Result<()> {
@@ -90,15 +91,13 @@ impl LocalAuthoritySnapshot {
                 let row = row.ok_or_else(|| {
                     corrupt_message(format!("durable record {expected} is missing"))
                 })?;
-                let record: DurableRecord =
-                    serde_json::from_slice(&row.payload).map_err(|error| {
-                        corrupt_message(format!("durable record JSON is invalid: {error}"))
-                    })?;
+                let record =
+                    crate::security_wire::decode_with(&row.payload, |bytes| memory.reserve(bytes))?;
                 if &row.resource_id != key
                     || row.commit_seq != CommitSeq(expected)
                     || row.schema_version != 1
                     || row.type_url != DURABLE_RECORD_TYPE_URL
-                    || record.format_version() != 1
+                    || !record.supported_format_pair()
                     || record.commit_seq() != expected
                 {
                     return Err(corrupt_message(

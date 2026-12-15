@@ -329,7 +329,7 @@ fn preflight(
         }
         let previous_live = *simulated_live
             .entry(key.clone())
-            .or_insert_with(|| overlay.current(base, key).is_some());
+            .or_insert_with(|| overlay.current_entry(base, key).is_some());
         let next_live = mutation.document().is_some();
         if previous_live != next_live {
             live = if next_live {

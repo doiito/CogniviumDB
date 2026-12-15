@@ -48,11 +48,13 @@ impl TypedSourceFilter {
         self.type_url == type_url && (self.schema_min..=self.schema_max).contains(&source_schema)
     }
 
-    pub(crate) fn definitely_excluded_by(
-        &self,
-        summary: &crate::source_schema_summary::SourceSchemaSummary,
-    ) -> bool {
-        summary.definitely_excludes(&self.type_url, self.schema_min, self.schema_max)
+    pub(crate) fn definitely_excluded_by(&self, group: &GroupMetadata) -> bool {
+        crate::source_schema_summary::SourceSchemaSummary::group_definitely_excludes(
+            group,
+            &self.type_url,
+            self.schema_min,
+            self.schema_max,
+        )
     }
 }
 
@@ -134,7 +136,9 @@ pub(crate) fn validate_selection(
         .filter(|schema| {
             schema.generation == selection.generation
                 && schema.digest() == selection.schema_digest
-                && TypedSourceFilter::from_schema(schema) == selection.source
+                && schema.type_url == selection.source.type_url
+                && schema.source_schema_min == selection.source.schema_min
+                && schema.source_schema_max == selection.source.schema_max
                 && schema.fields.iter().any(|field| {
                     field.field_id == selection.field_id && field.kind == selection.kind
                 })

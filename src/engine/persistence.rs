@@ -2,11 +2,99 @@ use super::*;
 
 mod retention;
 
+#[cfg(test)]
 pub(super) fn storage_record_batch(
     record: &DurableRecord,
     history_complete: bool,
     authority: &dyn authority::AuthorityReadSnapshot,
 ) -> Result<MutationBatch> {
+    let fixture_memory = cognivium_common::SharedMemoryBudget::new(64 * 1024 * 1024);
+    let mut owned =
+        owned_storage_record_batch(record, history_complete, authority, &fixture_memory)?;
+    owned.batch()?;
+    Ok(std::mem::take(&mut owned.batch))
+}
+
+pub(super) struct OwnedStorageRecordBatch {
+    batch: MutationBatch,
+    _ownership: Option<cognivium_common::MemoryReservation>,
+    review: Option<authority::WriteProjection>,
+    _review_ownership: Option<cognivium_common::MemoryReservation>,
+    sealed: bool,
+    failed: bool,
+}
+impl std::fmt::Debug for OwnedStorageRecordBatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OwnedStorageRecordBatch")
+            .field("mutations", &self.batch.mutations.len())
+            .finish_non_exhaustive()
+    }
+}
+impl OwnedStorageRecordBatch {
+    /// Core/security appenders may mutate only before publication admission.
+    pub(super) fn batch_mut(&mut self) -> Result<&mut MutationBatch> {
+        if self.sealed || self.failed {
+            return Err(Error::Conflict(
+                "storage record batch is already sealed or failed".into(),
+            ));
+        }
+        Ok(&mut self.batch)
+    }
+    /// Finalize after every core/security append, before the provider clones.
+    /// Taking pending state also fences retries after errors or unwind.
+    pub(super) fn batch(&mut self) -> Result<&MutationBatch> {
+        if self.failed {
+            return Err(Error::Conflict(
+                "storage record batch is closed after failed admission".into(),
+            ));
+        }
+        if !self.sealed {
+            self.failed = true;
+            if let Some(review) = self.review.take() {
+                self._review_ownership = Some(review.finish(&mut self.batch.mutations)?);
+            }
+            self.sealed = true;
+            self.failed = false;
+        }
+        Ok(&self.batch)
+    }
+}
+pub(super) fn owned_storage_record_batch(
+    record: &DurableRecord,
+    history_complete: bool,
+    authority: &dyn authority::AuthorityReadSnapshot,
+    memory: &cognivium_common::SharedMemoryBudget,
+) -> Result<OwnedStorageRecordBatch> {
+    owned_storage_record_batch_until(record, history_complete, authority, memory, None)
+}
+
+pub(super) fn owned_storage_record_batch_until(
+    record: &DurableRecord,
+    history_complete: bool,
+    authority: &dyn authority::AuthorityReadSnapshot,
+    memory: &cognivium_common::SharedMemoryBudget,
+    deadline: Option<Deadline>,
+) -> Result<OwnedStorageRecordBatch> {
+    let ownership = security_record_memory::reserve(record, memory)?;
+    let (batch, review) =
+        storage_record_batch_inner(record, history_complete, authority, Some(memory), deadline)?;
+    Ok(OwnedStorageRecordBatch {
+        batch,
+        _ownership: ownership,
+        review,
+        _review_ownership: None,
+        sealed: false,
+        failed: false,
+    })
+}
+
+fn storage_record_batch_inner(
+    record: &DurableRecord,
+    history_complete: bool,
+    authority: &dyn authority::AuthorityReadSnapshot,
+    label_memory: Option<&cognivium_common::SharedMemoryBudget>,
+    deadline: Option<Deadline>,
+) -> Result<(MutationBatch, Option<authority::WriteProjection>)> {
     let seq = record.commit_seq();
     let mut batch = MutationBatch {
         mutations: vec![Mutation {
@@ -18,31 +106,90 @@ pub(super) fn storage_record_batch(
             payload: serde_json::to_vec(record)?,
         }],
     };
-    let coverage_source = if history_complete {
+    let (coverage_source, directory_coverage) = if history_complete {
         let mut source = authority.projection_source()?;
+        let directory_prefix = authority.review_directory_prefix(source)?;
         source.append_record(record)?;
-        Some(source.digest())
+        let directory_coverage = directory_prefix
+            .map(|prefix| prefix.advance(source))
+            .transpose()?;
+        (Some(source.digest()), directory_coverage)
     } else {
-        None
+        (None, None)
     };
-    authority::append_projection(record, authority, &mut batch.mutations, coverage_source)?;
-    Ok(batch)
+    let review = authority::append_projection(
+        record,
+        authority,
+        &mut batch.mutations,
+        coverage_source,
+        directory_coverage,
+        label_memory,
+        deadline,
+    )?;
+    Ok((batch, review))
 }
 
+#[cfg(test)]
 pub(super) fn publish_storage_record(
     storage: &LocalStorage,
     record: &DurableRecord,
     history_complete: bool,
     read_only: bool,
 ) -> Result<()> {
+    let fixture_memory = cognivium_common::SharedMemoryBudget::new(64 * 1024 * 1024);
+    publish_storage_record_inner(
+        storage,
+        record,
+        history_complete,
+        read_only,
+        Some(&fixture_memory),
+        None,
+    )
+}
+pub(super) fn publish_storage_record_with_memory(
+    storage: &LocalStorage,
+    record: &DurableRecord,
+    history_complete: bool,
+    read_only: bool,
+    memory: &cognivium_common::SharedMemoryBudget,
+    history_link: Option<authority::SecurityHistoryLink>,
+) -> Result<()> {
+    publish_storage_record_inner(
+        storage,
+        record,
+        history_complete,
+        read_only,
+        Some(memory),
+        history_link,
+    )
+}
+fn publish_storage_record_inner(
+    storage: &LocalStorage,
+    record: &DurableRecord,
+    history_complete: bool,
+    read_only: bool,
+    memory: Option<&cognivium_common::SharedMemoryBudget>,
+    history_link: Option<authority::SecurityHistoryLink>,
+) -> Result<()> {
     let seq = record.commit_seq();
     let head = storage.head().map_err(storage_error)?.0;
     let authority = authority::AuthorityRepository::capture_authority(storage, head, head)?;
-    let batch = storage_record_batch(record, history_complete, authority.as_ref())?;
+    let memory = memory
+        .ok_or_else(|| corrupt_message("storage record replay requires a parent memory account"))?;
+    let _history_owner = if history_link.is_some() {
+        Some(memory.reserve(4096).map_err(storage_error)?)
+    } else {
+        None
+    };
+    let mut batch =
+        owned_storage_record_batch(record, history_complete, authority.as_ref(), memory)?;
+    if let Some(link) = history_link {
+        authority::append_security_history(batch.batch_mut()?, link, None)?;
+    }
     if read_only {
         return storage
             .replay_read_only_verified(
-                &batch,
+                batch.batch()?,
                 CommitReceipt {
                     commit_seq: CommitSeq(seq),
                     durable_lsn: seq,
@@ -50,7 +197,7 @@ pub(super) fn publish_storage_record(
             )
             .map_err(storage_error);
     }
-    let prepared = storage.prepare(&batch).map_err(storage_error)?;
+    let prepared = storage.prepare(batch.batch()?).map_err(storage_error)?;
     storage
         .publish(
             prepared,
@@ -103,6 +250,36 @@ pub(super) fn storage_error(error: cognivium_common::StableError) -> Error {
         offset: 0,
         reason: format!("storage {}: {}", error.code, error.message),
     }
+}
+
+pub(super) fn validate_record_recovery_memory(
+    record: &DurableRecord,
+    encoded: usize,
+    recovery_memory_hard_bytes: usize,
+) -> Result<()> {
+    let security_shape = crate::security_wire::record_decoder_shape(record, encoded)?;
+    let decoder_bytes = security_shape.unwrap_or(crate::security_wire::HEADER_OWNER_BYTES);
+    let required = cognivium_wal::WalRecoveryMemory::adapter_recovery_bytes(encoded, decoder_bytes)
+        .map_err(storage_error)?;
+    if required <= recovery_memory_hard_bytes {
+        return Ok(());
+    }
+    Err(Error::Backpressure {
+        code: match record {
+            DurableRecord::Integration(record)
+                if matches!(
+                    record.operation,
+                    IntegrationOperation::UpdateObjectLabels { .. }
+                ) =>
+            {
+                "OBJECT_LABEL_RECOVERY_LIMIT"
+            }
+            _ if security_shape.is_some() => "OBJECT_SECURITY_RECOVERY_LIMIT",
+            _ => "WAL_RECORD_RECOVERY_LIMIT",
+        }
+        .into(),
+        message: "security record cannot fit configured recovery memory".into(),
+    })
 }
 
 pub(super) fn resource_error(error: cognivium_common::StableError) -> Error {
@@ -292,6 +469,10 @@ pub(super) fn validate_next_sequence(
             "transaction version {format_version}"
         )));
     }
+    validate_sequence(state, commit_seq)
+}
+
+fn validate_sequence(state: &State, commit_seq: u64) -> Result<()> {
     if commit_seq != state.commit_seq + 1 {
         return Err(Error::Corruption {
             offset: 0,
@@ -305,9 +486,43 @@ pub(super) fn validate_next_sequence(
 }
 
 pub(super) fn apply_record(state: &mut State, record: TransactionRecord) -> Result<()> {
-    validate_next_sequence(state, record.format_version, record.commit_seq)?;
+    apply_record_with_knowledge_predecessor(state, record, None)
+}
+
+pub(super) fn apply_record_with_knowledge_predecessor(
+    state: &mut State,
+    record: TransactionRecord,
+    predecessor: Option<&Observation>,
+) -> Result<()> {
+    validate_knowledge_sequence(state, &record)?;
+    if state.knowledge.idempotency.contains_key(&(
+        record.observation.tenant_id.clone(),
+        record.observation.idempotency_key.clone(),
+    )) {
+        return Err(corrupt_message(
+            "knowledge record repeats a durable idempotency key",
+        ));
+    }
     observation_quarantine::validate_observation_shape(&record.observation)?;
+    let observation_admission = state
+        .knowledge
+        .observations
+        .prepare_apply(state.commit_seq, &record)?;
+    hook_rules::validate_knowledge_promotion_with_projection(
+        state,
+        &record,
+        predecessor,
+        observation_admission.candidate_equality(),
+    )?;
     artifact_evidence::validate_record(state, &record)?;
+    let evidence_admission = state
+        .knowledge
+        .evidence
+        .prepare_apply(state.commit_seq, &record)?;
+    state.knowledge.observations.finish(observation_admission)?;
+    if let Some(admission) = evidence_admission {
+        state.knowledge.evidence.finish(admission)?;
+    }
     let claim_ids = record.claim.iter().map(|item| item.id.clone()).collect();
     let response = IngestResponse {
         status: record.observation.status,
@@ -325,10 +540,6 @@ pub(super) fn apply_record(state: &mut State, record: TransactionRecord) -> Resu
         ),
         response,
     );
-    state
-        .knowledge
-        .observations
-        .insert(record.observation.id.clone(), record.observation);
     if let Some(evidence) = &record.evidence {
         let document = evidence_statistics_document(evidence);
         state
@@ -341,12 +552,6 @@ pub(super) fn apply_record(state: &mut State, record: TransactionRecord) -> Resu
                 Some(&document),
             )
             .map_err(integration_corruption)?;
-    }
-    if let Some(evidence) = record.evidence {
-        state
-            .knowledge
-            .evidence
-            .insert(evidence.id.clone(), evidence);
     }
     if let Some(claim) = &record.claim
         && let Some(document) = claim_statistics_document(claim)
@@ -363,7 +568,7 @@ pub(super) fn apply_record(state: &mut State, record: TransactionRecord) -> Resu
             .map_err(integration_corruption)?;
     }
     if let Some(claim) = record.claim {
-        state.knowledge.claim_versions.push(claim.clone());
+        state.knowledge.append_claim_version(claim.clone())?;
         state.knowledge.claims.insert(claim.id.clone(), claim);
     }
     state.delivery.audits.push(record.audit);
@@ -379,8 +584,327 @@ pub(super) fn apply_record(state: &mut State, record: TransactionRecord) -> Resu
     advance_replayable_index_catalog(state, CommitSeq(record.commit_seq))
 }
 
+fn validate_knowledge_sequence(state: &State, record: &TransactionRecord) -> Result<()> {
+    if !record.supported_format_pair() {
+        return Err(Error::IncompatibleFormat(format!(
+            "knowledge transaction version {} does not match its Hook proof",
+            record.format_version
+        )));
+    }
+    validate_sequence(state, record.commit_seq)
+}
+
 pub(super) fn apply_management_record(state: &mut State, record: ManagementRecord) -> Result<()> {
-    validate_next_sequence(state, record.format_version, record.commit_seq)?;
+    apply_management_record_with_admissions(state, record, ManagementApplyAdmissions::default())
+}
+
+#[derive(Default)]
+pub(super) struct ManagementApplyAdmissions {
+    pub context_catalog: Option<state::ContextCatalogAdmission>,
+    pub context_prevalidated: bool,
+    pub shape_set_catalog: Option<state::ShapeSetCatalogAdmission>,
+    pub shape_set_prevalidated: bool,
+    pub shape_set_active_catalog: Option<state::ShapeSetActiveCatalogAdmission>,
+    pub ontology_catalog: Option<state::OntologyCatalogAdmission>,
+    pub ontology_prevalidated: bool,
+    pub ontology_active_catalog: Option<state::OntologyActiveCatalogAdmission>,
+    pub projection_set_catalog: Option<state::ProjectionSetCatalogAdmission>,
+    pub projection_set_prevalidated: bool,
+    pub projection_set_active_catalog: Option<state::ProjectionSetActiveCatalogAdmission>,
+    pub projection_rows: Option<state::ProjectionRowsAdmission>,
+    pub projection_proof: Option<ProjectionBuildApplyProof>,
+}
+
+pub(super) fn apply_management_record_with_admissions(
+    state: &mut State,
+    mut record: ManagementRecord,
+    admissions: ManagementApplyAdmissions,
+) -> Result<()> {
+    let advances_schema_catalog = matches!(
+        &record.operation,
+        ManagementOperation::RegisterContext { .. }
+            | ManagementOperation::RegisterShapeSet { .. }
+            | ManagementOperation::ActivateShapeSet { .. }
+            | ManagementOperation::RegisterOntology { .. }
+            | ManagementOperation::ActivateOntology { .. }
+            | ManagementOperation::RegisterProjectionSet { .. }
+            | ManagementOperation::BuildProjectionSet { .. }
+            | ManagementOperation::ActivateProjectionSet { .. }
+    );
+    let ManagementApplyAdmissions {
+        context_catalog,
+        context_prevalidated,
+        shape_set_catalog,
+        shape_set_prevalidated,
+        shape_set_active_catalog,
+        ontology_catalog,
+        ontology_prevalidated,
+        ontology_active_catalog,
+        projection_set_catalog,
+        projection_set_prevalidated,
+        projection_set_active_catalog,
+        projection_rows,
+        projection_proof,
+    } = admissions;
+    if !record.supported_format_pair() {
+        return Err(Error::IncompatibleFormat(format!(
+            "management transaction version {} does not match its Hook proof",
+            record.format_version
+        )));
+    }
+    validate_sequence(state, record.commit_seq)?;
+    if state
+        .knowledge
+        .management_idempotency
+        .contains_key(&(record.tenant_id.clone(), record.idempotency_key.clone()))
+    {
+        return Err(corrupt_message(
+            "management record repeats a durable idempotency key",
+        ));
+    }
+    if let Some(proof) = &projection_proof {
+        proof.validate(&record)?;
+    }
+    hook_rules::validate_management_outbox_route(state, &record)?;
+    let projection_prevalidated = projection_proof.is_some();
+    match &record.operation {
+        ManagementOperation::RegisterContext { context } => {
+            semantic::validate_context_registration_envelope_fields(&record)?;
+            if !context_prevalidated {
+                semantic::validate_context_record_bounded(
+                    context,
+                    Deadline::after(Duration::from_secs(30)),
+                    state.semantic.catalog_memory()?,
+                )?;
+            }
+        }
+        _ if context_prevalidated => {
+            return Err(corrupt_message(
+                "non-Context record carried a Context compiler proof",
+            ));
+        }
+        _ => {}
+    }
+    let mut context_catalog = match &record.operation {
+        ManagementOperation::RegisterContext { context } => {
+            let admission = match context_catalog {
+                Some(admission) => admission,
+                None => state.semantic.prepare_context_catalog_admission(
+                    &record.tenant_id,
+                    context,
+                    record.commit_seq,
+                )?,
+            };
+            state.semantic.validate_context_catalog_admission(
+                &admission,
+                &record.tenant_id,
+                context,
+                record.commit_seq,
+            )?;
+            Some(admission)
+        }
+        _ if context_catalog.is_some() => {
+            return Err(corrupt_message(
+                "unexpected Context catalog memory admission",
+            ));
+        }
+        _ => None,
+    };
+    let mut shape_set_catalog = match &record.operation {
+        ManagementOperation::RegisterShapeSet { .. } => {
+            semantic::validate_shape_set_registration_envelope_fields(&record)?;
+            let admission = match shape_set_catalog {
+                Some(admission) => admission,
+                None if !shape_set_prevalidated => {
+                    let compiled = shape_set_registration_memory::recovery_compiled_admission(
+                        &record,
+                        Deadline::after(Duration::from_secs(30)),
+                        state.semantic.catalog_memory()?,
+                    )?;
+                    state
+                        .semantic
+                        .prepare_shape_set_catalog_admission(&record, compiled)?
+                }
+                None => {
+                    return Err(corrupt_message(
+                        "prevalidated ShapeSet registration is missing its catalog admission",
+                    ));
+                }
+            };
+            state
+                .semantic
+                .validate_shape_set_catalog_admission(&admission, &record)?;
+            Some(admission)
+        }
+        _ if shape_set_catalog.is_some() || shape_set_prevalidated => {
+            return Err(corrupt_message(
+                "non-ShapeSet record carried ShapeSet compiler or catalog proof",
+            ));
+        }
+        _ => None,
+    };
+    let mut shape_set_active_catalog = match &record.operation {
+        ManagementOperation::ActivateShapeSet { .. } => {
+            let admission = match shape_set_active_catalog {
+                Some(admission) => admission,
+                None => state
+                    .semantic
+                    .prepare_shape_set_active_catalog_admission(&record)?,
+            };
+            state
+                .semantic
+                .validate_shape_set_active_catalog_admission(&admission, &record)?;
+            Some(admission)
+        }
+        _ if shape_set_active_catalog.is_some() => {
+            return Err(corrupt_message(
+                "non-ShapeSet activation carried an active catalog admission",
+            ));
+        }
+        _ => None,
+    };
+    let mut ontology_catalog = match &record.operation {
+        ManagementOperation::RegisterOntology { .. } => {
+            if ontology_prevalidated {
+                semantic::validate_ontology_registration_envelope_fields(&record)?;
+            }
+            let admission = match ontology_catalog {
+                Some(admission) => admission,
+                None if !ontology_prevalidated => {
+                    let compiled = ontology_registration_memory::recovery_compiled_admission(
+                        &record,
+                        Deadline::after(Duration::from_secs(30)),
+                        state.semantic.catalog_memory()?,
+                    )?;
+                    state
+                        .semantic
+                        .prepare_ontology_catalog_admission(&record, compiled)?
+                }
+                None => {
+                    return Err(corrupt_message(
+                        "prevalidated Ontology registration is missing its catalog admission",
+                    ));
+                }
+            };
+            state
+                .semantic
+                .validate_ontology_catalog_admission(&admission, &record)?;
+            Some(admission)
+        }
+        _ if ontology_catalog.is_some() || ontology_prevalidated => {
+            return Err(corrupt_message(
+                "non-Ontology record carried Ontology compiler or catalog proof",
+            ));
+        }
+        _ => None,
+    };
+    let mut ontology_active_catalog = match &record.operation {
+        ManagementOperation::ActivateOntology { .. } => {
+            let admission = match ontology_active_catalog {
+                Some(admission) => admission,
+                None => state
+                    .semantic
+                    .prepare_ontology_active_catalog_admission(&record)?,
+            };
+            state
+                .semantic
+                .validate_ontology_active_catalog_admission(&admission, &record)?;
+            Some(admission)
+        }
+        _ if ontology_active_catalog.is_some() => {
+            return Err(corrupt_message(
+                "non-Ontology activation carried an active catalog admission",
+            ));
+        }
+        _ => None,
+    };
+    let mut projection_set_catalog = match &record.operation {
+        ManagementOperation::RegisterProjectionSet { .. } => {
+            semantic::validate_projection_set_registration_envelope_fields(&record)?;
+            let admission = match projection_set_catalog {
+                Some(admission) => admission,
+                None if !projection_set_prevalidated => {
+                    let compiled = projection_set_registration_memory::recovery_compiled_admission(
+                        &record,
+                        Deadline::after(Duration::from_secs(30)),
+                        state.semantic.catalog_memory()?,
+                    )?;
+                    state
+                        .semantic
+                        .prepare_projection_set_catalog_admission(&record, compiled)?
+                }
+                None => {
+                    return Err(corrupt_message(
+                        "prevalidated ProjectionSet registration is missing its catalog admission",
+                    ));
+                }
+            };
+            state
+                .semantic
+                .validate_projection_set_catalog_admission(&admission, &record)?;
+            Some(admission)
+        }
+        _ if projection_set_catalog.is_some() || projection_set_prevalidated => {
+            return Err(corrupt_message(
+                "non-ProjectionSet registration carried compiler or catalog proof",
+            ));
+        }
+        _ => None,
+    };
+    let mut projection_set_active_catalog = match &record.operation {
+        ManagementOperation::ActivateProjectionSet { .. } => {
+            let admission = match projection_set_active_catalog {
+                Some(admission) => admission,
+                None => state
+                    .semantic
+                    .prepare_projection_set_active_catalog_admission(&record)?,
+            };
+            state
+                .semantic
+                .validate_projection_set_active_catalog_admission(&admission, &record)?;
+            Some(admission)
+        }
+        _ if projection_set_active_catalog.is_some() => {
+            return Err(corrupt_message(
+                "non-ProjectionSet activation carried an active catalog admission",
+            ));
+        }
+        _ => None,
+    };
+    let mut projection_admission = match &record.operation {
+        ManagementOperation::BuildProjectionSet {
+            projection_set_id,
+            generation,
+            rows,
+            failure_count,
+            ..
+        } if *failure_count == 0 && !rows.is_empty() => {
+            let expected_bytes = typed_projection_rows_retained_bytes(rows)?;
+            match projection_rows {
+                Some(admission) => {
+                    admission.validate(
+                        &record.tenant_id,
+                        projection_set_id,
+                        *generation,
+                        expected_bytes,
+                    )?;
+                    Some(admission)
+                }
+                None => state.semantic.prepare_projection_rows_admission(
+                    &record.tenant_id,
+                    projection_set_id,
+                    *generation,
+                    rows,
+                )?,
+            }
+        }
+        _ if projection_rows.is_some() => {
+            return Err(corrupt_message(
+                "unexpected ProjectionSet State memory admission",
+            ));
+        }
+        _ => None,
+    };
     match &record.operation {
         ManagementOperation::ExpireObservation {
             observation_id,
@@ -400,7 +924,7 @@ pub(super) fn apply_management_record(state: &mut State, record: ManagementRecor
                         "observation expiration target {observation_id} does not exist"
                     ))
                 })?;
-            let next = observation_quarantine::expire_observation(
+            observation_quarantine::validate_expiration_predecessor(
                 previous,
                 *expected_commit_seq,
                 *expected_status,
@@ -411,7 +935,9 @@ pub(super) fn apply_management_record(state: &mut State, record: ManagementRecor
             state
                 .knowledge
                 .observations
-                .insert(observation_id.clone(), next);
+                .get_mut(observation_id)
+                .expect("expiry predecessor validated under exclusive State access")
+                .expire(record.commit_seq);
         }
         ManagementOperation::ExpireObservationBatch {
             cutoff,
@@ -476,17 +1002,12 @@ pub(super) fn apply_management_record(state: &mut State, record: ManagementRecor
             )
             .map_err(|violation| corrupt_message(violation.message(current.status, *new_status)))?;
             let before_statistics = claim_statistics_document(&current);
-            let previous = state
-                .knowledge
-                .claim_versions
-                .iter_mut()
-                .rev()
-                .find(|claim| claim.id == *claim_id && claim.system_to.is_none())
-                .ok_or_else(|| Error::Corruption {
-                    offset: 0,
-                    reason: format!("transition target {claim_id} has no open history version"),
-                })?;
-            previous.system_to = Some(record.commit_seq);
+            let previous = state.knowledge.open_claim_ordinal(
+                &record.tenant_id,
+                claim_id,
+                *expected_system_from,
+            )?;
+            state.knowledge.claim_versions[previous].system_to = Some(record.commit_seq);
             let mut next = current;
             next.status = *new_status;
             next.system_from = record.commit_seq;
@@ -503,25 +1024,24 @@ pub(super) fn apply_management_record(state: &mut State, record: ManagementRecor
                     after_statistics.as_ref(),
                 )
                 .map_err(integration_corruption)?;
-            state.knowledge.claim_versions.push(next.clone());
+            state.knowledge.append_claim_version(next.clone())?;
             state.knowledge.claims.insert(claim_id.clone(), next);
         }
         ManagementOperation::RegisterContext { context } => {
-            if context.tenant_id != record.tenant_id {
-                return Err(Error::Corruption {
-                    offset: 0,
-                    reason: "context tenant does not match transaction tenant".into(),
-                });
-            }
-            validate_context_record(context)?;
             state.semantic.active_contexts.insert(
                 (record.tenant_id.clone(), context.context_id.clone()),
                 context.content_hash.clone(),
             );
-            state.semantic.contexts.insert(
+            let replaced = state.semantic.contexts.insert(
                 (record.tenant_id.clone(), context.content_hash.clone()),
                 context.clone(),
             );
+            state.semantic.install_context_catalog_admission(
+                context_catalog.take().ok_or_else(|| {
+                    corrupt_message("Context catalog owner is missing after proof validation")
+                })?,
+                replaced,
+            )?;
         }
         ManagementOperation::RegisterShapeSet { shape_set } => {
             if shape_set.tenant_id != record.tenant_id
@@ -531,17 +1051,6 @@ pub(super) fn apply_management_record(state: &mut State, record: ManagementRecor
             {
                 return Err(corrupt_message(
                     "ShapeSet registration metadata is inconsistent",
-                ));
-            }
-            let compiled = compile_shapes(&shape_set.document, SemanticLimits::default())
-                .map_err(integration_corruption)?;
-            let actual_digest = format!("{}:{}", compiled.digest.algorithm, compiled.digest.value);
-            if actual_digest != shape_set.content_hash
-                || actual_digest != shape_set.compiled_digest
-                || compiled.profile != shape_set.processing_profile
-            {
-                return Err(corrupt_message(
-                    "ShapeSet compiler proof does not match durable metadata",
                 ));
             }
             let key = (
@@ -563,8 +1072,24 @@ pub(super) fn apply_management_record(state: &mut State, record: ManagementRecor
                     "ShapeSet generation is duplicate or non-monotonic",
                 ));
             }
+            let (admitted_key, compiled, owner) =
+                state.semantic.consume_shape_set_catalog_admission(
+                    shape_set_catalog.take().ok_or_else(|| {
+                        corrupt_message("ShapeSet catalog owner is missing after proof validation")
+                    })?,
+                    &record,
+                )?;
+            if admitted_key != key {
+                return Err(corrupt_message(
+                    "ShapeSet catalog admission key does not match durable generation",
+                ));
+            }
             state.semantic.compiled_shapes.insert(key.clone(), compiled);
-            state.semantic.shape_sets.insert(key, shape_set.clone());
+            state
+                .semantic
+                .shape_sets
+                .insert(key.clone(), shape_set.clone());
+            state.semantic.install_shape_set_catalog_owner(key, owner);
         }
         ManagementOperation::ActivateShapeSet {
             shape_set_id,
@@ -584,6 +1109,34 @@ pub(super) fn apply_management_record(state: &mut State, record: ManagementRecor
                     "ShapeSet activation target has no compiled program",
                 ));
             }
+            if !state.semantic.shape_sets.contains_key(&target_key) {
+                return Err(corrupt_message("ShapeSet activation target is missing"));
+            }
+            if let Some(previous) = actual_active
+                && !state.semantic.shape_sets.contains_key(&(
+                    record.tenant_id.clone(),
+                    shape_set_id.clone(),
+                    previous,
+                ))
+            {
+                return Err(corrupt_message(
+                    "active ShapeSet generation record is missing",
+                ));
+            }
+            let (admitted_key, active_owner) =
+                state.semantic.consume_shape_set_active_catalog_admission(
+                    shape_set_active_catalog.take().ok_or_else(|| {
+                        corrupt_message(
+                            "ShapeSet active catalog owner is missing after proof validation",
+                        )
+                    })?,
+                    &record,
+                )?;
+            if admitted_key != active_key {
+                return Err(corrupt_message(
+                    "ShapeSet active catalog admission key does not match durable activation",
+                ));
+            }
             if let Some(previous) = actual_active {
                 state
                     .semantic
@@ -601,7 +1154,10 @@ pub(super) fn apply_management_record(state: &mut State, record: ManagementRecor
             state
                 .semantic
                 .active_shape_sets
-                .insert(active_key, *generation);
+                .insert(active_key.clone(), *generation);
+            state
+                .semantic
+                .install_shape_set_active_catalog_owner(active_key, active_owner)?;
         }
         ManagementOperation::RegisterOntology { ontology } => {
             if ontology.tenant_id != record.tenant_id
@@ -611,21 +1167,6 @@ pub(super) fn apply_management_record(state: &mut State, record: ManagementRecor
             {
                 return Err(corrupt_message(
                     "Ontology registration metadata is inconsistent",
-                ));
-            }
-            let compiled = compile_ontology(
-                &ontology.document,
-                SemanticLimits::default(),
-                Deadline::after(Duration::from_secs(30)),
-            )
-            .map_err(integration_corruption)?;
-            let actual_digest = digest_string(&compiled.digest);
-            if actual_digest != ontology.content_hash
-                || actual_digest != ontology.compiled_digest
-                || compiled.profile != ontology.processing_profile
-            {
-                return Err(corrupt_message(
-                    "Ontology compiler proof does not match durable metadata",
                 ));
             }
             let key = (
@@ -638,11 +1179,27 @@ pub(super) fn apply_management_record(state: &mut State, record: ManagementRecor
                 &key,
                 "Ontology generation is duplicate or non-monotonic",
             )?;
+            let (admitted_key, compiled, owner) =
+                state.semantic.consume_ontology_catalog_admission(
+                    ontology_catalog.take().ok_or_else(|| {
+                        corrupt_message("Ontology catalog owner is missing after proof validation")
+                    })?,
+                    &record,
+                )?;
+            if admitted_key != key {
+                return Err(corrupt_message(
+                    "Ontology catalog admission key does not match durable generation",
+                ));
+            }
             state
                 .semantic
                 .compiled_ontologies
                 .insert(key.clone(), compiled);
-            state.semantic.ontologies.insert(key, ontology.clone());
+            state
+                .semantic
+                .ontologies
+                .insert(key.clone(), ontology.clone());
+            state.semantic.install_ontology_catalog_owner(key, owner);
         }
         ManagementOperation::ActivateOntology {
             ontology_id,
@@ -662,12 +1219,40 @@ pub(super) fn apply_management_record(state: &mut State, record: ManagementRecor
                     "Ontology activation target has no compiled program",
                 ));
             }
+            if !state.semantic.ontologies.contains_key(&target_key) {
+                return Err(corrupt_message("Ontology activation target is missing"));
+            }
+            if let Some(previous) = actual_active
+                && !state.semantic.ontologies.contains_key(&(
+                    record.tenant_id.clone(),
+                    ontology_id.clone(),
+                    previous,
+                ))
+            {
+                return Err(corrupt_message(
+                    "active Ontology generation record is missing",
+                ));
+            }
+            let (admitted_key, active_owner) =
+                state.semantic.consume_ontology_active_catalog_admission(
+                    ontology_active_catalog.take().ok_or_else(|| {
+                        corrupt_message(
+                            "Ontology active catalog owner is missing after proof validation",
+                        )
+                    })?,
+                    &record,
+                )?;
+            if admitted_key != active_key {
+                return Err(corrupt_message(
+                    "Ontology active catalog admission key does not match durable activation",
+                ));
+            }
             if let Some(previous) = actual_active {
                 state
                     .semantic
                     .ontologies
                     .get_mut(&(record.tenant_id.clone(), ontology_id.clone(), previous))
-                    .ok_or_else(|| corrupt_message("active Ontology generation is missing"))?
+                    .ok_or_else(|| corrupt_message("active Ontology generation record is missing"))?
                     .active = false;
             }
             state
@@ -679,33 +1264,12 @@ pub(super) fn apply_management_record(state: &mut State, record: ManagementRecor
             state
                 .semantic
                 .active_ontologies
-                .insert(active_key, *generation);
+                .insert(active_key.clone(), *generation);
+            state
+                .semantic
+                .install_ontology_active_catalog_owner(active_key, active_owner)?;
         }
         ManagementOperation::RegisterProjectionSet { projection_set } => {
-            if projection_set.tenant_id != record.tenant_id
-                || projection_set.projection_set_id.trim().is_empty()
-                || projection_set.generation == 0
-                || projection_set.status != ProjectionGenerationStatus::Registered
-                || projection_set.build_snapshot.is_some()
-                || projection_set.row_count != 0
-                || projection_set.failure_count != 0
-                || projection_set.result_digest.is_some()
-            {
-                return Err(corrupt_message(
-                    "ProjectionSet registration metadata is inconsistent",
-                ));
-            }
-            let compiled = compile_projection(&projection_set.document, SemanticLimits::default())
-                .map_err(integration_corruption)?;
-            let actual_digest = digest_string(&compiled.digest);
-            if actual_digest != projection_set.content_hash
-                || actual_digest != projection_set.compiled_digest
-                || compiled.profile != projection_set.processing_profile
-            {
-                return Err(corrupt_message(
-                    "ProjectionSet compiler proof does not match durable metadata",
-                ));
-            }
             let key = (
                 record.tenant_id.clone(),
                 projection_set.projection_set_id.clone(),
@@ -716,6 +1280,20 @@ pub(super) fn apply_management_record(state: &mut State, record: ManagementRecor
                 &key,
                 "ProjectionSet generation is duplicate or non-monotonic",
             )?;
+            let (admitted_key, compiled, owner) =
+                state.semantic.consume_projection_set_catalog_admission(
+                    projection_set_catalog.take().ok_or_else(|| {
+                        corrupt_message(
+                            "ProjectionSet catalog owner is missing after proof validation",
+                        )
+                    })?,
+                    &record,
+                )?;
+            if admitted_key != key {
+                return Err(corrupt_message(
+                    "ProjectionSet catalog admission key does not match durable registration",
+                ));
+            }
             state
                 .semantic
                 .compiled_projection_sets
@@ -723,7 +1301,10 @@ pub(super) fn apply_management_record(state: &mut State, record: ManagementRecor
             state
                 .semantic
                 .projection_sets
-                .insert(key, projection_set.clone());
+                .insert(key.clone(), projection_set.clone());
+            state
+                .semantic
+                .install_projection_set_catalog_owner(key, owner);
         }
         ManagementOperation::BuildProjectionSet {
             projection_set_id,
@@ -758,22 +1339,33 @@ pub(super) fn apply_management_record(state: &mut State, record: ManagementRecor
                     "ProjectionSet build target is not registered",
                 ));
             }
-            let (expected_rows, expected_failures) = project_snapshot(
-                state,
-                &record.tenant_id,
-                projection_set_id,
-                *generation,
-                compiled,
-                record.commit_seq,
-                Deadline::after(Duration::from_secs(30)),
-            )?;
-            if expected_failures != *failure_count
-                || projection_result_digest(&expected_rows)? != *result_digest
-                || projection_result_digest(rows)? != *result_digest
-            {
-                return Err(corrupt_message(
-                    "ProjectionSet build proof does not match canonical snapshot",
-                ));
+            state.semantic.validate_projection_set_catalog_owner(&key)?;
+            if !projection_prevalidated {
+                let catalog_memory = state.semantic.catalog_memory()?.clone();
+                let replay_deadline = Deadline::after(Duration::from_secs(30));
+                let expected = project_snapshot(
+                    state,
+                    &record.tenant_id,
+                    projection_set_id,
+                    *generation,
+                    compiled,
+                    record.commit_seq,
+                    replay_deadline,
+                    &catalog_memory,
+                )?;
+                if expected.failure_count() != *failure_count
+                    || projection_result_digest_bounded(
+                        expected.rows(),
+                        replay_deadline,
+                        &catalog_memory,
+                    )? != *result_digest
+                    || projection_result_digest_bounded(rows, replay_deadline, &catalog_memory)?
+                        != *result_digest
+                {
+                    return Err(corrupt_message(
+                        "ProjectionSet build proof does not match canonical snapshot",
+                    ));
+                }
             }
             let target = state
                 .semantic
@@ -789,9 +1381,7 @@ pub(super) fn apply_management_record(state: &mut State, record: ManagementRecor
             } else {
                 ProjectionGenerationStatus::Failed
             };
-            if *failure_count == 0 {
-                state.semantic.projection_rows.extend(rows.iter().cloned());
-            } else if !rows.is_empty() {
+            if *failure_count != 0 && !rows.is_empty() {
                 return Err(corrupt_message(
                     "failed ProjectionSet build contains partial rows",
                 ));
@@ -822,14 +1412,52 @@ pub(super) fn apply_management_record(state: &mut State, record: ManagementRecor
                 .semantic
                 .projection_sets
                 .get(&target_key)
-                .map(|value| value.status)
+                .map(|value| (value.status, value.build_snapshot))
                 .ok_or_else(|| corrupt_message("ProjectionSet activation target is missing"))?;
             if !matches!(
-                target_status,
+                target_status.0,
                 ProjectionGenerationStatus::Ready | ProjectionGenerationStatus::Retired
             ) {
                 return Err(corrupt_message(
                     "ProjectionSet activation target is not ready",
+                ));
+            }
+            if target_status.1.is_none() {
+                return Err(corrupt_message(
+                    "ProjectionSet activation target has no build snapshot",
+                ));
+            }
+            if !state
+                .semantic
+                .compiled_projection_sets
+                .contains_key(&target_key)
+            {
+                return Err(corrupt_message(
+                    "ProjectionSet activation target has no compiled program",
+                ));
+            }
+            if let Some(previous) = actual_active
+                && !state.semantic.projection_sets.contains_key(&(
+                    record.tenant_id.clone(),
+                    projection_set_id.clone(),
+                    previous,
+                ))
+            {
+                return Err(corrupt_message("active ProjectionSet is missing"));
+            }
+            let (admitted_key, active_owner) = state
+                .semantic
+                .consume_projection_set_active_catalog_admission(
+                    projection_set_active_catalog.take().ok_or_else(|| {
+                        corrupt_message(
+                            "ProjectionSet active catalog owner is missing after proof validation",
+                        )
+                    })?,
+                    &record,
+                )?;
+            if admitted_key != active_key {
+                return Err(corrupt_message(
+                    "ProjectionSet active catalog admission key does not match durable activation",
                 ));
             }
             if let Some(previous) = actual_active {
@@ -853,8 +1481,56 @@ pub(super) fn apply_management_record(state: &mut State, record: ManagementRecor
             state
                 .semantic
                 .active_projection_sets
-                .insert(active_key, *generation);
+                .insert(active_key.clone(), *generation);
+            state
+                .semantic
+                .install_projection_set_active_catalog_owner(active_key, active_owner)?;
         }
+    }
+    if let ManagementOperation::BuildProjectionSet {
+        rows,
+        failure_count,
+        ..
+    } = &mut record.operation
+        && *failure_count == 0
+        && !rows.is_empty()
+    {
+        let admission = projection_admission.take().ok_or_else(|| {
+            corrupt_message("ProjectionSet State row owner is missing after proof validation")
+        })?;
+        state
+            .semantic
+            .install_projection_rows_admission(admission)?;
+        state.semantic.projection_rows.append(rows);
+    }
+    if projection_admission.is_some() {
+        return Err(corrupt_message(
+            "ProjectionSet State row owner was not installed",
+        ));
+    }
+    if projection_set_catalog.is_some() {
+        return Err(corrupt_message(
+            "ProjectionSet catalog owner was not installed",
+        ));
+    }
+    if context_catalog.is_some() {
+        return Err(corrupt_message("Context catalog owner was not installed"));
+    }
+    if shape_set_catalog.is_some() {
+        return Err(corrupt_message("ShapeSet catalog owner was not installed"));
+    }
+    if shape_set_active_catalog.is_some() {
+        return Err(corrupt_message(
+            "ShapeSet active catalog owner was not installed",
+        ));
+    }
+    if ontology_catalog.is_some() {
+        return Err(corrupt_message("Ontology catalog owner was not installed"));
+    }
+    if projection_set_active_catalog.is_some() {
+        return Err(corrupt_message(
+            "ProjectionSet active catalog owner was not installed",
+        ));
     }
     let response = ManagementResponse {
         commit_seq: record.commit_seq,
@@ -874,11 +1550,104 @@ pub(super) fn apply_management_record(state: &mut State, record: ManagementRecor
         .advance(record.commit_seq)
         .map_err(integration_corruption)?;
     state.commit_seq = record.commit_seq;
-    advance_replayable_index_catalog(state, CommitSeq(record.commit_seq))
+    advance_replayable_index_catalog(state, CommitSeq(record.commit_seq))?;
+    if advances_schema_catalog {
+        state
+            .semantic
+            .advance_schema_catalog_revision(record.commit_seq)?;
+    }
+    Ok(())
 }
 
+#[cfg(test)]
 pub(super) fn apply_integration_record(state: &mut State, record: IntegrationRecord) -> Result<()> {
     apply_integration_record_with_replay_memory(state, record, None)
+}
+
+#[derive(Default)]
+pub(super) struct IntegrationApplyAdmissions {
+    pub(super) retention: Option<retention_catalog_admission::CatalogAdmission>,
+    pub(super) policy: Option<object_policy::SecurityAdmission>,
+    pub(super) resource_write: Option<object_policy::ResourceWriteAdmission>,
+    pub(super) hook: Option<cognivium_hook_ir::PreparedChange>,
+    pub(super) hook_trust: Option<cognivium_hook_ir::PreparedTrustTransition>,
+    pub(super) semantic_document: Option<state::SemanticDocumentStateAdmission>,
+    pub(super) projection_rows: Option<state::ProjectionRowsDeltaAdmission>,
+    pub(super) memory_state: Option<Vec<state::MemoryStateAdmission>>,
+    pub(super) resource_catalog: Option<state::ResourceCatalogAdmission>,
+    pub(super) consolidation_prevalidated: bool,
+}
+
+pub(super) fn prepare_memory_state_admissions(
+    state: &State,
+    record: &IntegrationRecord,
+) -> Result<Option<Vec<state::MemoryStateAdmission>>> {
+    match &record.operation {
+        IntegrationOperation::UpsertMemory { memory }
+        | IntegrationOperation::DeleteMemory { memory } => {
+            Ok(Some(vec![state.resource.prepare_memory_state_admission(
+                memory,
+                record.commit_seq,
+            )?]))
+        }
+        IntegrationOperation::ConsolidateMemory { memory, .. } => {
+            Ok(Some(vec![state.resource.prepare_memory_state_admission(
+                memory.as_ref(),
+                record.commit_seq,
+            )?]))
+        }
+        IntegrationOperation::ExpireMemoryBatch { batch } => {
+            memory_ttl::prepare_state_admissions(state, &record.tenant_id, record.commit_seq, batch)
+                .map(Some)
+        }
+        _ => Ok(None),
+    }
+}
+
+pub(super) fn prepare_resource_catalog_admission(
+    state: &State,
+    record: &IntegrationRecord,
+) -> Result<Option<state::ResourceCatalogAdmission>> {
+    state
+        .resource
+        .prepare_resource_catalog_admission(&record.operation, record.commit_seq)
+}
+
+pub(super) fn prepare_semantic_document_state_admission(
+    state: &State,
+    record: &IntegrationRecord,
+) -> Result<Option<state::SemanticDocumentStateAdmission>> {
+    match &record.operation {
+        IntegrationOperation::UpsertSemanticDocument {
+            document, derived, ..
+        } => state
+            .semantic
+            .prepare_semantic_document_state_admission(
+                &record.tenant_id,
+                document,
+                derived,
+                record.commit_seq,
+            )
+            .map(Some),
+        _ => Ok(None),
+    }
+}
+
+pub(super) fn prepare_projection_rows_delta_admission(
+    state: &State,
+    record: &IntegrationRecord,
+) -> Result<Option<state::ProjectionRowsDeltaAdmission>> {
+    match &record.operation {
+        IntegrationOperation::UpsertSemanticDocument { document, rows, .. } if !rows.is_empty() => {
+            state.semantic.prepare_projection_rows_delta_admission(
+                &record.tenant_id,
+                document,
+                rows,
+                record.commit_seq,
+            )
+        }
+        _ => Ok(None),
+    }
 }
 
 fn apply_integration_record_with_replay_memory(
@@ -886,7 +1655,230 @@ fn apply_integration_record_with_replay_memory(
     record: IntegrationRecord,
     replay_memory: Option<&memory_consolidation_memory::MemoryConsolidationMemory>,
 ) -> Result<()> {
-    validate_next_sequence(state, record.format_version, record.commit_seq)?;
+    apply_integration_record_inner(
+        state,
+        record,
+        replay_memory,
+        IntegrationApplyAdmissions::default(),
+    )
+}
+
+#[cfg(test)]
+pub(super) fn apply_integration_record_with_retention_admission(
+    state: &mut State,
+    record: IntegrationRecord,
+    admission: Option<retention_catalog_admission::CatalogAdmission>,
+) -> Result<()> {
+    apply_integration_record_inner(
+        state,
+        record,
+        None,
+        IntegrationApplyAdmissions {
+            retention: admission,
+            ..IntegrationApplyAdmissions::default()
+        },
+    )
+}
+
+pub(super) fn apply_integration_record_with_admissions(
+    state: &mut State,
+    record: IntegrationRecord,
+    admissions: IntegrationApplyAdmissions,
+) -> Result<()> {
+    apply_integration_record_inner(state, record, None, admissions)
+}
+
+fn apply_integration_record_inner(
+    state: &mut State,
+    mut record: IntegrationRecord,
+    replay_memory: Option<&memory_consolidation_memory::MemoryConsolidationMemory>,
+    admissions: IntegrationApplyAdmissions,
+) -> Result<()> {
+    let advances_replayable_indexes = !matches!(
+        &record.operation,
+        IntegrationOperation::RebindIndexGenerationArtifact { .. }
+    );
+    let IntegrationApplyAdmissions {
+        retention: mut admission,
+        policy: mut policy_admission,
+        resource_write: mut resource_write_admission,
+        hook: mut hook_admission,
+        hook_trust: hook_trust_admission,
+        semantic_document: semantic_document_admission,
+        projection_rows: projection_rows_admission,
+        memory_state: memory_state_admission,
+        resource_catalog: resource_catalog_admission,
+        consolidation_prevalidated,
+    } = admissions;
+    if !record.supported_format_pair() {
+        return Err(Error::IncompatibleFormat(
+            "integration operation and format version differ".into(),
+        ));
+    }
+    match (&record.operation, record.format_version) {
+        (
+            IntegrationOperation::RegisterRetentionGeneration { .. }
+            | IntegrationOperation::PublishRetentionGeneration { .. },
+            ENCRYPTED_RETENTION_RECORD_FORMAT,
+        ) => validate_sequence(state, record.commit_seq)?,
+        (IntegrationOperation::RotateHookTrust { .. }, 14) => {
+            validate_sequence(state, record.commit_seq)?;
+        }
+        (IntegrationOperation::RotateHookTrust { .. }, _) | (_, 14) => {
+            return Err(Error::IncompatibleFormat(
+                "integration operation and format version differ".into(),
+            ));
+        }
+        (IntegrationOperation::UpsertSemanticDocument { .. }, 13) => {
+            validate_sequence(state, record.commit_seq)?;
+        }
+        (_, 13) => {
+            return Err(Error::IncompatibleFormat(
+                "integration operation and format version differ".into(),
+            ));
+        }
+        (
+            IntegrationOperation::RegisterProvenance { .. }
+            | IntegrationOperation::RecordExecution { .. },
+            12,
+        ) => {
+            validate_sequence(state, record.commit_seq)?;
+        }
+        (_, 12) => {
+            return Err(Error::IncompatibleFormat(
+                "integration operation and format version differ".into(),
+            ));
+        }
+        (IntegrationOperation::AdjudicateMemoryFeedback { .. }, 11) => {
+            validate_sequence(state, record.commit_seq)?;
+        }
+        (_, 11) => {
+            return Err(Error::IncompatibleFormat(
+                "integration operation and format version differ".into(),
+            ));
+        }
+        (IntegrationOperation::RecordMemoryFeedback { .. }, 10) => {
+            validate_sequence(state, record.commit_seq)?;
+        }
+        (_, 10) => {
+            return Err(Error::IncompatibleFormat(
+                "integration operation and format version differ".into(),
+            ));
+        }
+        (IntegrationOperation::ConsolidateMemory { .. }, 9) => {
+            validate_sequence(state, record.commit_seq)?;
+        }
+        (_, 9) => {
+            return Err(Error::IncompatibleFormat(
+                "integration operation and format version differ".into(),
+            ));
+        }
+        (
+            IntegrationOperation::UpsertMemory { .. } | IntegrationOperation::DeleteMemory { .. },
+            8,
+        ) => {
+            validate_sequence(state, record.commit_seq)?;
+        }
+        (_, 8) => {
+            return Err(Error::IncompatibleFormat(
+                "integration operation and format version differ".into(),
+            ));
+        }
+        (IntegrationOperation::ExpireMemoryBatch { .. }, 7) => {
+            validate_sequence(state, record.commit_seq)?;
+        }
+        (_, 7) => {
+            return Err(Error::IncompatibleFormat(
+                "integration operation and format version differ".into(),
+            ));
+        }
+        (IntegrationOperation::RebindIndexGenerationArtifact { .. }, 5) => {
+            validate_sequence(state, record.commit_seq)?;
+        }
+        (IntegrationOperation::RebindIndexGenerationArtifact { .. }, _) | (_, 5) => {
+            return Err(Error::IncompatibleFormat(
+                "integration operation and format version differ".into(),
+            ));
+        }
+        (IntegrationOperation::RecordQueryAudit { .. }, 4) => {
+            validate_sequence(state, record.commit_seq)?;
+        }
+        (IntegrationOperation::RecordQueryAudit { .. }, _) | (_, 4) => {
+            return Err(Error::IncompatibleFormat(
+                "integration operation and format version differ".into(),
+            ));
+        }
+        (IntegrationOperation::PublishHookRule { .. }, 3) => {
+            validate_sequence(state, record.commit_seq)?;
+        }
+        (IntegrationOperation::PublishHookRule { .. }, _) | (_, 3) => {
+            return Err(Error::IncompatibleFormat(
+                "integration operation and format version differ".into(),
+            ));
+        }
+        (
+            IntegrationOperation::CreateLabeledResource { .. }
+            | IntegrationOperation::WriteAuthorizedResource { .. },
+            2 | 6,
+        ) => {
+            validate_sequence(state, record.commit_seq)?;
+        }
+        (
+            IntegrationOperation::CreateLabeledResource { .. }
+            | IntegrationOperation::WriteAuthorizedResource { .. },
+            _,
+        )
+        | (_, 2 | 6) => {
+            return Err(Error::IncompatibleFormat(
+                "integration operation and format version differ".into(),
+            ));
+        }
+        (_, _) => validate_next_sequence(state, record.format_version, record.commit_seq)?,
+    }
+    if matches!(
+        &record.operation,
+        IntegrationOperation::ConsolidateMemory { .. }
+    ) {
+        memory_consolidation::validate_consolidation_envelope(&record, &record.audit.subject)?;
+    }
+    if matches!(
+        &record.operation,
+        IntegrationOperation::RecordMemoryFeedback { .. }
+    ) {
+        memory_feedback::validate_feedback_envelope(&record)?;
+    }
+    if matches!(
+        &record.operation,
+        IntegrationOperation::AdjudicateMemoryFeedback { .. }
+    ) {
+        memory_feedback_adjudication::validate_envelope(&record)?;
+    }
+    if matches!(
+        &record.operation,
+        IntegrationOperation::RegisterProvenance { .. }
+            | IntegrationOperation::RecordExecution { .. }
+    ) {
+        provenance_execution::validate_envelope(&record)?;
+    }
+    if matches!(
+        &record.operation,
+        IntegrationOperation::UpsertSemanticDocument { .. }
+    ) {
+        encrypted_semantic::validate_envelope(&record)?;
+    }
+    hook_trust::validate_envelope(&record)?;
+    hook_rules::validate_record_stamp(state, &record)?;
+    hook_rules::validate_business_outbox_route(state, &record)?;
+    hook_rules::validate_trigger_audit(state, &record)?;
+    let security_outbox = match &record.operation {
+        IntegrationOperation::CreateLabeledResource {
+            security_outbox, ..
+        } => Some(security_outbox.clone()),
+        _ => None,
+    };
+    if let Some(admission) = &admission {
+        admission.validate(&record.operation, record.commit_seq)?;
+    }
     let replay_key = (record.tenant_id.clone(), record.idempotency_key.clone());
     if state
         .resource
@@ -911,7 +1903,203 @@ fn apply_integration_record_with_replay_memory(
             "integration request digest is not canonical lowercase hexadecimal",
         ));
     }
+    let mut semantic_document_admission = match (&record.operation, semantic_document_admission) {
+        (
+            IntegrationOperation::UpsertSemanticDocument {
+                document, derived, ..
+            },
+            admission,
+        ) => {
+            let admission =
+                match admission {
+                    Some(admission) => admission,
+                    None => prepare_semantic_document_state_admission(state, &record)?.ok_or_else(
+                        || corrupt_message("semantic document State admission is missing"),
+                    )?,
+                };
+            admission.validate(&record.tenant_id, document, derived, record.commit_seq)?;
+            Some(admission)
+        }
+        (_, None) => None,
+        (_, Some(_)) => {
+            return Err(corrupt_message(
+                "unexpected semantic document State admission",
+            ));
+        }
+    };
+    let mut projection_rows_admission = match (&record.operation, projection_rows_admission) {
+        (IntegrationOperation::UpsertSemanticDocument { document, rows, .. }, admission)
+            if !rows.is_empty() =>
+        {
+            let admission = match admission {
+                Some(admission) => admission,
+                None => {
+                    prepare_projection_rows_delta_admission(state, &record)?.ok_or_else(|| {
+                        corrupt_message("semantic document ProjectionSet delta owner is missing")
+                    })?
+                }
+            };
+            admission.validate(&record.tenant_id, document, rows, record.commit_seq)?;
+            Some(admission)
+        }
+        (IntegrationOperation::UpsertSemanticDocument { .. }, None) => None,
+        (_, None) => None,
+        (_, Some(_)) => {
+            return Err(corrupt_message(
+                "unexpected semantic ProjectionSet delta admission",
+            ));
+        }
+    };
+    let direct_memory_state = match &record.operation {
+        IntegrationOperation::UpsertMemory { memory }
+        | IntegrationOperation::DeleteMemory { memory } => Some(memory),
+        IntegrationOperation::ConsolidateMemory { memory, .. } => Some(memory.as_ref()),
+        _ => None,
+    };
+    let mut memory_state_admission = if let Some(memory) = direct_memory_state {
+        let admissions = match memory_state_admission {
+            Some(admissions) => admissions,
+            None => prepare_memory_state_admissions(state, &record)?
+                .ok_or_else(|| corrupt_message("Memory State admission is missing"))?,
+        };
+        if admissions.len() != 1 {
+            return Err(corrupt_message(
+                "Memory State admission count differs from durable operation",
+            ));
+        }
+        state.resource.validate_memory_state_admission(
+            &admissions[0],
+            memory,
+            record.commit_seq,
+        )?;
+        Some(admissions)
+    } else {
+        match (&record.operation, memory_state_admission) {
+            (IntegrationOperation::ExpireMemoryBatch { .. }, admission) => Some(match admission {
+                Some(admissions) => admissions,
+                None => prepare_memory_state_admissions(state, &record)?
+                    .ok_or_else(|| corrupt_message("memory TTL State admissions are missing"))?,
+            }),
+            (_, None) => None,
+            (_, Some(_)) => {
+                return Err(corrupt_message("unexpected Memory State admission"));
+            }
+        }
+    };
+    let mut resource_catalog_admission = match (&record.operation, resource_catalog_admission) {
+        (
+            IntegrationOperation::RegisterProvenance { .. }
+            | IntegrationOperation::RecordExecution { .. }
+            | IntegrationOperation::AdjudicateMemoryFeedback { .. },
+            admission,
+        ) => Some(match admission {
+            Some(admission) => admission,
+            None => prepare_resource_catalog_admission(state, &record)?.ok_or_else(|| {
+                corrupt_message("provenance/receipt State catalog admission is missing")
+            })?,
+        }),
+        (_, None) => None,
+        (_, Some(_)) => {
+            return Err(corrupt_message(
+                "unexpected provenance/receipt State catalog admission",
+            ));
+        }
+    };
+    let mut hook_trust_admission = match (&record.operation, hook_trust_admission) {
+        (IntegrationOperation::RotateHookTrust { .. }, Some(admission)) => Some(admission),
+        (IntegrationOperation::RotateHookTrust { .. }, None) => Some(
+            hook_trust::prepare_replay(state, &record)?
+                .ok_or_else(|| corrupt_message("Hook trust transition admission is missing"))?,
+        ),
+        (_, None) => None,
+        (_, Some(_)) => {
+            return Err(corrupt_message(
+                "unexpected Hook trust transition admission",
+            ));
+        }
+    };
     let (id, version) = match &record.operation {
+        IntegrationOperation::RecordQueryAudit { page } => {
+            query_audit::validate(state, &record, page)?;
+            (page.execution_id.clone(), u64::from(page.page_ordinal))
+        }
+        IntegrationOperation::PublishHookRule { change } => {
+            let prepared = match hook_admission.take() {
+                Some(prepared) => prepared,
+                None => hook_rules::prepare_change(state, &record)?
+                    .ok_or_else(|| corrupt_message("Hook admission is missing"))?,
+            };
+            let stamp = state
+                .hooks
+                .apply(prepared)
+                .map_err(|_| corrupt_message("Hook predecessor differs"))?;
+            (
+                format!("hook:{}:{:?}", record.tenant_id, change.stage),
+                stamp.generation,
+            )
+        }
+        IntegrationOperation::RotateHookTrust { .. } => {
+            let prepared = hook_trust_admission.take().ok_or_else(|| {
+                corrupt_message("Hook trust transition admission is missing after proof")
+            })?;
+            let head = state
+                .hooks
+                .apply_trust_transition(prepared)
+                .map_err(|_| corrupt_message("Hook trust transition predecessor differs"))?;
+            (hook_trust::identity(&record.tenant_id), head.generation())
+        }
+        IntegrationOperation::CreateLabeledResource { object, .. } => {
+            let prepared = match policy_admission.take() {
+                Some(prepared) => prepared,
+                None => state.object_policies.prepare_security(&record)?,
+            };
+            validate_owned(&record.tenant_id, &object.tenant_id, &object.id)?;
+            object
+                .payload
+                .validate_persisted()
+                .map_err(integration_corruption)?;
+            validate_resource_references(state, &record.tenant_id, &object.payload)
+                .map_err(as_corruption)?;
+            validate_entity_identity(state, &record.tenant_id, &object.id, &object.payload)
+                .map_err(as_corruption)?;
+            if state.resource.resources.contains_key(&object.id)
+                || object.version != 1
+                || object.system_from != record.commit_seq
+                || object.system_to.is_some()
+                || object.deleted
+            {
+                return Err(corrupt_message(
+                    "atomic creation resource predecessor differs",
+                ));
+            }
+            state.object_policies.apply_security(prepared, &record)?;
+            state.resource.resource_versions.push(object.clone());
+            state
+                .resource
+                .resources
+                .insert(object.id.clone(), object.clone());
+            state
+                .catalog
+                .statistics
+                .replace(
+                    &record.tenant_id,
+                    StatisticsDomain::Resource,
+                    None,
+                    resource_statistics_document(object).as_ref(),
+                )
+                .map_err(integration_corruption)?;
+            (object.id.clone(), 1)
+        }
+        IntegrationOperation::PublishObjectPolicy { .. }
+        | IntegrationOperation::PublishLinkedObjectPolicy { .. }
+        | IntegrationOperation::BindObjectSecurityAnchor { .. }
+        | IntegrationOperation::UpdateObjectLabels { .. } => {
+            let prepared = match policy_admission.take() {
+                Some(prepared) => prepared,
+                None => state.object_policies.prepare_security(&record)?,
+            };
+            state.object_policies.apply_security(prepared, &record)?
+        }
         IntegrationOperation::UpsertSemanticDocument {
             document,
             derived,
@@ -925,10 +2113,49 @@ fn apply_integration_record_with_replay_memory(
                 rows,
                 record.commit_seq,
             )?;
+            let admission = semantic_document_admission.take().ok_or_else(|| {
+                corrupt_message("semantic document State admission is missing after proof")
+            })?;
+            state
+                .semantic
+                .install_semantic_document_state_admission(admission)?;
             (document.id.clone(), document.version)
         }
         IntegrationOperation::UpsertResource { object }
-        | IntegrationOperation::DeleteResource { object } => {
+        | IntegrationOperation::DeleteResource { object }
+        | IntegrationOperation::WriteAuthorizedResource { object, .. } => {
+            if matches!(
+                &record.operation,
+                IntegrationOperation::WriteAuthorizedResource { .. }
+            ) {
+                let prepared = match resource_write_admission.take() {
+                    Some(prepared) => prepared,
+                    None => state.object_policies.prepare_resource_write(&record)?,
+                };
+                state
+                    .object_policies
+                    .verify_resource_write(prepared, &record)?;
+                let IntegrationOperation::WriteAuthorizedResource { authorization, .. } =
+                    &record.operation
+                else {
+                    unreachable!("matched authorized resource operation")
+                };
+                let current = state
+                    .resource
+                    .resources
+                    .get(&object.id)
+                    .filter(|current| current.tenant_id == record.tenant_id && !current.deleted)
+                    .ok_or_else(|| corrupt_message("authorized resource predecessor is missing"))?;
+                if current.version != authorization.expected_object_version
+                    || current.system_from != authorization.expected_object_commit
+                    || ObjectLabelTarget::for_resource(&current.id, &current.payload)
+                        != authorization.target
+                {
+                    return Err(corrupt_message(
+                        "authorized resource business predecessor differs",
+                    ));
+                }
+            }
             validate_owned(&record.tenant_id, &object.tenant_id, &object.id)?;
             object
                 .payload
@@ -1008,11 +2235,15 @@ fn apply_integration_record_with_replay_memory(
             memory_ttl::validate_expiration_transition(state, memory)?;
             close_memory_version(state, memory, record.commit_seq)?;
             memory_ttl::apply_expiration_transition(state, memory);
-            state.resource.memory_versions.push(memory.clone());
+            let mut admissions = memory_state_admission
+                .take()
+                .ok_or_else(|| corrupt_message("Memory State admission is missing after proof"))?;
+            let admission = admissions
+                .pop()
+                .ok_or_else(|| corrupt_message("Memory State admission is missing after proof"))?;
             state
                 .resource
-                .memories
-                .insert(memory.id.clone(), memory.clone());
+                .install_memory_state(memory, admission, record.commit_seq)?;
             (memory.id.clone(), memory.version)
         }
         IntegrationOperation::ExpireMemoryBatch { batch } => {
@@ -1031,7 +2262,16 @@ fn apply_integration_record_with_replay_memory(
                     "memory TTL batch repeats a durable idempotency key",
                 ));
             }
-            memory_ttl::apply_expiry_batch(state, &record.tenant_id, record.commit_seq, batch)?;
+            let admissions = memory_state_admission.take().ok_or_else(|| {
+                corrupt_message("memory TTL State admissions are missing after proof")
+            })?;
+            memory_ttl::apply_expiry_batch_with_admissions(
+                state,
+                &record.tenant_id,
+                record.commit_seq,
+                batch,
+                admissions,
+            )?;
             let response = memory_ttl::response_from_batch(&record, batch);
             state.resource.memory_ttl_idempotency.insert(
                 replay_key,
@@ -1055,11 +2295,35 @@ fn apply_integration_record_with_replay_memory(
             memory_feedback::apply_feedback_transition(state, feedback)?;
             (feedback.id.clone(), 1)
         }
+        IntegrationOperation::AdjudicateMemoryFeedback { adjudication } => {
+            memory_feedback_adjudication::validate_transition(
+                state,
+                &record.tenant_id,
+                record.commit_seq,
+                adjudication,
+            )?;
+            state.resource.install_resource_catalog_entry(
+                &record.operation,
+                resource_catalog_admission.take().ok_or_else(|| {
+                    corrupt_message(
+                        "feedback adjudication State catalog admission is missing after proof",
+                    )
+                })?,
+                record.commit_seq,
+            )?;
+            (adjudication.id.clone(), adjudication.revision)
+        }
         IntegrationOperation::ConsolidateMemory {
             consolidation,
             memory,
         } => {
-            if let Some(replay_memory) = replay_memory {
+            if consolidation_prevalidated {
+                if replay_memory.is_some() {
+                    return Err(corrupt_message(
+                        "prevalidated consolidation unexpectedly carried replay memory",
+                    ));
+                }
+            } else if let Some(replay_memory) = replay_memory {
                 memory_consolidation::validate_consolidation_transition_with_replay_memory(
                     state,
                     &record.tenant_id,
@@ -1077,65 +2341,41 @@ fn apply_integration_record_with_replay_memory(
                     memory,
                 )?;
             }
+            let mut admissions = memory_state_admission.take().ok_or_else(|| {
+                corrupt_message("consolidated Memory State admission is missing after proof")
+            })?;
+            let admission = admissions.pop().ok_or_else(|| {
+                corrupt_message("consolidated Memory State admission is missing after proof")
+            })?;
             memory_consolidation::apply_consolidation_transition(
                 state,
                 consolidation,
                 memory,
                 record.commit_seq,
+                admission,
             )?;
             (consolidation.id.clone(), 1)
         }
         IntegrationOperation::RegisterProvenance { reference } => {
-            validate_owned(&record.tenant_id, &reference.tenant_id, &reference.id)?;
-            if state.resource.provenance.contains_key(&reference.id) {
-                return Err(Error::Corruption {
-                    offset: 0,
-                    reason: format!("duplicate provenance reference {}", reference.id),
-                });
-            }
-            if state.resource.provenance.values().any(|item| {
-                item.tenant_id == reference.tenant_id
-                    && item.kind == reference.kind
-                    && item.external_id == reference.external_id
-                    && item.version == reference.version
-            }) {
-                return Err(corrupt_message("duplicate provenance identity"));
-            }
-            state
-                .resource
-                .provenance
-                .insert(reference.id.clone(), reference.clone());
+            provenance_execution::validate_transition(state, &record).map_err(as_corruption)?;
+            state.resource.install_resource_catalog_entry(
+                &record.operation,
+                resource_catalog_admission.take().ok_or_else(|| {
+                    corrupt_message("provenance State catalog admission is missing after proof")
+                })?,
+                record.commit_seq,
+            )?;
             (reference.id.clone(), 1)
         }
         IntegrationOperation::RecordExecution { receipt } => {
-            validate_owned(&record.tenant_id, &receipt.tenant_id, &receipt.id)?;
-            if state.resource.receipts.contains_key(&receipt.id) {
-                return Err(Error::Corruption {
-                    offset: 0,
-                    reason: format!("duplicate execution receipt {}", receipt.id),
-                });
-            }
-            if receipt.finished_at < receipt.started_at
-                || receipt
-                    .knowledge_snapshot
-                    .is_some_and(|snapshot| snapshot >= record.commit_seq)
-                || receipt.external_provenance_ids.iter().any(|id| {
-                    state
-                        .resource
-                        .provenance
-                        .get(id)
-                        .is_none_or(|item| item.tenant_id != record.tenant_id)
-                })
-            {
-                return Err(corrupt_message(format!(
-                    "execution receipt {} has invalid time, snapshot or provenance",
-                    receipt.id
-                )));
-            }
-            state
-                .resource
-                .receipts
-                .insert(receipt.id.clone(), receipt.clone());
+            provenance_execution::validate_transition(state, &record).map_err(as_corruption)?;
+            state.resource.install_resource_catalog_entry(
+                &record.operation,
+                resource_catalog_admission.take().ok_or_else(|| {
+                    corrupt_message("receipt State catalog admission is missing after proof")
+                })?,
+                record.commit_seq,
+            )?;
             (receipt.id.clone(), 1)
         }
         IntegrationOperation::AckOutbox {
@@ -1171,6 +2411,22 @@ fn apply_integration_record_with_replay_memory(
             (
                 generation.descriptor.id.as_str().to_owned(),
                 generation.descriptor.generation.0,
+            )
+        }
+        IntegrationOperation::RebindIndexGenerationArtifact { rebinding } => {
+            if rebinding.commit_seq != CommitSeq(record.commit_seq) {
+                return Err(corrupt_message(
+                    "index artifact rebinding payload has an invalid commit sequence",
+                ));
+            }
+            state
+                .catalog
+                .index_catalog
+                .rebind_artifact(rebinding)
+                .map_err(integration_corruption)?;
+            (
+                rebinding.index_id.as_str().to_owned(),
+                rebinding.generation.0,
             )
         }
         IntegrationOperation::ActivateIndexGeneration { activation } => {
@@ -1267,36 +2523,82 @@ fn apply_integration_record_with_replay_memory(
             )
         }
         IntegrationOperation::RegisterRetentionGeneration { generation } => {
-            retention_catalog::register(
-                &state.catalog.retention_catalog,
-                generation,
-                record.commit_seq,
-            )?
+            if let Some(admission) = admission.take() {
+                admission.apply(
+                    &state.catalog.retention_catalog,
+                    &record.operation,
+                    record.commit_seq,
+                )?
+            } else {
+                retention_catalog::register(
+                    &state.catalog.retention_catalog,
+                    generation,
+                    record.commit_seq,
+                )?
+            }
         }
         IntegrationOperation::PublishRetentionGeneration { generation } => {
-            retention_catalog::publish_ready(
-                &state.catalog.retention_catalog,
-                generation,
-                record.commit_seq,
-            )?
+            if let Some(admission) = admission.take() {
+                admission.apply(
+                    &state.catalog.retention_catalog,
+                    &record.operation,
+                    record.commit_seq,
+                )?
+            } else {
+                retention_catalog::publish_ready(
+                    &state.catalog.retention_catalog,
+                    generation,
+                    record.commit_seq,
+                )?
+            }
         }
         IntegrationOperation::FailRetentionGeneration {
             generation,
             failure_code,
-        } => retention_catalog::fail(&state.catalog.retention_catalog, *generation, failure_code)?,
+        } => {
+            if let Some(admission) = admission.take() {
+                admission.apply(
+                    &state.catalog.retention_catalog,
+                    &record.operation,
+                    record.commit_seq,
+                )?
+            } else {
+                retention_catalog::fail(
+                    &state.catalog.retention_catalog,
+                    *generation,
+                    failure_code,
+                )?
+            }
+        }
         IntegrationOperation::ActivateRetentionGeneration { activation } => {
-            retention_catalog::activate(
-                &state.catalog.retention_catalog,
-                activation,
-                record.commit_seq,
-            )?
+            if let Some(admission) = admission.take() {
+                admission.apply(
+                    &state.catalog.retention_catalog,
+                    &record.operation,
+                    record.commit_seq,
+                )?
+            } else {
+                retention_catalog::activate(
+                    &state.catalog.retention_catalog,
+                    activation,
+                    record.commit_seq,
+                )?
+            }
         }
         IntegrationOperation::RollbackRetentionGeneration { activation } => {
-            retention_catalog::rollback(
-                &state.catalog.retention_catalog,
-                activation,
-                record.commit_seq,
-            )?
+            if let Some(admission) = admission.take() {
+                admission.apply(
+                    &state.catalog.retention_catalog,
+                    &record.operation,
+                    record.commit_seq,
+                )?
+            } else {
+                retention_catalog::rollback(
+                    &state.catalog.retention_catalog,
+                    activation,
+                    record.commit_seq,
+                )?
+            }
         }
         IntegrationOperation::ReclaimRetentionGenerations { reclamation } => {
             retention_catalog::reclaim(
@@ -1313,6 +2615,40 @@ fn apply_integration_record_with_replay_memory(
             )?
         }
     };
+    if let IntegrationOperation::UpsertSemanticDocument { rows, .. } = &mut record.operation
+        && !rows.is_empty()
+    {
+        let admission = projection_rows_admission.take().ok_or_else(|| {
+            corrupt_message("semantic document ProjectionSet delta owner is missing after proof")
+        })?;
+        state
+            .semantic
+            .install_projection_rows_delta_admission(admission);
+        state.semantic.projection_rows.append(rows);
+    }
+    if projection_rows_admission.is_some() {
+        return Err(corrupt_message(
+            "semantic ProjectionSet delta owner was not installed",
+        ));
+    }
+    if semantic_document_admission.is_some() {
+        return Err(corrupt_message(
+            "semantic document State admission was not installed",
+        ));
+    }
+    if memory_state_admission.is_some() {
+        return Err(corrupt_message("Memory State admission was not installed"));
+    }
+    if resource_catalog_admission.is_some() {
+        return Err(corrupt_message(
+            "resource authority State catalog admission was not installed",
+        ));
+    }
+    if hook_trust_admission.is_some() {
+        return Err(corrupt_message(
+            "Hook trust transition admission was not installed",
+        ));
+    }
     let response = ManagedWriteResponse {
         id,
         version,
@@ -1320,18 +2656,26 @@ fn apply_integration_record_with_replay_memory(
         trace_id: record.audit.id.clone(),
         idempotent_replay: false,
     };
-    state
-        .resource
-        .integration_idempotency
-        .insert(replay_key.clone(), response);
-    if let Some(request_digest) = record.request_digest {
+    if !matches!(
+        record.operation,
+        IntegrationOperation::RecordQueryAudit { .. }
+    ) {
         state
             .resource
-            .integration_request_digests
-            .insert(replay_key, request_digest);
+            .integration_idempotency
+            .insert(replay_key.clone(), response);
+        if let Some(request_digest) = record.request_digest {
+            state
+                .resource
+                .integration_request_digests
+                .insert(replay_key, request_digest);
+        }
+        state.delivery.audits.push(record.audit);
     }
-    state.delivery.audits.push(record.audit);
     if let Some(outbox) = record.outbox {
+        state.delivery.outbox.push(outbox);
+    }
+    if let Some(outbox) = security_outbox {
         state.delivery.outbox.push(outbox);
     }
     state
@@ -1340,7 +2684,11 @@ fn apply_integration_record_with_replay_memory(
         .advance(record.commit_seq)
         .map_err(integration_corruption)?;
     state.commit_seq = record.commit_seq;
-    advance_replayable_index_catalog(state, CommitSeq(record.commit_seq))
+    if advances_replayable_indexes {
+        advance_replayable_index_catalog(state, CommitSeq(record.commit_seq))
+    } else {
+        Ok(())
+    }
 }
 
 pub(super) fn validate_owned(tenant: &str, object_tenant: &str, id: &str) -> Result<()> {

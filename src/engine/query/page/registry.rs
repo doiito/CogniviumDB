@@ -41,6 +41,7 @@ struct RegistryState {
 #[derive(Debug)]
 struct Session {
     tenant: Arc<str>,
+    identity: Option<[u8; 32]>,
     expires_at: Instant,
     tokens: HashSet<Uuid>,
 }
@@ -131,7 +132,12 @@ impl QueryPageRegistry {
         increment(&self.shared.streaming_rejections);
     }
 
-    pub(super) fn reserve(&self, tenant: &str) -> Result<SessionReservation> {
+    pub(super) fn reserve(
+        &self,
+        tenant: &str,
+        identity: Option<[u8; 32]>,
+        maximum_ttl: Option<Duration>,
+    ) -> Result<SessionReservation> {
         let now = Instant::now();
         let mut state = self.lock()?;
         self.reap_expired(&mut state, now);
@@ -143,13 +149,16 @@ impl QueryPageRegistry {
             });
         }
         let session_id = unique_id(&state.sessions);
+        let ttl = Duration::from_millis(self.shared.config.session_ttl_millis)
+            .min(maximum_ttl.unwrap_or(Duration::MAX));
         let expires_at = now
-            .checked_add(Duration::from_millis(self.shared.config.session_ttl_millis))
+            .checked_add(ttl)
             .ok_or_else(|| Error::InvalidInput("query page session TTL overflows".into()))?;
         state.sessions.insert(
             session_id,
             Session {
                 tenant: Arc::from(tenant),
+                identity,
                 expires_at,
                 tokens: HashSet::new(),
             },
@@ -162,7 +171,12 @@ impl QueryPageRegistry {
         })
     }
 
-    pub(super) fn resolve(&self, tenant: &str, token: &str) -> Result<Arc<TokenState>> {
+    pub(super) fn resolve(
+        &self,
+        tenant: &str,
+        token: &str,
+        identity: Option<[u8; 32]>,
+    ) -> Result<Arc<TokenState>> {
         if token.len() > self.shared.config.maximum_token_bytes {
             return Err(expired());
         }
@@ -175,7 +189,10 @@ impl QueryPageRegistry {
             .sessions
             .get(&resolved.session_id)
             .ok_or_else(expired)?;
-        if session.tenant.as_ref() != tenant || session.expires_at <= now {
+        if session.tenant.as_ref() != tenant
+            || session.identity != identity
+            || session.expires_at <= now
+        {
             return Err(expired());
         }
         if let Some(predecessor) = resolved.predecessor {
@@ -231,7 +248,7 @@ impl QueryPageRegistry {
         Ok((encoded, true))
     }
 
-    pub(super) fn rollback_successor(&self, predecessor: Option<&str>, token: &str) {
+    pub(in crate::engine) fn rollback_successor(&self, predecessor: Option<&str>, token: &str) {
         let Ok(token_id) = Uuid::parse_str(token) else {
             return;
         };
@@ -391,4 +408,26 @@ fn increment(counter: &AtomicU64) {
 
 fn lock_error<T>(_: std::sync::PoisonError<T>) -> Error {
     Error::Conflict("query page registry lock poisoned".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn witnessed_session_releases_capacity_before_long_configured_ttl() {
+        let registry = QueryPageRegistry::new(QueryPageConfig {
+            session_ttl_millis: 300_000,
+            maximum_sessions: 1,
+            ..QueryPageConfig::default()
+        })
+        .unwrap();
+        let _reservation = registry
+            .reserve("tenant-a", Some([7; 32]), Some(Duration::from_millis(10)))
+            .unwrap();
+        assert_eq!(registry.snapshot().unwrap().active_sessions, 1);
+        std::thread::sleep(Duration::from_millis(20));
+        assert_eq!(registry.snapshot().unwrap().active_sessions, 0);
+        assert_eq!(registry.snapshot().unwrap().expired_sessions, 1);
+    }
 }

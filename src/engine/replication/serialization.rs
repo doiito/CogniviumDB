@@ -6,14 +6,14 @@ use cognivium_replication_api::MAX_REPLICATION_RECORD_BYTES;
 use super::*;
 
 #[derive(Debug)]
-pub(super) struct CanonicalRecordBuffer {
+pub(in crate::engine) struct CanonicalRecordBuffer {
     bytes: Vec<u8>,
     maximum: usize,
     _memory: MemoryReservation,
 }
 
 impl CanonicalRecordBuffer {
-    pub(super) fn new(memory: &SharedMemoryBudget) -> Result<Self> {
+    pub(in crate::engine) fn new(memory: &SharedMemoryBudget) -> Result<Self> {
         let maximum = MAX_REPLICATION_RECORD_BYTES as usize;
         let reservation = memory.reserve(maximum).map_err(replication_error)?;
         Ok(Self {
@@ -23,7 +23,7 @@ impl CanonicalRecordBuffer {
         })
     }
 
-    pub(super) fn encode(&mut self, record: &DurableRecord) -> Result<&[u8]> {
+    pub(in crate::engine) fn encode(&mut self, record: &DurableRecord) -> Result<&[u8]> {
         self.bytes.clear();
         serde_json::to_writer(&mut *self, record).map_err(|value| {
             Error::InvalidInput(format!(

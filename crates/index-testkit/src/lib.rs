@@ -196,6 +196,7 @@ impl fmt::Debug for FaultingExternalBuilder {
 impl ExternalIndexBuilder for FaultingExternalBuilder {
     fn build(
         self: Box<Self>,
+        watermark: cognivium_index_api::IndexWatermark,
         source: &mut dyn IndexDeltaSource,
         workspace: &mut dyn ArtifactBuildWorkspace,
     ) -> Result<ExternalIndexBuildOutput> {
@@ -203,7 +204,7 @@ impl ExternalIndexBuilder for FaultingExternalBuilder {
             inner: workspace,
             controller: self.controller,
         };
-        self.inner.build(source, &mut workspace)
+        self.inner.build(watermark, source, &mut workspace)
     }
 }
 

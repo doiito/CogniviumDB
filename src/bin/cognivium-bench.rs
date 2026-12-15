@@ -135,6 +135,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 valid_time: Some(1),
                 snapshot_seq: None,
                 mode: RetrievalMode::Strict,
+                ..RetrievalRequest::default()
             },
         )?;
         if result.facts.is_empty() {

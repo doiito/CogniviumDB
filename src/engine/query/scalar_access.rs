@@ -7,6 +7,7 @@ pub(super) struct ScalarAccessSpec {
     pub(super) alias: String,
     pub(super) constraint: AccessConstraint,
     pub(super) watermark: u64,
+    pub(super) membership_keys: Option<BTreeSet<String>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -47,8 +48,18 @@ pub(super) fn scalar_access_specs(
         let Some(entity) = predicate_entity(query, predicate) else {
             continue;
         };
-        let Some((method, watermark)) = predicate_access_method(entity, predicate, capabilities)
-        else {
+        let membership_keys = membership_keys(entity, predicate);
+        let access = if membership_keys.is_some() {
+            match entity {
+                EntityKind::Claim => capabilities.claim_exact,
+                EntityKind::Resource => capabilities.resource_exact,
+                EntityKind::Evidence => None,
+            }
+            .map(|watermark| (AccessMethod::MembershipLookup, watermark))
+        } else {
+            predicate_access_method(entity, predicate, capabilities)
+        };
+        let Some((method, watermark)) = access else {
             continue;
         };
         let Ok(ordinal) = u32::try_from(ordinal) else {
@@ -61,6 +72,7 @@ pub(super) fn scalar_access_specs(
                 alias: predicate.alias.clone(),
                 constraint: AccessConstraint::Predicate { ordinal },
                 watermark,
+                membership_keys,
             });
             continue;
         }
@@ -76,6 +88,7 @@ pub(super) fn scalar_access_specs(
             alias: key.alias,
             constraint,
             watermark: group.watermark,
+            membership_keys: None,
         });
     }
     specs.sort_by(|left, right| {
@@ -172,7 +185,7 @@ fn insert_range(
         PredicateOperator::LessThan | PredicateOperator::LessThanOrEqual => {
             choose_stricter_upper(&mut group.upper, choice);
         }
-        PredicateOperator::Equal | PredicateOperator::StartsWith => {}
+        PredicateOperator::Equal | PredicateOperator::StartsWith | PredicateOperator::In => {}
     }
 }
 
@@ -270,6 +283,58 @@ pub(super) fn predicate_access_method(
         }
         EntityKind::Claim | EntityKind::Resource | EntityKind::Evidence => None,
     }
+}
+
+pub(super) fn is_float_zero(value: &serde_json::Value) -> bool {
+    value.is_f64() && value.as_f64() == Some(0.0)
+}
+
+pub(super) fn membership_keys(
+    entity: EntityKind,
+    predicate: &BoundPredicate,
+) -> Option<BTreeSet<String>> {
+    if predicate.operator != PredicateOperator::In {
+        return None;
+    }
+    let members = predicate.value.as_array()?;
+    match entity {
+        EntityKind::Resource if resource_scalar_field(&predicate.field) => {}
+        EntityKind::Claim
+            if matches!(predicate.field.as_str(), "subject" | "predicate" | "status")
+                && members.iter().all(serde_json::Value::is_string) => {}
+        _ => return None,
+    }
+    let mut keys = BTreeSet::new();
+    for member in members {
+        // JSON float equality identifies the two signed zeros, the textual postings do not.
+        if is_float_zero(member) {
+            keys.insert("-0.0".into());
+            keys.insert("0.0".into());
+        } else {
+            keys.insert(scalar_value(member)?);
+        }
+    }
+    Some(keys)
+}
+
+pub(super) fn membership_posting_rows(
+    statistics: &StatisticsCatalog,
+    tenant: &str,
+    domain: StatisticsDomain,
+    field: &str,
+    keys: &BTreeSet<String>,
+) -> u64 {
+    keys.iter().fold(0_u64, |rows, key| {
+        let string = statistics_value(&serde_json::Value::String(key.clone()));
+        let mut count = statistics.frequency(tenant, domain, field, &string);
+        // Numeric and boolean JSON tokens can share the same posting with a string.
+        if matches!(key.as_bytes().first(), Some(b'0'..=b'9' | b'-'))
+            || matches!(key.as_str(), "true" | "false")
+        {
+            count = count.saturating_add(statistics.frequency(tenant, domain, field, key));
+        }
+        rows.saturating_add(count)
+    })
 }
 
 pub(super) fn resource_scalar_field(field: &str) -> bool {

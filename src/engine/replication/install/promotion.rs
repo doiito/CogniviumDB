@@ -279,6 +279,7 @@ fn prepare_seed_backup(
             IoContext::bulk(),
         )
         .map_err(backup::backup_error)?;
+        backup::validate_hook_trust_snapshot(&stage_manifest, config)?;
         database.with_physical_backup_plan(|physical| {
             verify_seed_plan(
                 current,
@@ -294,6 +295,7 @@ fn prepare_seed_backup(
     let (manifest, verification) =
         verify_with_manifest_and_governor(output, &limits, &governor, IoContext::bulk())
             .map_err(backup::backup_error)?;
+    backup::validate_hook_trust_snapshot(&manifest, config)?;
     database.with_physical_backup_plan(|physical| {
         verify_seed_plan(
             current,
@@ -315,6 +317,7 @@ fn verify_seed_plan(
 ) -> Result<()> {
     if commit_seq != current.manifest.receiver.installed_head
         || plan.sources().len() != manifest.files.len()
+        || plan.hook_trust_snapshot_digest() != manifest.hook_trust_snapshot_digest.as_ref()
     {
         return Err(corrupt_message(
             "promotion seed inventory differs from the current backup plan",

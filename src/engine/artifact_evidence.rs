@@ -1,7 +1,18 @@
 use super::*;
 
-pub(super) fn resolve_current(
-    database: &Database,
+pub(in crate::engine) fn resolve_current_at(
+    storage: &LocalStorage,
+    head: u64,
+    tenant: &str,
+    input: &EvidenceInput,
+) -> Result<Option<ArtifactEvidenceRef>> {
+    let authority = authority::AuthorityRepository::capture_authority(storage, head, head)?;
+    resolve_current_from_authority(authority.as_ref(), head, tenant, input)
+}
+
+pub(in crate::engine) fn resolve_current_from_authority(
+    authority: &dyn authority::AuthorityReadSnapshot,
+    head: u64,
     tenant: &str,
     input: &EvidenceInput,
 ) -> Result<Option<ArtifactEvidenceRef>> {
@@ -9,11 +20,6 @@ pub(super) fn resolve_current(
         return Ok(None);
     };
     validate_artifact_id(artifact_id)?;
-    let state = database.state.read().map_err(lock_error)?;
-    let head = state.commit_seq;
-    let authority =
-        authority::AuthorityRepository::capture_authority(&database.storage, head, head)?;
-    drop(state);
     let artifact = authority
         .resource(tenant, artifact_id)
         .map_err(map_missing_artifact)?;

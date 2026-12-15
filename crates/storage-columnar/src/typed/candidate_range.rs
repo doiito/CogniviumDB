@@ -59,22 +59,8 @@ pub(crate) fn visit_typed_physical_candidates_after(
         if let Some(deadline) = request.deadline {
             deadline.check()?;
         }
-        let group_request = TypedPredicateScanRequest::new(
-            request.selection.clone(),
-            request.predicate.clone(),
-            group.row_count,
-        )?
-        .with_deadline(request.deadline);
-        let mut predicate = super::scan_physical_predicate(
-            reader.source.as_ref(),
-            reader.region_start,
-            std::slice::from_ref(group),
-            &reader.limits,
-            reader.codec_registry.as_ref(),
-            reader.decoded_groups.read_memory(),
-            &group_request,
-            Some(source_scope.observer()),
-        )?;
+        let mut predicate =
+            super::scan::scan_candidate_group(reader, group, request, source_scope.observer())?;
         merge_predicate_receipt(&mut receipt.candidate.predicate, predicate.receipt);
         let mapped = predicate
             .groups
@@ -96,7 +82,7 @@ pub(crate) fn visit_typed_physical_candidates_after(
             && request
                 .selection
                 .source_filter()
-                .definitely_excluded_by(&group.source_schema_summary)
+                .definitely_excluded_by(group)
         {
             receipt.candidate.summary_pruned_groups =
                 receipt.candidate.summary_pruned_groups.saturating_add(1);
@@ -212,7 +198,7 @@ pub(crate) fn visit_schema_physical_resource_ids_after(
         if let Some(deadline) = deadline {
             deadline.check()?;
         }
-        if filter.definitely_excluded_by(&group.source_schema_summary) {
+        if filter.definitely_excluded_by(group) {
             receipt.visit.summary_pruned_groups =
                 receipt.visit.summary_pruned_groups.saturating_add(1);
             receipt.visit.summary_pruned_rows = receipt
@@ -285,15 +271,17 @@ fn first_group_after(reader: &SegmentReader, after: Option<&ResourceId>) -> usiz
     after.map_or(0, |after| {
         reader
             .groups
-            .partition_point(|group| group.max_id.as_str() <= after.as_str())
+            .partition_point(|group| !group.max_id().cmp_str(after.as_str()).is_gt())
     })
 }
 
 fn skipped(reader: &SegmentReader, start: usize) -> Result<(u64, u64)> {
-    let rows = reader.groups[..start]
-        .iter()
-        .try_fold(0usize, |total, group| total.checked_add(group.row_count))
-        .ok_or_else(|| limit("typed cursor skipped row count overflows"))?;
+    // Open validates consecutive first_row values and the final row count
+    // before freezing the directory. partition_point may return its length.
+    let rows = reader
+        .groups
+        .get(start)
+        .map_or(reader.row_count(), |group| group.first_row);
     Ok((to_u64(start)?, to_u64(rows)?))
 }
 

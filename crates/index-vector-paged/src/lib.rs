@@ -5,6 +5,8 @@ mod authority_plan;
 mod build;
 mod config;
 mod distance;
+#[cfg(test)]
+mod encrypted_test_support;
 mod memory;
 mod metrics;
 mod model;
@@ -48,6 +50,7 @@ pub use config::{
     PagedVectorPartitioning,
 };
 pub use metrics::{PagedVectorMetrics, PagedVectorMetricsSnapshot};
+pub use point_route::PointRouteReuse;
 pub use query_memory::{PagedVectorQueryMemory, PagedVectorQueryMemorySnapshot};
 
 /// The only paged-vector artifact format accepted before the first release.
@@ -331,11 +334,22 @@ impl MutableIndex for PagedVectorIndex {
 pub struct PagedVectorIndexProvider {
     id: ProviderId,
     resources: PagedVectorResources,
+    point_route_reuse: PointRouteReuse,
 }
 
 impl PagedVectorIndexProvider {
     pub fn new(id: ProviderId, resources: PagedVectorResources) -> Self {
-        Self { id, resources }
+        Self {
+            id,
+            resources,
+            point_route_reuse: PointRouteReuse::Disabled,
+        }
+    }
+
+    /// Enable bounded reuse only for verified sources that support it.
+    pub fn with_point_route_reuse(mut self, policy: PointRouteReuse) -> Self {
+        self.point_route_reuse = policy;
+        self
     }
 
     pub fn normalize_config(&self, config: &[u8]) -> Result<Vec<u8>> {
@@ -551,7 +565,8 @@ impl IndexProvider for PagedVectorIndexProvider {
     ) -> Result<IndexMemoryEstimate> {
         let config = self.validated(descriptor, normalized_config)?;
         validate_artifact_binding(descriptor, artifact)?;
-        partition_runtime::plan_open(&config, artifact, &self.resources).map(|plan| plan.memory())
+        partition_runtime::plan_open(&config, artifact, &self.resources, self.point_route_reuse)
+            .map(|plan| plan.memory())
     }
 
     fn open_range(
@@ -562,7 +577,12 @@ impl IndexProvider for PagedVectorIndexProvider {
     ) -> Result<Box<dyn MutableIndex>> {
         let config = self.validated(&descriptor, normalized_config)?;
         validate_artifact_binding(&descriptor, &artifact)?;
-        let plan = partition_runtime::plan_open(&config, &artifact, &self.resources)?;
+        let plan = partition_runtime::plan_open(
+            &config,
+            &artifact,
+            &self.resources,
+            self.point_route_reuse,
+        )?;
         let base_watermark = artifact.manifest.body.seed.watermark;
         let artifact_bytes = artifact.manifest.body.total_bytes;
         let partitioned = partition_runtime::open(&config, artifact, &self.resources, &plan)?;

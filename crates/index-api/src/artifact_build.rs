@@ -25,6 +25,20 @@ impl<T: Read + Write + Seek + Debug> ArtifactReadWriteSeek for T {}
 /// the remainder of the build.
 pub trait ArtifactSeekableFileEmitter: Debug {
     fn maximum_bytes(&self) -> u64;
+
+    /// Maximum distance from the then-current logical EOF to the earliest
+    /// byte outside the first 64 KiB touched by a non-append write. This also
+    /// covers a write that begins in the first 64 KiB and crosses its end.
+    ///
+    /// `Some(0)` means all rewrites are confined to the first 64 KiB. Stores
+    /// with immutable encrypted staging use this declaration to reserve a
+    /// bounded in-memory rewrite tail before accepting the emitter. The
+    /// default is deliberately unknown so such stores fail closed, while
+    /// fully mutable plaintext workspaces remain compatible.
+    fn maximum_rewrite_lag_bytes(&self) -> Option<u64> {
+        None
+    }
+
     fn emit(&mut self, output: &mut dyn ArtifactReadWriteSeek) -> Result<()>;
 }
 

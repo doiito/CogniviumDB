@@ -25,6 +25,13 @@ const FINISH_HASH_BUFFER_BYTES: usize = 128 * 1024;
 const ENCODE_SCRATCH_MULTIPLIER: usize = 8;
 const TYPED_SLOT_MEMORY_BYTES: usize = std::mem::size_of::<Option<crate::TypedColumnValue>>() + 256;
 
+struct CompletedSegment<S> {
+    sink: S,
+    stats: SegmentEncodeStats,
+    #[cfg(feature = "metadata-tail")]
+    metadata: Option<crate::MetadataTailProof>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SegmentEncodeStats {
     pub rows: usize,
@@ -73,6 +80,8 @@ pub struct SortedSegmentEncoder<S = Cursor<Vec<u8>>> {
     buffered_reservation: MemoryReservation,
     group_dynamic_bytes: usize,
     previous_key_bytes: usize,
+    #[cfg(feature = "metadata-tail")]
+    pub(crate) metadata_tail: Option<crate::metadata_tail::TailSpool>,
 }
 
 impl SortedSegmentEncoder<Cursor<Vec<u8>>> {
@@ -211,6 +220,8 @@ impl<S: Read + Write + Seek> SortedSegmentEncoder<S> {
             buffered_reservation,
             group_dynamic_bytes: 0,
             previous_key_bytes: 0,
+            #[cfg(feature = "metadata-tail")]
+            metadata_tail: None,
         })
     }
 
@@ -225,7 +236,29 @@ impl<S: Read + Write + Seek> SortedSegmentEncoder<S> {
         result
     }
 
-    pub fn finish_into(mut self) -> Result<(S, SegmentEncodeStats)> {
+    pub fn finish_into(self) -> Result<(S, SegmentEncodeStats)> {
+        let completed = self.finish_internal()?;
+        #[cfg(feature = "metadata-tail")]
+        if completed.metadata.is_some() {
+            return Err(state_error());
+        }
+        Ok((completed.sink, completed.stats))
+    }
+
+    #[cfg(feature = "metadata-tail")]
+    pub(crate) fn finish_metadata_tail(self) -> Result<(S, crate::MetadataTailEncodeStats)> {
+        let completed = self.finish_internal()?;
+        let metadata = completed.metadata.ok_or_else(state_error)?;
+        Ok((
+            completed.sink,
+            crate::MetadataTailEncodeStats {
+                segment: completed.stats,
+                metadata,
+            },
+        ))
+    }
+
+    fn finish_internal(mut self) -> Result<CompletedSegment<S>> {
         if self.failed {
             return Err(state_error());
         }
@@ -238,6 +271,34 @@ impl<S: Read + Write + Seek> SortedSegmentEncoder<S> {
             .max(FINISH_HASH_BUFFER_BYTES);
         let min_commit = self.min_commit.unwrap_or_default();
         let max_commit = self.max_commit.unwrap_or_default();
+        #[cfg(feature = "metadata-tail")]
+        let (finished, metadata) = if let Some(spool) = self.metadata_tail.take() {
+            let (finished, metadata) = crate::metadata_tail::finish_segment(
+                self.sink,
+                spool,
+                self.entries.len(),
+                self.row_count,
+                min_commit,
+                max_commit,
+                &self.limits,
+                self.region_start,
+            )?;
+            (finished, Some(metadata))
+        } else {
+            (
+                finish_encoded_segment(
+                    self.sink,
+                    &self.entries,
+                    self.row_count,
+                    min_commit,
+                    max_commit,
+                    &self.limits,
+                    self.region_start,
+                )?,
+                None,
+            )
+        };
+        #[cfg(not(feature = "metadata-tail"))]
         let finished = finish_encoded_segment(
             self.sink,
             &self.entries,
@@ -263,7 +324,12 @@ impl<S: Read + Write + Seek> SortedSegmentEncoder<S> {
             digest: finished.digest,
             crc32: finished.crc32,
         };
-        Ok((finished.sink, stats))
+        Ok(CompletedSegment {
+            sink: finished.sink,
+            stats,
+            #[cfg(feature = "metadata-tail")]
+            metadata,
+        })
     }
 
     pub const fn rows(&self) -> usize {
@@ -401,6 +467,30 @@ impl<S: Read + Write + Seek> SortedSegmentEncoder<S> {
         self.maximum_typed_projection_scratch_bytes = self
             .maximum_typed_projection_scratch_bytes
             .max(typed_scratch);
+        #[cfg(feature = "metadata-tail")]
+        let usage = if let Some(spool) = self.metadata_tail.as_mut() {
+            crate::format_v3::encode_group_into_tail(
+                &mut self.sink,
+                spool,
+                &mut self.entries,
+                &group,
+                first_row,
+                self.region_start,
+                &self.limits,
+                &self.codecs,
+            )?
+        } else {
+            encode_group_into(
+                &mut self.sink,
+                &mut self.entries,
+                &group,
+                first_row,
+                self.region_start,
+                &self.limits,
+                &self.codecs,
+            )?
+        };
+        #[cfg(not(feature = "metadata-tail"))]
         let usage = encode_group_into(
             &mut self.sink,
             &mut self.entries,

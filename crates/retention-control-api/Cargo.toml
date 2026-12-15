@@ -1,0 +1,15 @@
+[package]
+name = "cognivium-retention-control-api"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98.1"
+license = "Apache-2.0"
+
+[dependencies]
+cognivium-common = { path = "../common" }
+cognivium-retention-api = { path = "../retention-api" }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = { workspace = true, features = ["raw_value"] }
+
+[lints]
+workspace = true

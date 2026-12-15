@@ -13,13 +13,22 @@ pub(in crate::engine) fn validate_durable_envelope(record: &ManagementRecord) ->
     validation::validate_relation(relation, true)?;
     validation::validate_claim_refs(claim_expectations, true)?;
     validation::validate_claim_transitions(claim_transitions, relation)?;
-    let action = match relation.status {
-        ContradictionStatus::Open => "contradiction.open",
-        ContradictionStatus::Resolved => "contradiction.resolve",
-    };
-    let event = match relation.status {
-        ContradictionStatus::Open => "contradiction.opened",
-        ContradictionStatus::Resolved => "contradiction.resolved",
+    let (action, event, outcome) = match relation.status {
+        ContradictionStatus::Open => (
+            "contradiction.open",
+            "contradiction.opened",
+            relation.reason_code.as_str(),
+        ),
+        ContradictionStatus::Resolved => (
+            "contradiction.resolve",
+            "contradiction.resolved",
+            relation
+                .resolution
+                .as_ref()
+                .ok_or_else(|| corrupt_message("resolved contradiction has no resolution"))?
+                .reason_code
+                .as_str(),
+        ),
     };
     let expected_objects = vec![
         relation.id.clone(),
@@ -33,7 +42,13 @@ pub(in crate::engine) fn validate_durable_envelope(record: &ManagementRecord) ->
                 && relation.resolved_commit_seq == Some(record.commit_seq)
         }
     };
-    if !expected_relation_shape
+    let hook_format_valid = record.audit.hook.is_none()
+        && matches!(
+            (record.format_version, record.outbox.hook.as_ref()),
+            (1, None) | (4, Some(_))
+        );
+    if !hook_format_valid
+        || !expected_relation_shape
         || relation.tenant_id != record.tenant_id
         || relation.system_from != record.commit_seq
         || claim_expectations[0].claim_id != relation.left_claim_id
@@ -49,6 +64,7 @@ pub(in crate::engine) fn validate_durable_envelope(record: &ManagementRecord) ->
         || record.audit.subject.trim().is_empty()
         || record.audit.subject.len() > 1_024
         || record.audit.object_ids != expected_objects
+        || record.audit.outcome != outcome
         || record.outbox.id.is_empty()
         || record.outbox.tenant_id != record.tenant_id
         || record.outbox.commit_seq != record.commit_seq
@@ -77,7 +93,7 @@ pub(in crate::engine) fn apply_durable(state: &mut State, record: &ManagementRec
     let previous = state.knowledge.contradictions.get(&relation.id).cloned();
     validate_relation_predecessor(previous.as_ref(), *expected_relation_system_from, relation)?;
     let claims = endpoint_claims(state, &record.tenant_id, claim_expectations, true)?;
-    validate_claim_pair(&claims[0], &claims[1], true)?;
+    validate_claim_pair(claims[0], claims[1], true)?;
     validate_evidence_links(state, &record.tenant_id, relation, &claims, true)?;
     let expected = expected_transitions(state, relation, &claims, previous.as_ref())?;
     if &expected != claim_transitions {
@@ -85,7 +101,7 @@ pub(in crate::engine) fn apply_durable(state: &mut State, record: &ManagementRec
             "contradiction durable Claim transition plan is inconsistent",
         ));
     }
-    validate_relation_history(state, previous.as_ref(), relation)?;
+    let previous_ordinal = validate_relation_history(state, previous.as_ref(), relation)?;
     state
         .knowledge
         .contradiction_versions
@@ -99,17 +115,8 @@ pub(in crate::engine) fn apply_durable(state: &mut State, record: &ManagementRec
         false,
     )?;
     if let Some(previous) = previous {
-        let history = state
-            .knowledge
-            .contradiction_versions
-            .iter_mut()
-            .find(|version| {
-                version.id == previous.id
-                    && version.system_from == previous.system_from
-                    && version.system_to.is_none()
-            })
-            .expect("validated contradiction history predecessor");
-        history.system_to = Some(record.commit_seq);
+        let ordinal = previous_ordinal.expect("validated contradiction history predecessor");
+        state.knowledge.contradiction_versions[ordinal].system_to = Some(record.commit_seq);
         if previous.status == ContradictionStatus::Open {
             remove_open_endpoint(state, &previous.left_claim_id, &previous.id);
             remove_open_endpoint(state, &previous.right_claim_id, &previous.id);
@@ -121,13 +128,133 @@ pub(in crate::engine) fn apply_durable(state: &mut State, record: &ManagementRec
     }
     state
         .knowledge
-        .contradiction_versions
-        .push(relation.as_ref().clone());
+        .append_contradiction_version(relation.as_ref().clone())?;
     state
         .knowledge
         .contradictions
         .insert(relation.id.clone(), relation.as_ref().clone());
     Ok(())
+}
+
+pub(in crate::engine) fn validate_open_contradiction_request(
+    tenant: &str,
+    idempotency_key: &str,
+    request: &OpenContradictionRequest,
+) -> Result<()> {
+    validate_identity(tenant, idempotency_key)?;
+    validation::validate_open_borrowed(request)
+}
+
+pub(in crate::engine) fn validate_resolve_contradiction_request(
+    tenant: &str,
+    relation_id: &str,
+    idempotency_key: &str,
+    request: &ResolveContradictionRequest,
+) -> Result<()> {
+    validate_identity(tenant, idempotency_key)?;
+    if relation_id.trim().is_empty() || relation_id.len() > 128 {
+        return Err(Error::InvalidInput(
+            "contradiction relation ID is invalid".into(),
+        ));
+    }
+    validation::validate_resolution_borrowed(request)
+}
+
+pub(in crate::engine) fn prepare_open_contradiction(
+    state: &State,
+    tenant: &str,
+    idempotency_key: &str,
+    request: &OpenContradictionRequest,
+    admission: hook_rules::ManagementEventAdmission,
+) -> Result<ManagementRecord> {
+    validate_open_contradiction_request(tenant, idempotency_key, request)?;
+    reject_committed_key(state, tenant, idempotency_key)?;
+    let (claims, links) = validation::canonical_open_request(request)?;
+    let endpoints = endpoint_claims(state, tenant, &claims, false)?;
+    validate_claim_pair(endpoints[0], endpoints[1], false)?;
+    let id = format::relation_id(tenant, &claims[0].claim_id, &claims[1].claim_id);
+    let previous = state.knowledge.contradictions.get(&id);
+    validate_open_predecessor(previous, request.expected_relation_system_from)?;
+    let seq = next_sequence(state)?;
+    let relation = ContradictionRelation {
+        id,
+        tenant_id: tenant.into(),
+        left_claim_id: claims[0].claim_id.clone(),
+        right_claim_id: claims[1].claim_id.clone(),
+        status: ContradictionStatus::Open,
+        evidence_links: links,
+        reason_code: request.reason_code.clone(),
+        reason: request.reason.clone(),
+        created_commit_seq: previous.map_or(seq, |relation| relation.created_commit_seq),
+        opened_commit_seq: seq,
+        system_from: seq,
+        system_to: None,
+        resolution: None,
+        resolved_commit_seq: None,
+    };
+    validation::validate_relation(&relation, false)?;
+    validate_evidence_links(state, tenant, &relation, &endpoints, false)?;
+    let transitions = expected_transitions(state, &relation, &endpoints, previous)?;
+    contradiction_record(
+        tenant,
+        idempotency_key,
+        request.actor.clone(),
+        request.expected_relation_system_from,
+        relation,
+        claims,
+        transitions,
+        seq,
+        admission,
+    )
+}
+
+pub(in crate::engine) fn prepare_resolve_contradiction(
+    state: &State,
+    tenant: &str,
+    relation_id: &str,
+    idempotency_key: &str,
+    request: &ResolveContradictionRequest,
+    admission: hook_rules::ManagementEventAdmission,
+) -> Result<ManagementRecord> {
+    validate_resolve_contradiction_request(tenant, relation_id, idempotency_key, request)?;
+    reject_committed_key(state, tenant, idempotency_key)?;
+    let claims = validation::canonical_resolution_request(request)?;
+    let previous = state
+        .knowledge
+        .contradictions
+        .get(relation_id)
+        .filter(|relation| relation.tenant_id == tenant)
+        .ok_or(Error::NotFound)?;
+    if previous.status != ContradictionStatus::Open
+        || previous.system_from != request.expected_relation_system_from
+        || claims[0].claim_id != previous.left_claim_id
+        || claims[1].claim_id != previous.right_claim_id
+    {
+        return Err(Error::Conflict(
+            "contradiction relation or endpoint version changed".into(),
+        ));
+    }
+    let endpoints = endpoint_claims(state, tenant, &claims, false)?;
+    let seq = next_sequence(state)?;
+    let mut relation = previous.clone();
+    relation.status = ContradictionStatus::Resolved;
+    relation.system_from = seq;
+    relation.system_to = None;
+    relation.resolution = Some(request.resolution.clone());
+    relation.resolved_commit_seq = Some(seq);
+    validation::validate_relation(&relation, false)?;
+    let transitions = expected_transitions(state, &relation, &endpoints, Some(previous))?;
+    contradiction_record(
+        tenant,
+        idempotency_key,
+        request.resolution.resolver.id.clone(),
+        Some(request.expected_relation_system_from),
+        relation,
+        claims,
+        transitions,
+        seq,
+        admission,
+    )
 }
 
 impl Database {
@@ -137,51 +264,35 @@ impl Database {
         idempotency_key: &str,
         request: &OpenContradictionRequest,
     ) -> Result<ManagementResponse> {
-        validate_identity(tenant, idempotency_key)?;
-        let (claims, links) = validation::canonical_open_request(request)?;
+        validate_open_contradiction_request(tenant, idempotency_key, request)?;
+        let deadline = Deadline::after(Duration::from_secs(30));
         let _commit_guard = self.lock_commit()?;
-        if let Some(response) = management_replay(self, tenant, idempotency_key)? {
-            return Ok(response);
-        }
-        let (seq, relation, transitions) = {
+        let record = {
             let state = self.state.read().map_err(lock_error)?;
-            let endpoints = endpoint_claims(&state, tenant, &claims, false)?;
-            validate_claim_pair(&endpoints[0], &endpoints[1], false)?;
-            let id = format::relation_id(tenant, &claims[0].claim_id, &claims[1].claim_id);
-            let previous = state.knowledge.contradictions.get(&id);
-            validate_open_predecessor(previous, request.expected_relation_system_from)?;
-            let seq = next_sequence(&state)?;
-            let relation = ContradictionRelation {
-                id,
-                tenant_id: tenant.into(),
-                left_claim_id: claims[0].claim_id.clone(),
-                right_claim_id: claims[1].claim_id.clone(),
-                status: ContradictionStatus::Open,
-                evidence_links: links,
-                reason_code: request.reason_code.clone(),
-                reason: request.reason.clone(),
-                created_commit_seq: previous.map_or(seq, |relation| relation.created_commit_seq),
-                opened_commit_seq: seq,
-                system_from: seq,
-                system_to: None,
-                resolution: None,
-                resolved_commit_seq: None,
-            };
-            validation::validate_relation(&relation, false)?;
-            validate_evidence_links(&state, tenant, &relation, &endpoints, false)?;
-            let transitions = expected_transitions(&state, &relation, &endpoints, previous)?;
-            (seq, relation, transitions)
+            if let Some(response) = knowledge::replay_management(&state, tenant, idempotency_key)? {
+                return Ok(response);
+            }
+            let now = now_millis();
+            let event = hook_rules::route_contradiction_outbox(
+                &state,
+                tenant,
+                ContradictionStatus::Open,
+                deadline,
+                now,
+            )?;
+            let record = prepare_open_contradiction(
+                &state,
+                tenant,
+                idempotency_key,
+                request,
+                hook_rules::ManagementEventAdmission {
+                    committed_at: now,
+                    event,
+                },
+            )?;
+            hook_rules::validate_management_outbox_route(&state, &record)?;
+            record
         };
-        let record = contradiction_record(
-            tenant,
-            idempotency_key,
-            request.actor.clone(),
-            request.expected_relation_system_from,
-            relation,
-            claims,
-            transitions,
-            seq,
-        )?;
         self.commit_contradiction(record)
     }
 
@@ -192,81 +303,65 @@ impl Database {
         idempotency_key: &str,
         request: &ResolveContradictionRequest,
     ) -> Result<ManagementResponse> {
-        validate_identity(tenant, idempotency_key)?;
-        if relation_id.trim().is_empty() || relation_id.len() > 128 {
-            return Err(Error::InvalidInput(
-                "contradiction relation ID is invalid".into(),
-            ));
-        }
-        let claims = validation::canonical_resolution_request(request)?;
+        validate_resolve_contradiction_request(tenant, relation_id, idempotency_key, request)?;
+        let deadline = Deadline::after(Duration::from_secs(30));
         let _commit_guard = self.lock_commit()?;
-        if let Some(response) = management_replay(self, tenant, idempotency_key)? {
-            return Ok(response);
-        }
-        let (seq, relation, transitions) = {
+        let record = {
             let state = self.state.read().map_err(lock_error)?;
-            let previous = state
-                .knowledge
-                .contradictions
-                .get(relation_id)
-                .filter(|relation| relation.tenant_id == tenant)
-                .ok_or(Error::NotFound)?;
-            if previous.status != ContradictionStatus::Open
-                || previous.system_from != request.expected_relation_system_from
-                || claims[0].claim_id != previous.left_claim_id
-                || claims[1].claim_id != previous.right_claim_id
-            {
-                return Err(Error::Conflict(
-                    "contradiction relation or endpoint version changed".into(),
-                ));
+            if let Some(response) = knowledge::replay_management(&state, tenant, idempotency_key)? {
+                return Ok(response);
             }
-            let endpoints = endpoint_claims(&state, tenant, &claims, false)?;
-            let seq = next_sequence(&state)?;
-            let mut relation = previous.clone();
-            relation.status = ContradictionStatus::Resolved;
-            relation.system_from = seq;
-            relation.system_to = None;
-            relation.resolution = Some(request.resolution.clone());
-            relation.resolved_commit_seq = Some(seq);
-            validation::validate_relation(&relation, false)?;
-            let transitions = expected_transitions(&state, &relation, &endpoints, Some(previous))?;
-            (seq, relation, transitions)
+            let now = now_millis();
+            let event = hook_rules::route_contradiction_outbox(
+                &state,
+                tenant,
+                ContradictionStatus::Resolved,
+                deadline,
+                now,
+            )?;
+            let record = prepare_resolve_contradiction(
+                &state,
+                tenant,
+                relation_id,
+                idempotency_key,
+                request,
+                hook_rules::ManagementEventAdmission {
+                    committed_at: now,
+                    event,
+                },
+            )?;
+            hook_rules::validate_management_outbox_route(&state, &record)?;
+            record
         };
-        let record = contradiction_record(
-            tenant,
-            idempotency_key,
-            request.resolution.resolver.id.clone(),
-            Some(request.expected_relation_system_from),
-            relation,
-            claims,
-            transitions,
-            seq,
-        )?;
         self.commit_contradiction(record)
     }
 
     fn commit_contradiction(&self, record: ManagementRecord) -> Result<ManagementResponse> {
+        let tenant = record.tenant_id.clone();
+        let idempotency_key = record.idempotency_key.clone();
         let seq = record.commit_seq;
-        let resource_id = record.outbox.aggregate_id.clone();
-        let trace_id = record.audit.id.clone();
         let durable = DurableRecord::Management(Box::new(record.clone()));
         let prepared = self.prepare_storage_record(&durable)?;
         self.append_wal_record(&durable)?;
-        self.publish_prepared_record(prepared, seq);
+        self.publish_prepared_record(prepared, seq)?;
         let mut state = self.state.write().map_err(lock_error)?;
         apply_management_record(&mut state, record)?;
+        let response = state
+            .knowledge
+            .management_idempotency
+            .get(&(tenant, idempotency_key))
+            .cloned()
+            .ok_or_else(|| Error::Corruption {
+                offset: 0,
+                reason: "durable contradiction response is absent after apply".into(),
+            })?;
         let index_sync_failed = self.synchronize_indexes_after_commit(&state, seq).is_err();
         drop(state);
         let retention_sync_failed = !self.synchronize_retention_after_commit(&durable, seq);
         if index_sync_failed || retention_sync_failed {
             self.metrics.ready.store(false, Ordering::Release);
         }
-        Ok(ManagementResponse {
-            commit_seq: seq,
-            resource_id,
-            trace_id,
-            idempotent_replay: false,
-        })
+        Ok(response)
     }
 }
 
@@ -280,8 +375,12 @@ fn contradiction_record(
     claim_expectations: [ContradictionClaimRef; 2],
     claim_transitions: Vec<ContradictionClaimTransition>,
     seq: u64,
+    admission: hook_rules::ManagementEventAdmission,
 ) -> Result<ManagementRecord> {
-    let now = now_millis();
+    let hook_rules::ManagementEventAdmission {
+        committed_at,
+        event,
+    } = admission;
     let (action, event_type, outcome) = match relation.status {
         ContradictionStatus::Open => (
             "contradiction.open",
@@ -305,15 +404,16 @@ fn contradiction_record(
         relation.left_claim_id.clone(),
         relation.right_claim_id.clone(),
     ];
+    let aggregate_id = relation.id.clone();
     Ok(ManagementRecord {
-        format_version: 1,
+        format_version: if event.is_some() { 4 } else { 1 },
         commit_seq: seq,
-        committed_at: now,
+        committed_at,
         tenant_id: tenant.into(),
         idempotency_key: idempotency_key.into(),
         operation: ManagementOperation::ApplyContradiction {
             expected_relation_system_from,
-            relation: Box::new(relation.clone()),
+            relation: Box::new(relation),
             claim_expectations,
             claim_transitions,
         },
@@ -324,34 +424,34 @@ fn contradiction_record(
             subject,
             object_ids,
             outcome,
-            timestamp: now,
+            timestamp: committed_at,
             commit_seq: seq,
+            hook: None,
         },
         outbox: OutboxEvent {
             id: resource_id(tenant, "outbox"),
             tenant_id: tenant.into(),
             event_type: event_type.into(),
-            aggregate_id: relation.id,
+            aggregate_id,
             commit_seq: seq,
-            created_at: now,
+            created_at: committed_at,
+            hook: event,
         },
     })
 }
 
-fn endpoint_claims(
-    state: &State,
+fn endpoint_claims<'a>(
+    state: &'a State,
     tenant: &str,
     expectations: &[ContradictionClaimRef; 2],
     durable: bool,
-) -> Result<[Claim; 2]> {
-    let mut claims = Vec::with_capacity(2);
-    for expectation in expectations {
+) -> Result<[&'a Claim; 2]> {
+    let get = |expectation: &ContradictionClaimRef| {
         let claim = state
             .knowledge
             .claims
             .get(&expectation.claim_id)
             .filter(|claim| claim.tenant_id == tenant)
-            .cloned()
             .ok_or_else(|| endpoint_error(durable, "contradiction endpoint Claim is missing"))?;
         if claim.system_from != expectation.expected_system_from || claim.system_to.is_some() {
             return Err(endpoint_error(
@@ -359,14 +459,9 @@ fn endpoint_claims(
                 "contradiction endpoint Claim version changed",
             ));
         }
-        claims.push(claim);
-    }
-    claims.try_into().map_err(|_| {
-        endpoint_error(
-            durable,
-            "contradiction requires exactly two endpoint Claims",
-        )
-    })
+        Ok(claim)
+    };
+    Ok([get(&expectations[0])?, get(&expectations[1])?])
 }
 
 fn validate_claim_pair(left: &Claim, right: &Claim, durable: bool) -> Result<()> {
@@ -393,19 +488,19 @@ fn validate_evidence_links(
     state: &State,
     tenant: &str,
     relation: &ContradictionRelation,
-    claims: &[Claim; 2],
+    claims: &[&Claim; 2],
     durable: bool,
 ) -> Result<()> {
     for link in &relation.evidence_links {
         let target = if link.claim_id == claims[0].id {
-            &claims[0]
+            claims[0]
         } else {
-            &claims[1]
+            claims[1]
         };
         let peer = if link.claim_id == claims[0].id {
-            &claims[1]
+            claims[1]
         } else {
-            &claims[0]
+            claims[0]
         };
         let owner = match link.polarity {
             ContradictionEvidencePolarity::Support => target,
@@ -429,7 +524,7 @@ fn validate_evidence_links(
 fn expected_transitions(
     state: &State,
     relation: &ContradictionRelation,
-    claims: &[Claim; 2],
+    claims: &[&Claim; 2],
     previous: Option<&ContradictionRelation>,
 ) -> Result<Vec<ContradictionClaimTransition>> {
     let mut transitions = Vec::new();
@@ -547,20 +642,12 @@ fn validate_relation_history(
     state: &State,
     previous: Option<&ContradictionRelation>,
     next: &ContradictionRelation,
-) -> Result<()> {
-    let open = state
-        .knowledge
-        .contradiction_versions
-        .iter()
-        .filter(|version| version.id == next.id && version.system_to.is_none())
-        .collect::<Vec<_>>();
-    match previous {
-        None if open.is_empty() => Ok(()),
-        Some(previous) if open.len() == 1 && open[0].system_from == previous.system_from => Ok(()),
-        _ => Err(corrupt_message(
-            "contradiction relation has inconsistent open history",
-        )),
-    }
+) -> Result<Option<usize>> {
+    state.knowledge.open_contradiction_ordinal(
+        &next.tenant_id,
+        &next.id,
+        previous.map(|version| version.system_from),
+    )
 }
 
 fn insert_open_endpoint(state: &mut State, claim_id: &str, relation_id: &str) {
@@ -605,23 +692,18 @@ fn next_sequence(state: &State) -> Result<u64> {
         .ok_or_else(|| Error::Conflict("commit sequence exhausted".into()))
 }
 
-fn management_replay(
-    database: &Database,
-    tenant: &str,
-    key: &str,
-) -> Result<Option<ManagementResponse>> {
-    Ok(database
-        .state
-        .read()
-        .map_err(lock_error)?
+fn reject_committed_key(state: &State, tenant: &str, idempotency_key: &str) -> Result<()> {
+    if state
         .knowledge
         .management_idempotency
-        .get(&(tenant.into(), key.into()))
-        .cloned()
-        .map(|mut response| {
-            response.idempotent_replay = true;
-            response
-        }))
+        .contains_key(&(tenant.into(), idempotency_key.into()))
+    {
+        Err(Error::Conflict(
+            "committed contradiction must use the replay path".into(),
+        ))
+    } else {
+        Ok(())
+    }
 }
 
 fn endpoint_error(durable: bool, message: &str) -> Error {
@@ -631,3 +713,6 @@ fn endpoint_error(durable: bool, message: &str) -> Error {
         Error::Conflict(message.into())
     }
 }
+
+#[cfg(test)]
+mod ownership_tests;

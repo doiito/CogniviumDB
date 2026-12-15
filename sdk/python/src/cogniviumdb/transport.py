@@ -2,12 +2,19 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from time import monotonic
 from typing import Protocol
 
+import anyio
 import httpx
 
+from ._http_proxy import environment_proxy_routes
+from ._httpcore_transport import CoreTransport
+from ._sync_deadline import DeadlineWatchdog, SetupPool, network_deadline
+from ._sync_network import DeadlineBackend
 from .config import ClientConfig
-from .errors import RequestTimeoutError, ResponseTooLargeError, TransportError
+from .errors import ConfigurationError, RequestTimeoutError, ResponseTooLargeError, TransportError
+from .tls import default_context
 
 
 @dataclass(frozen=True, repr=False)
@@ -62,37 +69,73 @@ class HttpxSyncTransport:
         *,
         network_transport: httpx.BaseTransport | None = None,
     ) -> None:
+        if network_transport is not None and config.tls_configured:
+            raise ConfigurationError(
+                "built-in TLS material cannot be combined with a custom network transport"
+            )
+        self._connect_timeout = config.connect_timeout
         timeout = httpx.Timeout(config.request_timeout, connect=config.connect_timeout)
+        self._watchdog = DeadlineWatchdog()
+        self._setup = SetupPool()
+        context = config._tls_context or default_context()
+        mounts: dict[str, httpx.BaseTransport | None] = {}
+        if network_transport is None:
+            backend = DeadlineBackend(self._setup)
+            network_transport = CoreTransport(context, backend)
+            if config.trust_env:
+                mounts = {
+                    pattern: None
+                    if proxy is None
+                    else CoreTransport(context, backend, httpx.Proxy(proxy))
+                    for pattern, proxy in environment_proxy_routes().items()
+                }
         self._client = httpx.Client(
             timeout=timeout,
             follow_redirects=False,
-            verify=True,
+            verify=context,
             trust_env=config.trust_env,
             limits=httpx.Limits(max_connections=100, max_keepalive_connections=16),
             transport=network_transport,
+            mounts=mounts,
         )
 
     def execute(self, request: TransportRequest) -> TransportResponse:
-        try:
-            with self._client.stream(
-                request.method,
-                request.url,
-                headers=request.headers,
-                content=request.body,
-                timeout=request.timeout,
-            ) as response:
-                body = _read_sync(response, request.max_response_bytes)
-                return TransportResponse(
-                    status=response.status_code,
-                    headers={key.lower(): value for key, value in response.headers.items()},
-                    body=body,
-                )
-        except httpx.TimeoutException as error:
-            raise RequestTimeoutError("request deadline expired") from error
-        except httpx.RequestError as error:
-            raise TransportError(f"HTTP transport failed: {type(error).__name__}") from error
+        deadline = monotonic() + request.timeout
+        with network_deadline(deadline, self._watchdog) as scope:
+            try:
+                with self._client.stream(
+                    request.method,
+                    request.url,
+                    headers=request.headers,
+                    content=request.body,
+                    timeout=httpx.Timeout(
+                        request.timeout, connect=min(request.timeout, self._connect_timeout)
+                    ),
+                ) as response:
+                    try:
+                        body = _read_sync(response, request.max_response_bytes, deadline)
+                        result = TransportResponse(
+                            status=response.status_code,
+                            headers={key.lower(): value for key, value in response.headers.items()},
+                            body=body,
+                        )
+                        _check_deadline(deadline)
+                    finally:
+                        # Stop watching before response.close returns the socket
+                        # to the pool for another request.
+                        scope.release()
+                _check_deadline(deadline)
+                return result
+            except httpx.TimeoutException as error:
+                raise RequestTimeoutError("request deadline expired") from error
+            except httpx.RequestError as error:
+                if scope.expired or monotonic() >= deadline:
+                    raise RequestTimeoutError("request deadline expired") from error
+                raise TransportError(f"HTTP transport failed: {type(error).__name__}") from error
 
     def close(self) -> None:
+        self._setup.close()
+        self._watchdog.close()
         self._client.close()
 
 
@@ -103,31 +146,44 @@ class HttpxAsyncTransport:
         *,
         network_transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
+        if network_transport is not None and config.tls_configured:
+            raise ConfigurationError(
+                "built-in TLS material cannot be combined with a custom network transport"
+            )
+        self._connect_timeout = config.connect_timeout
         timeout = httpx.Timeout(config.request_timeout, connect=config.connect_timeout)
         self._client = httpx.AsyncClient(
             timeout=timeout,
             follow_redirects=False,
-            verify=True,
+            verify=config._tls_context or default_context(),
             trust_env=config.trust_env,
             limits=httpx.Limits(max_connections=100, max_keepalive_connections=16),
             transport=network_transport,
         )
 
     async def execute(self, request: TransportRequest) -> TransportResponse:
+        deadline = monotonic() + request.timeout
         try:
-            async with self._client.stream(
-                request.method,
-                request.url,
-                headers=request.headers,
-                content=request.body,
-                timeout=request.timeout,
-            ) as response:
-                body = await _read_async(response, request.max_response_bytes)
-                return TransportResponse(
-                    status=response.status_code,
-                    headers={key.lower(): value for key, value in response.headers.items()},
-                    body=body,
-                )
+            with anyio.move_on_after(request.timeout) as scope:
+                async with self._client.stream(
+                    request.method,
+                    request.url,
+                    headers=request.headers,
+                    content=request.body,
+                    timeout=httpx.Timeout(
+                        request.timeout, connect=min(request.timeout, self._connect_timeout)
+                    ),
+                ) as response:
+                    body = await _read_async(response, request.max_response_bytes, deadline)
+                    result = TransportResponse(
+                        status=response.status_code,
+                        headers={key.lower(): value for key, value in response.headers.items()},
+                        body=body,
+                    )
+            if scope.cancel_called:
+                raise RequestTimeoutError("request deadline expired")
+            _check_deadline(deadline)
+            return result
         except httpx.TimeoutException as error:
             raise RequestTimeoutError("request deadline expired") from error
         except httpx.RequestError as error:
@@ -148,20 +204,29 @@ def _content_length(response: httpx.Response, maximum: int) -> None:
         raise ResponseTooLargeError(maximum)
 
 
-def _read_sync(response: httpx.Response, maximum: int) -> bytes:
+def _check_deadline(deadline: float) -> None:
+    if monotonic() >= deadline:
+        raise RequestTimeoutError("request deadline expired")
+
+
+def _read_sync(response: httpx.Response, maximum: int, deadline: float) -> bytes:
+    _check_deadline(deadline)
     _content_length(response, maximum)
     body = bytearray()
     for chunk in response.iter_bytes():
+        _check_deadline(deadline)
         if len(chunk) > maximum - len(body):
             raise ResponseTooLargeError(maximum)
         body.extend(chunk)
     return bytes(body)
 
 
-async def _read_async(response: httpx.Response, maximum: int) -> bytes:
+async def _read_async(response: httpx.Response, maximum: int, deadline: float) -> bytes:
+    _check_deadline(deadline)
     _content_length(response, maximum)
     body = bytearray()
     async for chunk in response.aiter_bytes():
+        _check_deadline(deadline)
         if len(chunk) > maximum - len(body):
             raise ResponseTooLargeError(maximum)
         body.extend(chunk)

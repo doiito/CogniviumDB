@@ -8,14 +8,20 @@ mod faults;
 mod metadata_tests;
 mod model;
 mod paths;
+mod pinned_inputs;
 mod publisher;
 mod seed;
+mod source_io;
 mod source_owners;
 mod verifier;
 pub use capacity::BackupCapacityPlan;
 #[cfg(any(test, feature = "fault-injection"))]
 pub use faults::{FaultAction, FaultController, FaultPoint};
-pub use model::{BackupFile, BackupIo, BackupLimits, BackupManifest, BackupPlan, BackupSource};
+pub use model::{
+    BackupFile, BackupIo, BackupLimits, BackupManifest, BackupPlan, BackupSource,
+    EncryptedReplicationBackup, EncryptedReplicationBackupMode,
+};
+pub use pinned_inputs::{BackupReadSource, BackupSourceExtent};
 pub use publisher::{publish, publish_with_io};
 #[cfg(any(test, feature = "fault-injection"))]
 pub use publisher::{publish_with_faults, publish_with_faults_and_io};
@@ -23,10 +29,13 @@ pub use publisher::{publish_with_faults, publish_with_faults_and_io};
 pub use seed::seed_verified_snapshot_with_faults;
 pub use seed::{seed_verified_snapshot, seed_verified_snapshot_with_io};
 pub use verifier::{
-    BackupVerification, verify, verify_with_governor, verify_with_manifest_and_governor,
+    BackupVerification, verify, verify_files_without_manifest_with_governor, verify_with_governor,
+    verify_with_manifest_and_governor,
 };
 
 pub const MANIFEST: &str = "BACKUP-MANIFEST.json";
+pub const BACKUP_FORMAT_V1: u16 = 1;
+pub const BACKUP_FORMAT_V2: u16 = 2;
 pub const DEFAULT_BACKUP_CAPACITY_EMERGENCY_RESERVE_BYTES: u64 = 1024 * 1024 * 1024;
 const TEMPORARY: &str = "BACKUP-MANIFEST.json.tmp";
 use cognivium_common::StableError;
@@ -73,5 +82,7 @@ fn default_governor() -> cognivium_common::Result<cognivium_resource_governor::D
     )
 }
 
+#[cfg(test)]
+mod pinned_input_tests;
 #[cfg(test)]
 mod tests;

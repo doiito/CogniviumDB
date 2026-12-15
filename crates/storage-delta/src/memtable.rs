@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use cognivium_common::{MemoryUsage, Result, Retained, SharedMemoryBudget, StableError};
-use cognivium_persistent_map::{Cursor, PersistentMap};
+use cognivium_persistent_map::{Cursor, Entry, PersistentMap};
 use cognivium_storage_columnar::{ColumnarLimits, PhysicalRow};
 use cognivium_types::{CommitSeq, ResourceId};
 
@@ -59,6 +59,15 @@ impl Default for DeltaSnapshot {
 }
 
 impl DeltaSnapshot {
+    /// Empty logical suffix sponsored by the caller's existing account.
+    /// Shares its identity without allocating a new pool or any map nodes.
+    pub fn empty_with_memory(memory: SharedMemoryBudget) -> Self {
+        Self {
+            rows: Rows::new(memory),
+            logical_bytes: 0,
+        }
+    }
+
     pub fn resource_range(&self) -> Option<(&ResourceId, &ResourceId)> {
         Some((&self.rows.first()?.key.0, &self.rows.last()?.key.0))
     }
@@ -75,17 +84,22 @@ impl DeltaSnapshot {
         self.rows.budget().usage()
     }
 
-    pub fn visible(&self, id: &ResourceId, snapshot: CommitSeq) -> Option<&PhysicalRow> {
+    fn visible_entry(
+        &self,
+        id: &ResourceId,
+        snapshot: CommitSeq,
+    ) -> Option<&Entry<Key, SharedDeltaRow>> {
         self.rows
-            .floor(&(id.clone(), snapshot))
+            .floor_pair(id, &snapshot)
             .filter(|entry| &entry.key.0 == id)
-            .map(|entry| &**entry.value)
+    }
+
+    pub fn visible(&self, id: &ResourceId, snapshot: CommitSeq) -> Option<&PhysicalRow> {
+        self.visible_entry(id, snapshot).map(|entry| &**entry.value)
     }
 
     pub fn visible_shared(&self, id: &ResourceId, snapshot: CommitSeq) -> Option<SharedDeltaRow> {
-        self.rows
-            .floor(&(id.clone(), snapshot))
-            .filter(|entry| &entry.key.0 == id)
+        self.visible_entry(id, snapshot)
             .map(|entry| entry.value.clone())
     }
 

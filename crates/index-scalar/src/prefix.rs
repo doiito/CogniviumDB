@@ -5,7 +5,7 @@ use cognivium_common::{ResourceBudget, Result};
 use cognivium_index_api::{OrderedScalar, lexical_prefix_upper_bound};
 
 use crate::OrderedFieldKey;
-use crate::candidate_collector::StableIdCollector;
+use crate::candidate_collector::SortedPostingCollector;
 
 pub(crate) fn candidates(
     index: &BTreeMap<OrderedFieldKey, BTreeMap<OrderedScalar, BTreeSet<String>>>,
@@ -15,7 +15,7 @@ pub(crate) fn candidates(
     limit: usize,
     budget: &ResourceBudget,
 ) -> Result<Vec<String>> {
-    let mut collector = StableIdCollector::new(limit, budget)?;
+    let mut collector = SortedPostingCollector::new(limit, budget)?;
     if !collector.accepts_candidates() {
         return Ok(Vec::new());
     }
@@ -26,11 +26,7 @@ pub(crate) fn candidates(
     let upper = lexical_prefix_upper_bound(prefix).map(OrderedScalar::String);
     let upper_bound = upper.as_ref().map_or(Bound::Unbounded, Bound::Excluded);
     for (_, ids) in postings.range((Bound::Included(&lower), upper_bound)) {
-        for id in ids {
-            if let std::ops::ControlFlow::Break(error) = collector.offer(id, budget) {
-                return Err(error);
-            }
-        }
+        collector.offer_posting(ids, budget)?;
     }
     collector.finish(budget)
 }

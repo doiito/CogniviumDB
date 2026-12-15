@@ -1,7 +1,10 @@
 use std::collections::BTreeMap;
 
 use cognivium_common::{Result, StableError};
-use cognivium_graph_topology::{CsrCscTopology, TopologyEntry, TopologyParts};
+use cognivium_graph_topology::{
+    TopologyEntry,
+    compact::{CsrCscTopology, TopologyParts},
+};
 use cognivium_types::CommitSeq;
 
 use crate::config::GraphConfig;
@@ -13,6 +16,9 @@ const ROW_MAGIC_V2: &[u8; 8] = b"CGGEDG02";
 const TOPOLOGY_MAGIC_V1: &[u8; 8] = b"CGGTOP01";
 const TOPOLOGY_MAGIC_V2: &[u8; 8] = b"CGGTOP02";
 const MAX_ID_BYTES: usize = 4_096;
+
+#[cfg(test)]
+mod compact_offsets;
 
 pub(crate) fn encode_rows(documents: &BTreeMap<EdgeKey, EdgeDocument>) -> Result<Vec<u8>> {
     let shape = rows_shape(documents)?;
@@ -228,9 +234,9 @@ pub(crate) fn encode_topology(topology: &CsrCscTopology<VertexKey, EdgeKey>) -> 
             None => output.push(0),
         }
     }
-    encode_u64_array(&mut output, &parts.csr_offsets)?;
+    encode_offsets(&mut output, &parts.csr_offsets)?;
     encode_u32_array(&mut output, &parts.csr_edge_ordinals)?;
-    encode_u64_array(&mut output, &parts.csc_offsets)?;
+    encode_offsets(&mut output, &parts.csc_offsets)?;
     encode_u32_array(&mut output, &parts.csc_edge_ordinals)?;
     Ok(output)
 }
@@ -299,7 +305,7 @@ pub(crate) fn decode_topology(
     let expected_offsets = vertex_count
         .checked_add(1)
         .ok_or_else(|| corrupt("offset count overflow"))?;
-    let csr_offsets = reader.u64_array_exact(expected_offsets)?;
+    let csr_offsets = reader.offsets(expected_offsets)?;
     observed.csr_offsets = csr_offsets.len() as u64;
     if let Some(shape) = &mut remaining_shape {
         consume_shape_bytes(&mut shape.csr_offsets, observed.csr_offsets)?;
@@ -312,7 +318,7 @@ pub(crate) fn decode_topology(
     if let Some(shape) = &mut remaining_shape {
         consume_shape_bytes(&mut shape.csr_adjacency, observed.csr_adjacency)?;
     }
-    let csc_offsets = reader.u64_array_exact(expected_offsets)?;
+    let csc_offsets = reader.offsets(expected_offsets)?;
     observed.csc_offsets = csc_offsets.len() as u64;
     if let Some(shape) = &mut remaining_shape {
         consume_shape_bytes(&mut shape.csc_offsets, observed.csc_offsets)?;
@@ -622,10 +628,11 @@ fn encode_u32_array(output: &mut Vec<u8>, values: &[u32]) -> Result<()> {
     Ok(())
 }
 
-fn encode_u64_array(output: &mut Vec<u8>, values: &[u64]) -> Result<()> {
+// CGGTOP01/02 use 64-bit offsets on disk regardless of the resident layout.
+fn encode_offsets(output: &mut Vec<u8>, values: &[u32]) -> Result<()> {
     put_u64(output, length(values.len())?);
     for value in values {
-        put_u64(output, *value);
+        put_u64(output, u64::from(*value));
     }
     Ok(())
 }
@@ -716,7 +723,7 @@ impl<'a> Reader<'a> {
         (0..count).map(|_| self.u32()).collect()
     }
 
-    fn u64_array_exact(&mut self, expected: usize) -> Result<Vec<u64>> {
+    fn offsets(&mut self, expected: usize) -> Result<Vec<u32>> {
         let encoded = self.u64()?;
         if encoded != u64::try_from(expected).map_err(|_| corrupt("array length overflow"))? {
             return Err(corrupt("offset array length is invalid"));
@@ -727,7 +734,16 @@ impl<'a> Reader<'a> {
         if minimum > self.remaining() {
             return Err(corrupt("offset array exceeds remaining bytes"));
         }
-        (0..expected).map(|_| self.u64()).collect()
+        let mut offsets = Vec::new();
+        offsets
+            .try_reserve_exact(expected)
+            .map_err(|_| StableError::new("GRAPH_INDEX_LIMIT", "graph offset allocation failed"))?;
+        for _ in 0..expected {
+            let value = u32::try_from(self.u64()?)
+                .map_err(|_| corrupt("topology invariants are invalid"))?;
+            offsets.push(value);
+        }
+        Ok(offsets)
     }
 
     fn string_budgeted(&mut self, maximum: usize, remaining: Option<&mut u64>) -> Result<String> {

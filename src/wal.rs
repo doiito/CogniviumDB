@@ -162,6 +162,7 @@ impl Wal {
 
     pub fn append(&mut self, record: &DurableRecord) -> Result<()> {
         self.health().ensure_healthy().map_err(map_error)?;
+        ensure_supported_format(record)?;
         let payload = serde_json::to_vec(record)?;
         self.inner
             .append(record.commit_seq(), &payload)
@@ -179,7 +180,12 @@ impl Wal {
         canonical_buffer: &mut [u8],
     ) -> Result<()> {
         self.health().ensure_healthy().map_err(map_error)?;
-        validate_canonical_payload(commit_seq, payload, canonical_buffer)?;
+        validate_canonical_payload(
+            commit_seq,
+            payload,
+            canonical_buffer,
+            self.recovery_memory(),
+        )?;
         self.inner.append(commit_seq, payload).map_err(map_error)
     }
 
@@ -193,7 +199,12 @@ impl Wal {
         canonical_buffer: &mut [u8],
     ) -> Result<()> {
         self.health().ensure_healthy().map_err(map_error)?;
-        validate_canonical_payload(commit_seq, payload, canonical_buffer)?;
+        validate_canonical_payload(
+            commit_seq,
+            payload,
+            canonical_buffer,
+            self.recovery_memory(),
+        )?;
         self.inner
             .append_offline_deferred(commit_seq, payload)
             .map_err(map_error)
@@ -275,10 +286,51 @@ impl Wal {
 }
 
 pub(super) fn validate_record_size(record: &DurableRecord) -> Result<usize> {
+    ensure_supported_format(record)?;
     let mut counter = CountingWriter::default();
     serde_json::to_writer(&mut counter, record)?;
     require_frame_payload_size(counter.bytes)?;
     Ok(counter.bytes)
+}
+
+pub(super) fn validate_integration_record_size(
+    record: &crate::model::IntegrationRecord,
+) -> Result<usize> {
+    if !record.supported_format_pair() {
+        return Err(Error::IncompatibleFormat(format!(
+            "durable record version {}",
+            record.format_version
+        )));
+    }
+    let mut counter = CountingWriter::default();
+    serde_json::to_writer(&mut counter, record)?;
+    require_frame_payload_size(counter.bytes)?;
+    Ok(counter.bytes)
+}
+
+pub(super) fn validate_management_record_size(
+    record: &crate::model::ManagementRecord,
+) -> Result<usize> {
+    if !record.supported_format_pair() {
+        return Err(Error::IncompatibleFormat(format!(
+            "durable management record version {}",
+            record.format_version
+        )));
+    }
+    let mut counter = CountingWriter::default();
+    serde_json::to_writer(&mut counter, record)?;
+    require_frame_payload_size(counter.bytes)?;
+    Ok(counter.bytes)
+}
+
+fn ensure_supported_format(record: &DurableRecord) -> Result<()> {
+    if !record.supported_format_pair() {
+        return Err(Error::IncompatibleFormat(format!(
+            "durable record version {}",
+            record.format_version()
+        )));
+    }
+    Ok(())
 }
 
 fn require_frame_payload_size(bytes: usize) -> Result<()> {
@@ -311,22 +363,20 @@ impl Write for CountingWriter {
     }
 }
 
-fn validate_canonical_payload(
+pub(crate) fn validate_canonical_payload(
     commit_seq: u64,
     payload: &[u8],
     canonical_buffer: &mut [u8],
+    memory: &WalRecoveryMemory,
 ) -> Result<()> {
     if canonical_buffer.is_empty() {
         return Err(Error::InvalidInput(
             "canonical WAL comparison buffer must be nonempty".into(),
         ));
     }
-    let record: DurableRecord =
-        serde_json::from_slice(payload).map_err(|error| Error::Corruption {
-            offset: 0,
-            reason: format!("replication package has an invalid durable record: {error}"),
-        })?;
-    if record.commit_seq() != commit_seq || record.format_version() != 1 {
+    let record =
+        crate::security_wire::decode_with(payload, |bytes| memory.reserve_adapter_decode(bytes))?;
+    if record.commit_seq() != commit_seq || !record.supported_format_pair() {
         return Err(Error::Corruption {
             offset: 0,
             reason: "replication durable record sequence or format differs".into(),
@@ -414,15 +464,15 @@ fn decode_records(frames: Vec<RecoveredFrame>, first: u64) -> Result<Vec<Durable
         .collect()
 }
 
-fn decode_frame(frame: RecoveredFrame, expected: Option<u64>) -> Result<DurableRecord> {
-    let record: DurableRecord =
-        serde_json::from_slice(&frame.payload).map_err(|error| Error::Corruption {
-            offset: frame.offset,
-            reason: format!(
-                "segment {} contains an invalid durable record: {error}",
-                frame.segment_id
-            ),
-        })?;
+pub(crate) fn decode_frame(
+    mut frame: RecoveredFrame,
+    expected: Option<u64>,
+) -> Result<DurableRecord> {
+    let header_owner = frame
+        .take_decoder_memory(crate::security_wire::HEADER_OWNER_BYTES)
+        .map_err(map_error)?;
+    let (plan, owner) = crate::security_wire::prepare_decode(&frame.payload, header_owner)?;
+    let record = plan.decode(&frame.payload, Some(owner))?;
     if Some(frame.commit_seq) != expected || record.commit_seq() != frame.commit_seq {
         return Err(Error::Corruption {
             offset: frame.offset,

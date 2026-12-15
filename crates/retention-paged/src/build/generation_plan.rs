@@ -72,6 +72,37 @@ impl RetentionGenerationBuildConfig {
         Ok(())
     }
 
+    pub(crate) fn publication_workspace(
+        self,
+        records: [u64; 4],
+        layout: RetentionGenerationBuildPlan,
+    ) -> Result<cognivium_index_api::ArtifactWorkspacePlan> {
+        let mut finals = 0_u64;
+        let mut scratch = 0_u64;
+        for ((_, config), records) in self.tables().into_iter().zip(records) {
+            // A successfully emitted page always contains at least one record.
+            let pages = config.data.maximum_pages.min(records);
+            finals = finals
+                .checked_add(config.data.file_bound_for_pages(pages))
+                .and_then(|sum| sum.checked_add(config.tree.file_bound_for_pages(pages)))
+                .ok_or_else(|| limit("retention publication final byte bound overflow"))?;
+            let locators = super::locator_scratch_format::locator_scratch_for_page_count(
+                pages,
+                config.scratch,
+            )?;
+            scratch = scratch.max(locators.maximum_file_bytes);
+        }
+        cognivium_index_api::ArtifactWorkspacePlan {
+            maximum_final_bytes: finals,
+            maximum_scratch_bytes: scratch,
+            maximum_workspace_bytes: finals
+                .checked_add(scratch)
+                .ok_or_else(|| limit("retention publication workspace bound overflow"))?,
+            ..layout.workspace_plan()
+        }
+        .validate()
+    }
+
     pub const fn generation(self) -> u64 {
         self.schedule.data.generation
     }

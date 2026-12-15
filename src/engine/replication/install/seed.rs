@@ -13,7 +13,8 @@ use cognivium_resource_governor::{DeviceIoGovernor, IoContext, ResourceGovernor}
 
 use super::super::*;
 use super::generation::{
-    ManagedGenerationBuildSummary, ManagedGenerationRuntime, freeze_generation_member,
+    ManagedGenerationBuildSummary, ManagedGenerationPublication, ManagedGenerationRuntime,
+    freeze_generation_member, generation_validation_context_digest,
 };
 
 #[derive(Debug, Clone)]
@@ -53,6 +54,7 @@ impl Database {
                 "managed replica seed requires ReadOnlyReplica service configuration".into(),
             ));
         }
+        let validation_context_digest = generation_validation_context_digest(&config)?;
         let limits = BackupLimits::default();
         let source_io =
             runtime.acquire_existing_directory(&request.backup_directory, &config.resources.io)?;
@@ -63,6 +65,7 @@ impl Database {
             IoContext::bulk(),
         )
         .map_err(backup::backup_error)?;
+        backup::validate_hook_trust_snapshot(&source_manifest, &config)?;
         let seed = ReplicationSeed {
             lineage_id: request.lineage_id,
             source_id: request.source_id,
@@ -88,8 +91,17 @@ impl Database {
             config.replication,
         )?;
         if let Some(current) = store.current().map_err(replication_error)? {
+            if current.manifest.validation_context_digest.is_some()
+                && validation_context_digest.is_none()
+            {
+                return Err(Error::CodedConflict {
+                    code: "HOOK_TRUST_GENERATION_CONTEXT_REQUIRED".into(),
+                    message: "managed replica generation requires a v2 Hook trust snapshot".into(),
+                });
+            }
             if current.manifest.parent_generation_digest.is_none()
                 && current.manifest.receiver == receiver
+                && current.manifest.validation_context_digest == validation_context_digest
             {
                 return receipt(
                     &current.manifest,
@@ -160,9 +172,7 @@ impl Database {
         let (installed, generation) = generation_runtime.publish(
             &mut store,
             staging,
-            None,
-            receiver,
-            files,
+            ManagedGenerationPublication::new(None, receiver, validation_context_digest, files),
             &destination_io,
         )?;
         receipt(&installed.manifest, generation)

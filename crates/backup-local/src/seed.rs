@@ -53,6 +53,12 @@ fn seed_verified_snapshot_inner(
     let (source_manifest, _) =
         verify_with_manifest_and_governor(source, limits, io.source(), io.context())?;
     let mut plan = BackupPlan::new(limits.clone())?;
+    if let Some(digest) = source_manifest.hook_trust_snapshot_digest.clone() {
+        plan = plan.with_hook_trust_snapshot_digest(digest)?;
+    }
+    if let Some(metadata) = source_manifest.encrypted_replication.clone() {
+        plan = plan.with_encrypted_replication(metadata)?;
+    }
     for (relative, file) in &source_manifest.files {
         plan.add(
             relative.clone(),
@@ -123,7 +129,7 @@ fn validate_disjoint_roots(source: &Path, output: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{MANIFEST, publish, verify};
+    use crate::{EncryptedReplicationBackup, MANIFEST, publish, verify};
 
     fn source(root: &Path) -> (std::path::PathBuf, BackupManifest) {
         let input = root.join("input");
@@ -213,6 +219,113 @@ mod tests {
         assert_eq!(
             report.bytes,
             expected.files.values().map(|file| file.bytes).sum::<u64>()
+        );
+        assert!(report.hook_trust_snapshot_digest.is_none());
+        assert!(
+            serde_json::to_value(&report)
+                .unwrap()
+                .get("hook_trust_snapshot_digest")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn verified_seed_preserves_format_two_snapshot_identity_byte_for_byte() {
+        let root = tempfile::tempdir().unwrap();
+        let input = root.path().join("format-two-input");
+        fs::create_dir(&input).unwrap();
+        fs::write(input.join("format"), b"format-two").unwrap();
+        let digest = Digest::blake3(b"operator-snapshot");
+        let mut plan = BackupPlan::new(BackupLimits::default())
+            .unwrap()
+            .with_hook_trust_snapshot_digest(digest.clone())
+            .unwrap();
+        plan.add(
+            "FORMAT".into(),
+            BackupSource {
+                source: input.join("format"),
+                bytes: 10,
+                expected_digest: Some(Digest::blake3(b"format-two")),
+            },
+        )
+        .unwrap();
+        let source = root.path().join("format-two-source");
+        let expected = publish(plan, &source, 7, 9, |_| Ok(())).unwrap();
+        assert_eq!(expected.format_version, 2);
+        assert_eq!(expected.hook_trust_snapshot_digest, Some(digest));
+        let report = verify(&source, &BackupLimits::default()).unwrap();
+        assert_eq!(
+            report.hook_trust_snapshot_digest,
+            expected.hook_trust_snapshot_digest
+        );
+        assert!(
+            serde_json::to_value(&report)
+                .unwrap()
+                .get("hook_trust_snapshot_digest")
+                .is_some()
+        );
+
+        let output = root.path().join("format-two-output");
+        let copied = seed_verified_snapshot(&source, &output, &BackupLimits::default()).unwrap();
+        assert_eq!(copied, expected);
+        assert_eq!(
+            fs::read(source.join(MANIFEST)).unwrap(),
+            fs::read(output.join(MANIFEST)).unwrap()
+        );
+    }
+
+    #[test]
+    fn verified_seed_preserves_encrypted_replication_plan_byte_for_byte() {
+        let root = tempfile::tempdir().unwrap();
+        let input = root.path().join("encrypted-replication-input");
+        fs::create_dir(&input).unwrap();
+        fs::write(input.join("source"), b"source-head").unwrap();
+        fs::write(input.join("anchor"), b"backup-anchor").unwrap();
+        let mut plan = BackupPlan::new(BackupLimits::default())
+            .unwrap()
+            .with_hook_trust_snapshot_digest(Digest::blake3(b"operator-snapshot"))
+            .unwrap()
+            .with_encrypted_replication(EncryptedReplicationBackup::retained_inventory(7))
+            .unwrap();
+        for (relative, source, bytes) in [
+            (
+                "replication-encrypted/SOURCE.head.enc",
+                "source",
+                b"source-head".as_slice(),
+            ),
+            (
+                EncryptedReplicationBackup::ANCHOR,
+                "anchor",
+                b"backup-anchor".as_slice(),
+            ),
+        ] {
+            plan.add(
+                relative.into(),
+                BackupSource {
+                    source: input.join(source),
+                    bytes: bytes.len() as u64,
+                    expected_digest: Some(Digest::blake3(bytes)),
+                },
+            )
+            .unwrap();
+        }
+        let source = root.path().join("encrypted-replication-source");
+        let expected = publish(plan, &source, 7, 9, |_| Ok(())).unwrap();
+        assert_eq!(
+            expected
+                .encrypted_replication
+                .as_ref()
+                .unwrap()
+                .available_after(),
+            7
+        );
+
+        let output = root.path().join("encrypted-replication-output");
+        let copied = seed_verified_snapshot(&source, &output, &BackupLimits::default()).unwrap();
+        assert_eq!(copied, expected);
+        assert_eq!(
+            fs::read(source.join(MANIFEST)).unwrap(),
+            fs::read(output.join(MANIFEST)).unwrap()
         );
     }
 }

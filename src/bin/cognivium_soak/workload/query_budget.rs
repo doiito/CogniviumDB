@@ -46,6 +46,7 @@ impl QueryBudget {
             valid_time: Some(VALID_TIME),
             snapshot_seq: None,
             mode: RetrievalMode::Strict,
+            ..RetrievalRequest::default()
         }
     }
 

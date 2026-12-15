@@ -7,6 +7,7 @@ from typing import Any, Literal
 MemoryKind = Literal["working", "episodic", "procedural", "reflective"]
 MemoryFeedbackActorKind = Literal["user", "agent", "reviewer", "system"]
 MemoryFeedbackAuthority = Literal["authenticated", "reviewed"]
+MemoryFeedbackDisposition = Literal["active", "invalidated", "revoked"]
 MemoryFeedbackSignal = Literal[
     "helpful",
     "unhelpful",
@@ -191,12 +192,57 @@ class MemoryFeedbackSearchResponse:
 
 
 @dataclass(frozen=True)
+class MemoryFeedbackAdjudicationRecord:
+    id: str
+    tenant_id: str
+    feedback_id: str
+    previous_adjudication_id: str | None
+    previous_revision: int
+    previous_revision_commit_seq: int
+    revision: int
+    disposition: MemoryFeedbackDisposition
+    reviewer_subject: str
+    authority: MemoryFeedbackAuthority
+    policy_generation: int
+    security_context_digest: WireDigest
+    reason: str
+    evidence_ids: tuple[str, ...]
+    commit_seq: int
+    raw: Mapping[str, Any] = field(repr=False)
+
+
+@dataclass(frozen=True)
+class MemoryFeedbackAdjudicationState:
+    tenant_id: str
+    feedback_id: str
+    disposition: MemoryFeedbackDisposition
+    revision: int
+    revision_commit_seq: int
+    adjudication_id: str | None
+    raw: Mapping[str, Any] = field(repr=False)
+
+
+@dataclass(frozen=True)
+class MemoryFeedbackAdjudicationCursor:
+    revision: int
+    raw: Mapping[str, Any] = field(repr=False)
+
+
+@dataclass(frozen=True)
+class MemoryFeedbackAdjudicationSearchResponse:
+    records: tuple[MemoryFeedbackAdjudicationRecord, ...]
+    next_after: MemoryFeedbackAdjudicationCursor | None
+    raw: Mapping[str, Any] = field(repr=False)
+
+
+@dataclass(frozen=True)
 class MemoryConsolidationRecord:
     id: str
     tenant_id: str
     mode: MemoryConsolidationMode
     source_memories: tuple[MemoryVersionRef, ...]
     feedback_ids: tuple[str, ...]
+    feedback_adjudication_ids: tuple[str, ...]
     execution_receipt_ids: tuple[str, ...]
     evidence_ids: tuple[str, ...]
     target_memory_id: str

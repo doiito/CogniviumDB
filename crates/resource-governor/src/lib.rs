@@ -5,10 +5,12 @@ mod config;
 mod context;
 pub mod directory_cleanup;
 pub mod directory_io;
+pub mod durability;
 mod filesystem;
 mod io;
 mod registry;
 pub mod stream_io;
+pub mod tree_cleanup;
 
 use cognivium_common::{Digest, MemoryUsage, Result, SharedMemoryBudget, StableError};
 use serde::Serialize;

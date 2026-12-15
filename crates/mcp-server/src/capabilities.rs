@@ -5,6 +5,29 @@ use rmcp::model::{JsonObject, Resource, Tool, ToolAnnotations};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
+pub use crate::approval::{DELETION_HOLD_ESTABLISH_TOOL, DELETION_HOLD_RELEASE_TOOL};
+pub use crate::memory_feedback_adjudication::{
+    MEMORY_FEEDBACK_ADJUDICATE_TOOL, MEMORY_FEEDBACK_ADJUDICATION_GET_TOOL,
+    MEMORY_FEEDBACK_ADJUDICATIONS_SEARCH_TOOL,
+};
+pub use crate::query_audit_read::QUERY_AUDIT_HISTORY_TOOL;
+pub use crate::retention_catch_up::{
+    RETENTION_CATCH_UP_ACTIVATE_TOOL, RETENTION_CATCH_UP_ADVANCE_TOOL,
+    RETENTION_CATCH_UP_CANCEL_TOOL, RETENTION_CATCH_UP_REFRESH_TOOL,
+    RETENTION_CATCH_UP_ROLLBACK_TOOL, RETENTION_CATCH_UP_STATUS_TOOL, RETENTION_CATCH_UP_TOOL,
+};
+pub use crate::retention_read::{
+    RETENTION_GENERATION_TOOL, RETENTION_GENERATIONS_TOOL, RETENTION_HEALTH_TOOL,
+};
+pub use crate::retention_reclamation::{
+    RETENTION_DISCARD_FAILED_TOOL, RETENTION_RECLAIM_TOOL, RETENTION_RECLAMATION_PLAN_TOOL,
+};
+pub use crate::retention_scrub::RETENTION_SCRUB_TOOL;
+pub use crate::retention_switch::{RETENTION_ACTIVATE_TOOL, RETENTION_ROLLBACK_TOOL};
+pub use crate::retention_write::{
+    RETENTION_BUILD_TOOL, RETENTION_FAIL_TOOL, RETENTION_REGISTER_TOOL,
+};
+
 pub const MCP_PROTOCOL_REVISION: &str = "2026-07-28";
 pub const CAPABILITIES_URI: &str = "cognivium://server/capabilities";
 pub const HEALTH_URI: &str = "cognivium://server/health";
@@ -30,8 +53,33 @@ pub const ALL_TOOLS: &[&str] = &[
     MEMORY_FEEDBACK_SEARCH_TOOL,
     MEMORY_FEEDBACK_RECORD_TOOL,
     MEMORY_FEEDBACK_REVIEWED_TOOL,
+    MEMORY_FEEDBACK_ADJUDICATE_TOOL,
+    MEMORY_FEEDBACK_ADJUDICATION_GET_TOOL,
+    MEMORY_FEEDBACK_ADJUDICATIONS_SEARCH_TOOL,
     MEMORY_CONSOLIDATE_TOOL,
     SEMANTIC_EXPORT_TOOL,
+    QUERY_AUDIT_HISTORY_TOOL,
+    RETENTION_GENERATIONS_TOOL,
+    RETENTION_GENERATION_TOOL,
+    RETENTION_HEALTH_TOOL,
+    RETENTION_REGISTER_TOOL,
+    RETENTION_BUILD_TOOL,
+    RETENTION_FAIL_TOOL,
+    RETENTION_ACTIVATE_TOOL,
+    RETENTION_ROLLBACK_TOOL,
+    RETENTION_SCRUB_TOOL,
+    RETENTION_RECLAMATION_PLAN_TOOL,
+    RETENTION_RECLAIM_TOOL,
+    RETENTION_DISCARD_FAILED_TOOL,
+    RETENTION_CATCH_UP_TOOL,
+    RETENTION_CATCH_UP_STATUS_TOOL,
+    RETENTION_CATCH_UP_ADVANCE_TOOL,
+    RETENTION_CATCH_UP_ACTIVATE_TOOL,
+    RETENTION_CATCH_UP_ROLLBACK_TOOL,
+    RETENTION_CATCH_UP_REFRESH_TOOL,
+    RETENTION_CATCH_UP_CANCEL_TOOL,
+    DELETION_HOLD_ESTABLISH_TOOL,
+    DELETION_HOLD_RELEASE_TOOL,
 ];
 
 pub const DEFAULT_TOOLS: &[&str] = &[
@@ -110,7 +158,7 @@ impl CapabilityCatalog {
 }
 
 fn tool_definitions() -> Vec<Tool> {
-    vec![
+    let mut tools = vec![
         read_tool(
             QUERY_TOOL,
             "Execute a bounded CogniviumDB query. Pass the stable /v1/query JSON object as request.",
@@ -161,7 +209,17 @@ fn tool_definitions() -> Vec<Tool> {
             "Export a semantic document as compacted JSON-LD or N-Quads with proof metadata.",
             semantic_export_schema(),
         ),
-    ]
+    ];
+    tools.extend(crate::memory_feedback_adjudication::definitions());
+    tools.extend(crate::retention_read::definitions());
+    tools.extend(crate::query_audit_read::definitions());
+    tools.extend(crate::retention_write::definitions());
+    tools.extend(crate::retention_switch::definitions());
+    tools.extend(crate::retention_scrub::definitions());
+    tools.extend(crate::retention_reclamation::definitions());
+    tools.extend(crate::retention_catch_up::definitions());
+    tools.extend(crate::governance::definitions());
+    tools
 }
 
 fn semantic_export_schema() -> Arc<JsonObject> {
@@ -271,7 +329,11 @@ fn output_schema() -> Arc<JsonObject> {
     )
 }
 
-fn read_tool(name: &'static str, description: &'static str, schema: Arc<JsonObject>) -> Tool {
+pub(crate) fn read_tool(
+    name: &'static str,
+    description: &'static str,
+    schema: Arc<JsonObject>,
+) -> Tool {
     Tool::new(name, description, schema)
         .with_raw_output_schema(output_schema())
         .with_annotations(
@@ -283,7 +345,11 @@ fn read_tool(name: &'static str, description: &'static str, schema: Arc<JsonObje
         )
 }
 
-fn write_tool(name: &'static str, description: &'static str, schema: Arc<JsonObject>) -> Tool {
+pub(crate) fn write_tool(
+    name: &'static str,
+    description: &'static str,
+    schema: Arc<JsonObject>,
+) -> Tool {
     Tool::new(name, description, schema)
         .with_raw_output_schema(output_schema())
         .with_annotations(
@@ -338,6 +404,7 @@ mod tests {
             MEMORY_UPSERT_TOOL,
             MEMORY_FEEDBACK_RECORD_TOOL,
             MEMORY_FEEDBACK_REVIEWED_TOOL,
+            MEMORY_FEEDBACK_ADJUDICATE_TOOL,
             MEMORY_CONSOLIDATE_TOOL,
         ] {
             let tool = catalog.tools.iter().find(|tool| tool.name == name).unwrap();

@@ -75,6 +75,24 @@ pub struct RecoveredFrame {
     pub(crate) _memory: Option<cognivium_common::MemoryReservation>,
 }
 
+impl RecoveredFrame {
+    /// Extend and split this frame's actual recovery account before an adapter
+    /// allocates a decoded representation. The new owner preserves all ancestors.
+    pub fn take_decoder_memory(
+        &mut self,
+        bytes: usize,
+    ) -> cognivium_common::Result<cognivium_common::MemoryReservation> {
+        let memory = self._memory.as_mut().ok_or_else(|| {
+            cognivium_common::StableError::new(
+                "WAL_MEMORY_OWNER_REQUIRED",
+                "decoded frame requires its recovery memory owner",
+            )
+        })?;
+        memory.grow(bytes)?;
+        memory.split_off(bytes)
+    }
+}
+
 #[derive(Debug)]
 pub struct WalInspection {
     pub manifest: WalManifest,

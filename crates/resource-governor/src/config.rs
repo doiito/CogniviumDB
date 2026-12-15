@@ -87,6 +87,8 @@ pub struct IoGovernorConfig {
     pub max_inflight_bytes: u64,
     pub max_request_bytes: u64,
     pub max_queued_operations: usize,
+    /// Absolute admission timeout from acquire_default entry, not merely the
+    /// time spent registered in the queue and not the syscall service time.
     pub default_wait_millis: u64,
     #[serde(default = "default_deadline_slack_millis")]
     pub deadline_slack_millis: u64,

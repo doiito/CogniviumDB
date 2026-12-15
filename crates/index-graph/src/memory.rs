@@ -53,9 +53,9 @@ pub(crate) fn base_resident(base: &BaseData) -> Result<u64> {
     for edge in &parts.edges {
         add_edge_key(&mut value, &edge.id)?;
     }
-    value.add_vec_capacity(parts.csr_offsets.capacity(), 8)?;
+    value.add_vec_capacity(parts.csr_offsets.capacity(), 4)?;
     value.add_vec_capacity(parts.csr_edge_ordinals.capacity(), 4)?;
-    value.add_vec_capacity(parts.csc_offsets.capacity(), 8)?;
+    value.add_vec_capacity(parts.csc_offsets.capacity(), 4)?;
     value.add_vec_capacity(parts.csc_edge_ordinals.capacity(), 4)?;
     value.add_btree_entries(parts.vertices.len())?;
     for vertex in &parts.vertices {
@@ -146,6 +146,7 @@ fn shape_bytes(rows: RowsShape, topology: TopologyShape) -> Result<u64> {
     value.add_allocation(checked_mul(topology.edges, 48)?)?;
     add_string_group(&mut value, topology.edge_tenant_bytes, topology.edges)?;
     add_string_group(&mut value, topology.edge_id_bytes, topology.edges)?;
+    // Keep the original conservative admission envelope for both layouts.
     add_decoded_vec_bound(&mut value, topology.csr_offsets, 8)?;
     add_decoded_vec_bound(&mut value, topology.csr_adjacency, 4)?;
     add_decoded_vec_bound(&mut value, topology.csc_offsets, 8)?;
@@ -285,5 +286,19 @@ mod tests {
     fn empty_shapes_cover_empty_base() {
         let shaped = shape_bytes(RowsShape::default(), TopologyShape::default()).unwrap();
         assert_eq!(shaped, 0);
+    }
+
+    #[test]
+    fn compact_offsets_charge_the_two_actual_capacities() {
+        let mut base = BaseData::build(Default::default()).unwrap();
+        let initial = base_resident(&base).unwrap();
+        let mut parts = base.topology.into_parts();
+        let original = parts.csr_offsets.capacity() + parts.csc_offsets.capacity();
+        parts.csr_offsets.reserve_exact(257);
+        parts.csc_offsets.reserve_exact(513);
+        let added = parts.csr_offsets.capacity() + parts.csc_offsets.capacity() - original;
+        base.topology =
+            cognivium_graph_topology::compact::CsrCscTopology::from_parts(parts).unwrap();
+        assert_eq!(base_resident(&base).unwrap() - initial, added as u64 * 4);
     }
 }

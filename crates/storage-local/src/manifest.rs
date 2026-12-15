@@ -10,10 +10,10 @@ use std::sync::Arc;
 use cognivium_common::{Digest, Result, StableError};
 use cognivium_resource_governor::{DeviceIoGovernor, current_io_context};
 use cognivium_storage_columnar::{
-    ColumnCodecRegistry, ExpectedSegmentIntegrity, PhysicalRow, RowGroupCachePool, RowOperation,
-    SegmentReader, SortedSegmentEncoder,
+    ByteSource, ColumnCodecRegistry, ExpectedSegmentIntegrity, PhysicalRow, RowGroupCachePool,
+    RowOperation, SegmentReader, SortedSegmentEncoder,
 };
-use cognivium_storage_delta::{ExpectedRunIntegrity, ImmutableRun};
+use cognivium_storage_delta::{ExpectedRunIntegrity, ImmutableRun, RunEncodeStats};
 use cognivium_types::{CommitSeq, ResourceId};
 
 use crate::config::LocalStorageConfig;
@@ -325,22 +325,7 @@ fn open_base(
         }
         FileFormat::ColumnarV2 => {
             let source = verify::open_bound_source(directory, binding, config, governor)?;
-            let reader = SegmentReader::open_source_region_with_cache_and_codecs_manifest_bound(
-                source,
-                0..binding.bytes,
-                config.columnar.clone(),
-                cache.clone(),
-                file_codecs,
-                ExpectedSegmentIntegrity {
-                    digest: binding.digest.clone(),
-                    crc32: binding.crc32,
-                    row_count: usize::try_from(binding.row_count)
-                        .map_err(|_| limit("base row count exceeds address space"))?,
-                },
-            )
-            .map_err(format_error)?;
-            verify::verify_source_integrity(binding, reader.file_digest(), reader.file_crc32())?;
-            reader
+            open_columnar_base_source(source, binding, config, cache, file_codecs)?
         }
         FileFormat::DeltaRunV1 => return Err(corrupt("base binding references a delta run")),
     };
@@ -348,6 +333,57 @@ fn open_base(
     if reader.row_count() > 0 && reader.max_commit() > watermark {
         return Err(corrupt("base rows exceed the base watermark"));
     }
+    Ok(reader)
+}
+
+fn open_columnar_base_source(
+    source: Arc<dyn ByteSource>,
+    binding: &FileBinding,
+    config: &LocalStorageConfig,
+    cache: &RowGroupCachePool,
+    codecs: Arc<ColumnCodecRegistry>,
+) -> Result<SegmentReader> {
+    let reader = SegmentReader::open_source_region_with_cache_and_codecs_manifest_bound(
+        source,
+        0..binding.bytes,
+        config.columnar.clone(),
+        cache.clone(),
+        codecs,
+        ExpectedSegmentIntegrity {
+            digest: binding.digest.clone(),
+            crc32: binding.crc32,
+            row_count: usize::try_from(binding.row_count)
+                .map_err(|_| limit("base row count exceeds address space"))?,
+        },
+    )
+    .map_err(format_error)?;
+    verify::verify_source_integrity(binding, reader.file_digest(), reader.file_crc32())?;
+    Ok(reader)
+}
+
+pub(crate) fn open_encrypted_base_source(
+    source: Arc<dyn ByteSource>,
+    binding: &BaseBinding,
+    watermark: CommitSeq,
+    config: &LocalStorageConfig,
+    cache: &RowGroupCachePool,
+    codecs: &Arc<ColumnCodecRegistry>,
+) -> Result<SegmentReader> {
+    if binding.file.file_format != FileFormat::ColumnarV2 {
+        return Err(corrupt("encrypted base binding is not columnar"));
+    }
+    let reader = open_columnar_base_source(
+        source,
+        &binding.file,
+        config,
+        cache,
+        codecs_for_binding(&binding.file, codecs),
+    )?;
+    validate_reader_binding(&reader, &binding.file)?;
+    if reader.row_count() > 0 && reader.max_commit() > watermark {
+        return Err(corrupt("base rows exceed the base watermark"));
+    }
+    validate_base_range(&reader, binding)?;
     Ok(reader)
 }
 
@@ -361,12 +397,22 @@ fn open_run(
 ) -> Result<ImmutableRun> {
     let file_codecs = codecs_for_binding(&binding.file, codecs);
     let source = verify::open_bound_source(directory, &binding.file, config, governor)?;
+    open_run_source(source, binding, config, cache, file_codecs)
+}
+
+fn open_run_source(
+    source: Arc<dyn ByteSource>,
+    binding: &RunBinding,
+    config: &LocalStorageConfig,
+    cache: &RowGroupCachePool,
+    codecs: Arc<ColumnCodecRegistry>,
+) -> Result<ImmutableRun> {
     let run = ImmutableRun::open_source_region_with_cache_and_codecs_manifest_bound(
         source,
         0..binding.file.bytes,
         config.columnar.clone(),
         cache.clone(),
-        file_codecs,
+        codecs,
         ExpectedRunIntegrity {
             digest: binding.file.digest.clone(),
             crc32: binding.file.crc32,
@@ -386,6 +432,22 @@ fn open_run(
         return Err(corrupt("delta run does not match its manifest binding"));
     }
     Ok(run)
+}
+
+pub(crate) fn open_encrypted_run_source(
+    source: Arc<dyn ByteSource>,
+    binding: &RunBinding,
+    config: &LocalStorageConfig,
+    cache: &RowGroupCachePool,
+    codecs: &Arc<ColumnCodecRegistry>,
+) -> Result<ImmutableRun> {
+    open_run_source(
+        source,
+        binding,
+        config,
+        cache,
+        codecs_for_binding(&binding.file, codecs),
+    )
 }
 
 fn open_legacy_segment(
@@ -498,6 +560,78 @@ pub(crate) fn bind_run(
         level: run.level(),
         coverage_start: run.coverage_start(),
         coverage_end: run.coverage_end(),
+    })
+}
+
+/// Binds encoder output before the encrypted reader is available. The v7
+/// publisher must still reopen and verify every claimed logical field.
+#[derive(Debug)]
+pub(crate) struct EncodedBaseMetadata {
+    pub min_resource_id: Option<ResourceId>,
+    pub max_resource_id: Option<ResourceId>,
+    pub min_commit: CommitSeq,
+    pub max_commit: CommitSeq,
+}
+
+pub(crate) fn bind_encoded_base(
+    file_id: String,
+    name: String,
+    stats: &cognivium_storage_columnar::SegmentEncodeStats,
+    metadata: EncodedBaseMetadata,
+    codecs: &ColumnCodecRegistry,
+) -> Result<BaseBinding> {
+    Ok(BaseBinding {
+        file: FileBinding {
+            file_id,
+            name,
+            role: FileRole::Base,
+            file_format: FileFormat::ColumnarV2,
+            bytes: to_u64(stats.encoded_bytes)?,
+            digest: stats.digest.clone(),
+            crc32: stats.crc32,
+            row_count: to_u64(stats.rows)?,
+            min_commit: metadata.min_commit,
+            max_commit: metadata.max_commit,
+            typed_projection: typed_projection_binding(codecs),
+        },
+        min_resource_id: metadata.min_resource_id,
+        max_resource_id: metadata.max_resource_id,
+    })
+}
+
+/// Encoder metadata that the authenticated publisher independently verifies.
+pub(crate) struct EncodedRunMetadata {
+    pub min_commit: CommitSeq,
+    pub max_commit: CommitSeq,
+    pub coverage_start: CommitSeq,
+    pub coverage_end: CommitSeq,
+    pub level: u8,
+}
+
+pub(crate) fn bind_encoded_run(
+    file_id: String,
+    name: String,
+    stats: &RunEncodeStats,
+    metadata: EncodedRunMetadata,
+    codecs: &ColumnCodecRegistry,
+) -> Result<RunBinding> {
+    Ok(RunBinding {
+        file: FileBinding {
+            file_id,
+            name,
+            role: FileRole::DeltaRun,
+            file_format: FileFormat::DeltaRunV1,
+            bytes: to_u64(stats.encoded_bytes)?,
+            digest: stats.digest.clone(),
+            crc32: stats.crc32,
+            row_count: to_u64(stats.rows)?,
+            min_commit: metadata.min_commit,
+            max_commit: metadata.max_commit,
+            typed_projection: typed_projection_binding(codecs),
+        },
+        level: metadata.level,
+        coverage_start: metadata.coverage_start,
+        coverage_end: metadata.coverage_end,
     })
 }
 
@@ -648,7 +782,11 @@ pub(crate) fn active_files(
         path,
         cognivium_common::stream_io::FileIntegrity { bytes, digest },
     );
-    Ok(crate::BackupFiles { files, integrity })
+    Ok(crate::BackupFiles {
+        files,
+        integrity,
+        _encrypted_control: None,
+    })
 }
 
 fn read_manifest_bytes(path: &Path, bytes: u64, governor: &DeviceIoGovernor) -> Result<Vec<u8>> {

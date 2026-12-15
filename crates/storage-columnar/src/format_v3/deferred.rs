@@ -10,11 +10,14 @@ use cognivium_types::CommitSeq;
 use super::*;
 use crate::codec::{ParsedSegment, decode_authority_headers};
 use crate::column_codec::CODEC_MEMBERSHIP;
-use crate::model::{GroupMetadata, GroupStorage, RowHeader, RowOperation, V3ColumnLocation};
+use crate::model::{GroupMetadata, GroupStorage, RowHeader, V3ColumnLocation};
 use crate::payload_codec::PAGE_CODEC_VERSION;
 use crate::reader::ExpectedSegmentIntegrity;
 
 const DECODED_ROW_ESTIMATE: usize = 96;
+mod boundary;
+#[cfg(feature = "metadata-tail")]
+pub(crate) mod tail;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct DeferredParseUsage {
@@ -98,16 +101,14 @@ pub(crate) fn parse_source_deferred(
         return Err(corrupt("segment directory is invalid"));
     }
 
-    let mut groups = Vec::new();
-    groups
-        .try_reserve_exact(group_count)
-        .map_err(|_| limit("segment group metadata allocation failed"))?;
+    let mut groups = crate::fence_directory::GroupDirectoryBuilder::new(group_count, Some(memory))?;
     let mut total_payload = 0usize;
     let mut decoded_estimated_bytes = 0usize;
     let mut expected_offset = HEADER_LEN;
     let mut expected_first_row = 0usize;
-    let mut previous_last: Option<(String, CommitSeq)> = None;
+    let mut previous_last = crate::parse_memory::PreviousKey::default();
     let mut usage = DeferredParseUsage::default();
+    let mut boundaries = boundary::BoundaryReads::new(source, &region, memory);
     for index in 0..group_count {
         let entry = DIRECTORY_HEADER_LEN + index * DIRECTORY_ENTRY_LEN;
         let offset = to_usize(read_u64_at(&directory, entry)?)?;
@@ -127,6 +128,16 @@ pub(crate) fn parse_source_deferred(
             .checked_add(length)
             .filter(|end| *end <= directory_offset)
             .ok_or_else(|| corrupt("row group range is invalid"))?;
+        boundaries.expect_following(first_row.checked_add(declared_rows).and_then(|next_row| {
+            boundary::following_header(
+                &directory,
+                index + 1,
+                end,
+                next_row,
+                directory_offset,
+                limits,
+            )
+        }));
         let parsed = parse_group_deferred(
             source,
             &region,
@@ -138,13 +149,15 @@ pub(crate) fn parse_source_deferred(
             limits,
             codecs,
             memory,
+            &mut boundaries,
+            &mut crate::parse_memory::ParseAdmission::source(memory, &mut groups),
         )?;
-        if previous_last.as_ref().is_some_and(|previous| {
-            (previous.0.as_str(), previous.1) >= (parsed.first.0.as_str(), parsed.first.1)
-        }) {
+        if !previous_last.precedes(parsed.metadata.min_id()?, parsed.first_commit) {
             return Err(corrupt("segment MVCC rows are not strictly ordered"));
         }
-        previous_last = Some(parsed.last);
+        if index + 1 < group_count {
+            previous_last.update(parsed.metadata.max_id()?, parsed.last_commit, memory)?;
+        }
         total_payload = total_payload
             .checked_add(parsed.payload_logical_bytes)
             .ok_or_else(|| limit("decoded payload byte count overflow"))?;
@@ -152,7 +165,7 @@ pub(crate) fn parse_source_deferred(
             return Err(limit("decoded payload bytes exceed configured maximum"));
         }
         decoded_estimated_bytes = decoded_estimated_bytes
-            .checked_add(parsed.metadata.decoded_estimated_bytes)
+            .checked_add(parsed.metadata.decoded_estimated_bytes())
             .ok_or_else(|| limit("decoded row estimate overflow"))?;
         usage.payload_pages = usage.payload_pages.saturating_add(parsed.payload_pages);
         usage.payload_bytes = usage.payload_bytes.saturating_add(parsed.payload_bytes);
@@ -168,8 +181,9 @@ pub(crate) fn parse_source_deferred(
         expected_first_row = expected_first_row
             .checked_add(declared_rows)
             .ok_or_else(|| corrupt("row count overflow"))?;
-        groups.push(parsed.metadata);
+        groups.push_parsed(parsed.metadata)?;
     }
+    let groups = groups.finish()?;
     if expected_offset != directory_offset || expected_first_row != row_count {
         return Err(corrupt("row groups do not cover the declared segment"));
     }
@@ -202,15 +216,15 @@ pub(crate) fn parse_source_deferred(
     ))
 }
 
-struct DeferredGroup {
-    metadata: GroupMetadata,
-    first: (String, CommitSeq),
-    last: (String, CommitSeq),
-    payload_logical_bytes: usize,
-    payload_pages: u64,
-    payload_bytes: u64,
-    coalesced_metadata: bool,
-    metadata_prefix_bytes: u64,
+pub(crate) struct DeferredGroup {
+    pub(crate) metadata: crate::parse_memory::ParsedGroupMetadata,
+    pub(crate) first_commit: CommitSeq,
+    pub(crate) last_commit: CommitSeq,
+    pub(crate) payload_logical_bytes: usize,
+    pub(crate) payload_pages: u64,
+    pub(crate) payload_bytes: u64,
+    pub(crate) coalesced_metadata: bool,
+    pub(crate) metadata_prefix_bytes: u64,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -225,13 +239,10 @@ fn parse_group_deferred(
     limits: &ColumnarLimits,
     codecs: &ColumnCodecRegistry,
     memory: &ReadMemoryPool,
+    boundaries: &mut boundary::BoundaryReads<'_>,
+    admission: &mut crate::parse_memory::ParseAdmission<'_, '_>,
 ) -> Result<DeferredGroup> {
-    let loaded_header = read_region(source, region, absolute_offset, BLOCK_HEADER_LEN, memory)?;
-    let header: [u8; BLOCK_HEADER_LEN] = loaded_header
-        .as_ref()
-        .try_into()
-        .map_err(|_| corrupt("v3 row group header is truncated"))?;
-    drop(loaded_header);
+    let header = boundaries.header(absolute_offset)?;
     let metadata_prefix = validate_group_header(&header, block_len, limits)?;
     let row_count = to_usize(read_u32_at(&header, 20)?.into())?;
     if row_count != declared_rows {
@@ -254,6 +265,8 @@ fn parse_group_deferred(
             column_count,
             descriptor_len,
             metadata_prefix_bytes,
+            boundaries,
+            admission,
         ),
         None => parse_group_legacy(
             source,
@@ -268,6 +281,8 @@ fn parse_group_deferred(
             header,
             column_count,
             descriptor_len,
+            boundaries,
+            admission,
         ),
     }
 }
@@ -286,12 +301,15 @@ fn parse_group_legacy(
     header: [u8; BLOCK_HEADER_LEN],
     column_count: usize,
     descriptor_len: usize,
+    boundaries: &mut boundary::BoundaryReads<'_>,
+    admission: &mut crate::parse_memory::ParseAdmission<'_, '_>,
 ) -> Result<DeferredGroup> {
     let row_count = to_usize(read_u32_at(&header, 20)?.into())?;
     let descriptor_offset = absolute_offset
         .checked_add(BLOCK_HEADER_LEN)
         .ok_or_else(|| corrupt("v3 descriptor offset overflow"))?;
     let descriptors = read_region(source, region, descriptor_offset, descriptor_len, memory)?;
+    let _column_scratch = admission.columns(column_count)?;
     let locations = parse_column_locations(
         &descriptors,
         column_count,
@@ -363,8 +381,10 @@ fn parse_group_legacy(
         .checked_sub(absolute_offset)
         .and_then(|start| start.checked_add(page_directory_len))
         .ok_or_else(|| corrupt("v3 metadata prefix length overflow"))?;
-    let pages = parse_page_directory(&page_directory, payload_location, limits, codecs)?;
+    let pages = parse_page_directory(&page_directory, payload_location, limits, codecs, memory)?;
     let payload_logical_bytes = payload_location.logical_bytes;
+    let (header_memory, _scratch) =
+        admission.authority(columns[0], columns[2], row_count, 0, 0, 0, limits)?;
     let (headers, ranges) =
         decode_authority_headers(columns, payload_logical_bytes, row_count, limits)?;
     let descriptor_digest = *blake3::hash(&descriptors).as_bytes();
@@ -389,6 +409,9 @@ fn parse_group_legacy(
         ranges,
         metadata_prefix_bytes,
         false,
+        header_memory,
+        boundaries,
+        admission,
     )
 }
 
@@ -407,6 +430,8 @@ fn parse_group_coalesced(
     column_count: usize,
     descriptor_len: usize,
     metadata_prefix_bytes: usize,
+    boundaries: &mut boundary::BoundaryReads<'_>,
+    admission: &mut crate::parse_memory::ParseAdmission<'_, '_>,
 ) -> Result<DeferredGroup> {
     let physical = region
         .start
@@ -426,6 +451,7 @@ fn parse_group_coalesced(
     let descriptors = prefix
         .get(BLOCK_HEADER_LEN..descriptor_end)
         .ok_or_else(|| corrupt("v3 descriptors exceed metadata prefix"))?;
+    let _column_scratch = admission.columns(column_count)?;
     let locations = parse_column_locations(
         descriptors,
         column_count,
@@ -492,14 +518,13 @@ fn parse_group_coalesced(
     if cognivium_common::checksum::hash(page_directory) != payload_location.crc32 {
         return Err(corrupt("v3 payload directory checksum is invalid"));
     }
-    let pages = parse_page_directory(page_directory, payload_location, limits, codecs)?;
+    let pages = parse_page_directory(page_directory, payload_location, limits, codecs, memory)?;
     let payload_logical_bytes = payload_location.logical_bytes;
-    let (headers, ranges) = decode_authority_headers(
-        columns,
-        payload_logical_bytes,
-        to_usize(read_u32_at(&header, 20)?.into())?,
-        limits,
-    )?;
+    let row_count = to_usize(read_u32_at(&header, 20)?.into())?;
+    let (header_memory, _scratch) =
+        admission.authority(columns[0], columns[2], row_count, 0, 0, 0, limits)?;
+    let (headers, ranges) =
+        decode_authority_headers(columns, payload_logical_bytes, row_count, limits)?;
     let descriptor_digest = *blake3::hash(descriptors).as_bytes();
     drop(prefix);
     finish_deferred_group(
@@ -520,6 +545,9 @@ fn parse_group_coalesced(
         ranges,
         metadata_prefix_bytes,
         true,
+        header_memory,
+        boundaries,
+        admission,
     )
 }
 
@@ -537,11 +565,14 @@ fn finish_deferred_group(
     header: &[u8],
     descriptor_digest: [u8; 32],
     locations: Vec<V3ColumnLocation>,
-    pages: Vec<V3PayloadPage>,
+    pages: Arc<crate::page_directory::PageDirectory>,
     headers: Vec<RowHeader>,
     ranges: Vec<Range<usize>>,
     metadata_prefix_bytes: usize,
     coalesced_metadata: bool,
+    header_memory: crate::cursor_memory::HeaderMemoryPlan,
+    boundaries: &mut boundary::BoundaryReads<'_>,
+    admission: &mut crate::parse_memory::ParseAdmission<'_, '_>,
 ) -> Result<DeferredGroup> {
     let row_count = headers.len();
     let payload_location = &locations[8];
@@ -568,7 +599,7 @@ fn finish_deferred_group(
     let footer_offset = absolute_offset
         .checked_add(block_len - BLOCK_FOOTER_LEN)
         .ok_or_else(|| corrupt("v3 footer offset overflow"))?;
-    let footer = read_region(source, region, footer_offset, BLOCK_FOOTER_LEN, memory)?;
+    let footer = boundaries.footer(footer_offset)?;
     validate_group_footer(&footer, block_len, &descriptor_digest, declared_crc)?;
     let decoded_estimated_bytes = decoded_headers_estimate(&headers, &ranges)?;
     if decoded_estimated_bytes > limits.max_decoded_row_group_bytes {
@@ -579,17 +610,15 @@ fn finish_deferred_group(
     let unique_resource_ids = headers
         .windows(2)
         .all(|pair| pair[0].resource_id != pair[1].resource_id);
-    let homogeneous_put_type = homogeneous_put_type_headers(&headers);
-    let source_schema_summary =
-        crate::source_schema_summary::SourceSchemaSummary::from_headers(&headers);
-    let first = headers
+    let first_commit = headers
         .first()
-        .map(|row| (row.resource_id.as_str().to_owned(), row.commit_seq))
-        .ok_or_else(|| corrupt("v3 row group is empty"))?;
-    let last = headers
+        .expect("nonempty validated headers")
+        .commit_seq;
+    let last_commit = headers
         .last()
-        .map(|row| (row.resource_id.as_str().to_owned(), row.commit_seq))
-        .ok_or_else(|| corrupt("v3 row group is empty"))?;
+        .expect("nonempty validated headers")
+        .commit_seq;
+    let parts = admission.consume_header_metadata(headers, Some(locations.len()))?;
     let payload_bytes = pages.iter().try_fold(0u64, |total, page| {
         total
             .checked_add(
@@ -600,29 +629,32 @@ fn finish_deferred_group(
     })?;
     let payload_pages =
         u64::try_from(pages.len()).map_err(|_| limit("v3 payload page count exceeds u64"))?;
+    drop(ranges);
     Ok(DeferredGroup {
-        metadata: GroupMetadata {
-            offset: absolute_offset,
-            length: block_len,
-            first_row,
-            row_count,
-            decoded_estimated_bytes,
-            min_commit,
-            max_commit,
-            min_id: first.0.clone(),
-            max_id: last.0.clone(),
-            unique_resource_ids,
-            homogeneous_put_type,
-            source_schema_summary,
-            storage: GroupStorage::V3(Arc::new(V3GroupLayout {
-                columns: Arc::from(locations),
-                payload_pages: Arc::from(pages),
-                payload_logical_bytes,
-                membership_digest,
-            })),
-        },
-        first,
-        last,
+        metadata: parts.into_metadata(|homogeneous_put_type, source_schema_summary| {
+            GroupMetadata {
+                offset: absolute_offset,
+                length: block_len,
+                first_row,
+                row_count,
+                decoded_estimated_bytes,
+                governed_header_memory: Some(header_memory),
+                min_commit,
+                max_commit,
+                fences: (),
+                unique_resource_ids,
+                homogeneous_put_type,
+                source_schema_summary,
+                storage: GroupStorage::V3(Box::new(V3GroupLayout {
+                    columns: locations.into_boxed_slice(),
+                    payload_pages: pages,
+                    payload_logical_bytes,
+                    membership_digest,
+                })),
+            }
+        }),
+        first_commit,
+        last_commit,
         payload_logical_bytes,
         payload_pages,
         payload_bytes,
@@ -786,7 +818,8 @@ fn parse_page_directory(
     location: &V3ColumnLocation,
     limits: &ColumnarLimits,
     codecs: &ColumnCodecRegistry,
-) -> Result<Vec<V3PayloadPage>> {
+    memory: &ReadMemoryPool,
+) -> Result<Arc<crate::page_directory::PageDirectory>> {
     if bytes.len() < PAGE_HEADER_LEN
         || bytes.get(..8) != Some(PAGE_MAGIC.as_slice())
         || read_u32_at(bytes, 12)? != 0
@@ -803,10 +836,7 @@ fn parse_page_directory(
     {
         return Err(corrupt("v3 payload page header is invalid"));
     }
-    let mut pages = Vec::new();
-    pages
-        .try_reserve_exact(page_count)
-        .map_err(|_| limit("v3 payload page metadata exceeds address space"))?;
+    let mut pages = crate::page_directory::PageDirectoryBuilder::new(page_count, Some(memory))?;
     let mut expected_logical = 0usize;
     let mut expected_physical = directory_len;
     for index in 0..page_count {
@@ -869,14 +899,14 @@ fn parse_page_directory(
             decoded_crc32,
             codec_id,
             codec_version,
-        });
+        })?;
         expected_logical = logical_end;
         expected_physical = physical_end;
     }
     if expected_logical != logical_bytes || expected_physical != location.range.len() {
         return Err(corrupt("v3 payload pages do not cover the column"));
     }
-    Ok(pages)
+    pages.finish()
 }
 
 fn verify_membership(
@@ -918,15 +948,6 @@ fn decoded_headers_estimate(headers: &[RowHeader], ranges: &[Range<usize>]) -> R
                 .and_then(|value| value.checked_add(DECODED_ROW_ESTIMATE))
                 .ok_or_else(|| limit("decoded row byte estimate overflow"))
         })
-}
-
-fn homogeneous_put_type_headers(headers: &[RowHeader]) -> Option<String> {
-    let first = headers.first()?;
-    (first.operation == RowOperation::Put
-        && headers
-            .iter()
-            .all(|row| row.operation == RowOperation::Put && row.type_url == first.type_url))
-    .then(|| first.type_url.clone())
 }
 
 fn validate_expected_digest(digest: &Digest) -> Result<()> {

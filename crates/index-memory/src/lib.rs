@@ -111,13 +111,17 @@ impl Index for MemoryIndex {
             ));
         }
         let mut ranked: Vec<(ResourceId, f32)> = match query {
-            IndexQuery::Exact { field, value, .. } => data
-                .exact
-                .get(&(tenant.to_owned(), field.clone(), value.clone()))
-                .into_iter()
-                .flatten()
-                .map(|id| (valid_id(id), 1.0))
-                .collect(),
+            IndexQuery::Exact { field, value, .. } => {
+                let posting = data
+                    .exact
+                    .get(&(tenant.to_owned(), field.clone(), value.clone()));
+                budget.ensure_candidates(posting.map_or(0, BTreeSet::len))?;
+                posting
+                    .into_iter()
+                    .flatten()
+                    .map(|id| (valid_id(id), 1.0))
+                    .collect()
+            }
             IndexQuery::FullText {
                 terms, mode, limit, ..
             } => {

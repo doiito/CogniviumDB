@@ -19,6 +19,7 @@ pub struct VerificationReport {
     pub commit_seq: u64,
     pub claims: usize,
     pub evidence: usize,
+    pub security_labels_checked: u64,
     pub index_scrubs: Vec<IndexScrubVerification>,
     pub index_checked_files: u64,
     pub index_checked_entries: u64,
@@ -36,6 +37,38 @@ pub(super) struct IndexScrubAggregate {
 }
 
 pub(super) fn validate_config(config: &DatabaseConfig) -> Result<()> {
+    if let Some(encryption) = &config.encryption {
+        encryption.validate()?;
+    }
+    if config.storage_reencryption.enabled && config.encryption.is_none() {
+        return Err(Error::InvalidInput(
+            "Storage reencryption requires an encrypted database profile".into(),
+        ));
+    }
+    config.index_reencryption.validate()?;
+    if config.index_reencryption.enabled
+        && (config.encryption.is_none() || !config.access_mode.writable())
+    {
+        return Err(Error::InvalidInput(
+            "Index reencryption requires a writable encrypted database profile".into(),
+        ));
+    }
+    #[cfg(feature = "fault-injection")]
+    if config.index_reencryption_faults.is_some() && !config.index_reencryption.enabled {
+        return Err(Error::InvalidInput(
+            "Index reencryption fault controllers require enabled Index reencryption".into(),
+        ));
+    }
+    #[cfg(feature = "fault-injection")]
+    if config.key_dependency_audit_faults.is_some() && config.encryption.is_none() {
+        return Err(Error::InvalidInput(
+            "key dependency audit fault controllers require an encrypted profile".into(),
+        ));
+    }
+    config
+        .retention_catalog_limits
+        .validate()
+        .map_err(|error| Error::InvalidInput(error.to_string()))?;
     config.query_pages.validate()?;
     if config.index_scrub_io_budget_bytes == 0
         || !(1..=MAX_INDEX_SCRUB_TIMEOUT_MILLIS).contains(&config.index_scrub_timeout_millis)
@@ -45,6 +78,132 @@ pub(super) fn validate_config(config: &DatabaseConfig) -> Result<()> {
         ));
     }
     Ok(())
+}
+
+pub(super) struct OpenValidation {
+    pub ordered_identity_provider: Arc<dyn cognivium_index_ordered::OrderedIdentityProvider>,
+    pub recovery_proof_memory_limit: usize,
+}
+
+/// Side-effect-free validation shared by plaintext and encrypted startup.
+/// Keep device resolution, directory creation and every KMS call after this
+/// function so an invalid policy cannot leave a partial physical root.
+pub(super) fn validate_open_policies(
+    config: &DatabaseConfig,
+    runtime: &DatabaseRuntime,
+) -> Result<OpenValidation> {
+    let ordered_identity_provider = runtime
+        .ordered_identity_registry()
+        .provider(&config.ordered_identity_provider)
+        .map_err(|error| Error::InvalidInput(format!("{}: {}", error.code, error.message)))?;
+    config.wal.validate().map_err(wal::map_error)?;
+    cognivium_backup_local::validate_backup_capacity_emergency_reserve_bytes(
+        config.backup_capacity_emergency_reserve_bytes,
+    )
+    .map_err(resource_error)?;
+    config.storage.validate().map_err(resource_error)?;
+    config.recovery.validate()?;
+    config.retention_runtime.validate()?;
+    config.artifact_purge.validate()?;
+    config.observation_quarantine.validate()?;
+    learned_sparse::validate_config(config.learned_sparse.as_ref(), &config.resources)?;
+    config
+        .resources
+        .validate_child_memory_limit(config.retention_runtime.worker_operation_memory_hard_bytes)
+        .map_err(resource_error)?;
+    let recovery_proof_memory_limit =
+        recovery::RecoveryProofMemory::required_limit(&config.recovery)?;
+    index_resources::validate_index_memory_resource_config(config)?;
+    config.resources.validate().map_err(resource_error)?;
+    if config.history_directory_limit() == 0
+        || config.history_directory_limit() > config.resources.retained_memory_hard_bytes
+    {
+        return Err(Error::InvalidInput(
+            "history directory memory limit must fit retained memory".into(),
+        ));
+    }
+    config
+        .resources
+        .validate_child_memory_limit(config.storage.memtable_retained_hard_bytes)
+        .map_err(resource_error)?;
+    config
+        .resources
+        .validate_child_memory_limit(config.storage.metadata_scan_memory_hard_bytes)
+        .map_err(resource_error)?;
+    config
+        .resources
+        .validate_child_memory_limit(config.wal.recovery_memory_hard_bytes)
+        .map_err(resource_error)?;
+    config
+        .resources
+        .validate_child_memory_limit(recovery_proof_memory_limit)
+        .map_err(resource_error)?;
+    config.replication.validate().map_err(resource_error)?;
+    config
+        .encrypted_replication
+        .validate(&config.resources)
+        .map_err(resource_error)?;
+    config
+        .resources
+        .validate_child_memory_limit(config.replication_control_memory_hard_bytes)
+        .map_err(resource_error)?;
+    config
+        .resources
+        .validate_child_memory_limit(config.replication_export_memory_hard_bytes)
+        .map_err(resource_error)?;
+    config
+        .resources
+        .validate_child_memory_limit(config.replication_transfer_memory_hard_bytes)
+        .map_err(resource_error)?;
+    config
+        .replication_install
+        .validate(&config.resources)
+        .map_err(resource_error)?;
+    config
+        .replication_generation
+        .validate(&config.resources, &runtime.integrity_tree_registry())
+        .map_err(resource_error)?;
+    config
+        .replication_scrub
+        .validate(&config.resources, config.replication)
+        .map_err(resource_error)?;
+    let replication_control_required = config
+        .replication
+        .source_state_update_memory_upper_bound()
+        .map_err(resource_error)?
+        .max(
+            config
+                .replication
+                .retention_state_update_memory_upper_bound()
+                .map_err(resource_error)?,
+        );
+    if config.replication_control_memory_hard_bytes < replication_control_required {
+        return Err(Error::InvalidInput(
+            "replication control memory cannot hold one atomic source or retention update".into(),
+        ));
+    }
+    let replication_transfer_required =
+        replication::minimum_transfer_memory_bytes(config.replication).map_err(resource_error)?;
+    if config.replication_transfer_memory_hard_bytes < replication_transfer_required {
+        return Err(Error::InvalidInput(
+            "replication transfer memory cannot hold one maximum manifest or encoded page".into(),
+        ));
+    }
+    if !(1..=1_024).contains(&config.replication_transfer_max_concurrent_requests) {
+        return Err(Error::InvalidInput(
+            "replication transfer concurrency must be between 1 and 1024".into(),
+        ));
+    }
+    config
+        .projection_migration
+        .validate(&config.resources)
+        .map_err(resource_error)?;
+    codec_resources::validate_columnar_read_memory_resource_config(config)?;
+    codec_resources::validate_page_codec_resource_config(config)?;
+    Ok(OpenValidation {
+        ordered_identity_provider,
+        recovery_proof_memory_limit,
+    })
 }
 
 pub(super) fn check_deadline(deadline: Option<Deadline>) -> Result<()> {
@@ -191,6 +350,57 @@ mod tests {
     use cognivium_index_api::{IndexStatistics, IndexWatermark};
 
     use super::*;
+
+    #[test]
+    fn index_reencryption_requires_writable_encrypted_profile() {
+        let mut config = DatabaseConfig::new("unused");
+        config.index_reencryption.enabled = true;
+        assert!(matches!(
+            validate_config(&config),
+            Err(Error::InvalidInput(_))
+        ));
+
+        config.encryption =
+            Some(DatabaseEncryptionConfig::new([1; 16], [2; 16], "test-active-key").unwrap());
+        config.access_mode = DatabaseAccessMode::ReadOnlyReplica;
+        assert!(matches!(
+            validate_config(&config),
+            Err(Error::InvalidInput(_))
+        ));
+
+        config.access_mode = DatabaseAccessMode::ReadWrite;
+        validate_config(&config).unwrap();
+
+        #[cfg(feature = "fault-injection")]
+        {
+            config.index_reencryption.enabled = false;
+            config.index_reencryption_faults = Some(Default::default());
+            assert!(matches!(
+                validate_config(&config),
+                Err(Error::InvalidInput(_))
+            ));
+        }
+    }
+
+    #[cfg(feature = "fault-injection")]
+    #[test]
+    fn key_dependency_audit_faults_require_encrypted_profile() {
+        let mut config = DatabaseConfig::new("unused");
+        config.key_dependency_audit_faults = Some(Default::default());
+        assert!(matches!(
+            validate_config(&config),
+            Err(Error::InvalidInput(_))
+        ));
+        config.encryption = Some(
+            crate::engine::DatabaseEncryptionConfig::new(
+                [1; 16],
+                [2; 16],
+                "kms://audit-fault-test",
+            )
+            .unwrap(),
+        );
+        validate_config(&config).unwrap();
+    }
 
     #[derive(Debug)]
     struct SlowScrubIndex {

@@ -14,8 +14,8 @@ use cognivium_replication_api::{
 use crate::{
     codec::codec_key,
     error,
+    export_sink::{PackageExportSink, PackageExportSinkFactory, PackageExportSinkLimits},
     format::{append_raw_record, encoded_page_descriptor, raw_record_length},
-    publication::StagedPackage,
     store::LocalPackageStore,
 };
 
@@ -125,6 +125,20 @@ impl RawExportPlan {
         )
     }
 
+    /// Logical exporter memory for one encoding; physical sink owners add
+    /// their independently bounded staging workspace to this value.
+    pub fn memory_upper_bound_for_encoding(
+        &self,
+        maximum_manifest_bytes: u64,
+        encoding: ReplicationExportEncoding,
+    ) -> Result<usize> {
+        self.memory_upper_bound_with_encoding(
+            maximum_manifest_bytes,
+            encoding,
+            &PageCodecRuntime::isolated_with_builtins(),
+        )
+    }
+
     pub fn memory_upper_bound_with_encoding(
         &self,
         maximum_manifest_bytes: u64,
@@ -164,7 +178,7 @@ impl RawExportPlan {
             .map_err(|_| plan_error("replication export memory exceeds the address space"))
     }
 
-    fn validate(&self, store: &LocalPackageStore) -> Result<()> {
+    fn validate(&self, limits: PackageExportSinkLimits) -> Result<()> {
         let records = self.record_count()?;
         validate_digest(&self.seed_digest, "seed")?;
         validate_digest(&self.previous_package_digest, "previous package")?;
@@ -173,7 +187,7 @@ impl RawExportPlan {
             || self.maximum_pages == 0
             || self.maximum_pages > MAX_REPLICATION_PAGES
             || self.maximum_payload_bytes == 0
-            || self.maximum_payload_bytes > store.config.max_export_payload_bytes
+            || self.maximum_payload_bytes > limits.maximum_payload_bytes()
         {
             return Err(plan_error("replication export limits are invalid"));
         }
@@ -189,12 +203,12 @@ impl RawExportPlan {
             .checked_mul(MANIFEST_PAGE_UPPER_BYTES)
             .and_then(|value| value.checked_add(MANIFEST_ENVELOPE_UPPER_BYTES))
             .ok_or_else(|| plan_error("replication export manifest bound overflows"))?;
-        if manifest_upper > store.config.max_manifest_bytes {
+        if manifest_upper > limits.maximum_manifest_bytes() {
             return Err(plan_error(
                 "replication export page count exceeds the manifest hard limit",
             ));
         }
-        self.memory_upper_bound(store.config.max_manifest_bytes)?;
+        self.memory_upper_bound(limits.maximum_manifest_bytes())?;
         Ok(())
     }
 }
@@ -230,9 +244,11 @@ impl RawExportReceipt {
 #[derive(Debug)]
 pub struct RawPackageExporter {
     plan: RawExportPlan,
-    stage: StagedPackage,
+    sink: Option<Box<dyn PackageExportSink>>,
     pages: Vec<ReplicationPage>,
     page: Vec<u8>,
+    payload_hasher: blake3::Hasher,
+    payload_bytes: u64,
     page_first: Option<u64>,
     page_last: Option<u64>,
     next_commit_seq: u64,
@@ -262,12 +278,29 @@ impl LocalPackageStore {
         memory: &SharedMemoryBudget,
         deadline: Deadline,
     ) -> Result<RawPackageExporter> {
+        RawPackageExporter::begin_with_sink_factory(plan, encoding, self, memory, deadline)
+    }
+}
+
+impl RawPackageExporter {
+    /// Starts a logical package export backed by an admitted physical sink.
+    ///
+    /// The factory is called only after deadline, logical limits, codec,
+    /// parent-memory admission and all common fallible allocations succeed.
+    pub fn begin_with_sink_factory(
+        plan: RawExportPlan,
+        encoding: ReplicationExportEncoding,
+        factory: &dyn PackageExportSinkFactory,
+        memory: &SharedMemoryBudget,
+        deadline: Deadline,
+    ) -> Result<Self> {
         deadline.check()?;
-        plan.validate(self)?;
+        let limits = factory.limits();
+        plan.validate(limits)?;
         let codec_runtime = PageCodecRuntime::isolated_with_builtins();
         let encoding = encoding.validate(&codec_runtime)?;
         let memory_bytes = plan.memory_upper_bound_with_encoding(
-            self.config.max_manifest_bytes,
+            limits.maximum_manifest_bytes(),
             encoding,
             &codec_runtime,
         )?;
@@ -282,11 +315,6 @@ impl LocalPackageStore {
         let mut page = Vec::new();
         page.try_reserve_exact(initial_page_bytes)
             .map_err(|_| allocation_error("replication page buffer allocation failed"))?;
-        let stage = StagedPackage::create(
-            self.clone(),
-            plan.maximum_payload_bytes,
-            self.config.max_manifest_bytes,
-        )?;
         let next_commit_seq = plan.first_commit_seq;
         let encoders = if encoding.codec == ReplicationCodec::Raw {
             None
@@ -306,11 +334,14 @@ impl LocalPackageStore {
             encoders.prepare(codec_key(encoding.codec), page_bytes)?;
             Some(encoders)
         };
+        let sink = factory.begin_export_sink(&plan)?;
         Ok(RawPackageExporter {
             plan,
-            stage,
+            sink: Some(sink),
             pages,
             page,
+            payload_hasher: blake3::Hasher::new(),
+            payload_bytes: 0,
             page_first: None,
             page_last: None,
             next_commit_seq,
@@ -323,9 +354,7 @@ impl LocalPackageStore {
             _memory: reservation,
         })
     }
-}
 
-impl RawPackageExporter {
     pub fn push(&mut self, commit_seq: u64, payload: &[u8]) -> Result<()> {
         if self.poisoned {
             return Err(export_error(
@@ -372,8 +401,9 @@ impl RawPackageExporter {
             ));
         }
         self.flush_page()?;
-        let payload_bytes = self.stage.written_bytes();
-        let payload_digest = self.stage.payload_digest();
+        let payload_bytes = self.payload_bytes;
+        let payload_digest =
+            Digest::from_blake3_bytes(*self.payload_hasher.clone().finalize().as_bytes());
         let mut batch = ReplicationBatch {
             format_version: REPLICATION_FORMAT_VERSION,
             lineage_id: self.plan.lineage_id.clone(),
@@ -391,7 +421,10 @@ impl RawPackageExporter {
         };
         batch.package_digest = batch.canonical_digest();
         batch.validate()?;
-        self.stage.publish(&batch)?;
+        self.sink
+            .take()
+            .ok_or_else(|| corrupt_exporter("replication export sink is unavailable"))?
+            .publish(&batch)?;
         Ok(batch)
     }
 
@@ -442,14 +475,14 @@ impl RawPackageExporter {
         }
         let ordinal = u32::try_from(self.pages.len())
             .map_err(|_| plan_error("replication page ordinal overflows"))?;
-        let compressed = self.encode_current_page()?;
+        let (compressed, compression_attempted) = self.encode_current_page()?;
         let (encoded, codec) = match compressed.as_deref() {
             Some(encoded) => (encoded, self.encoding.codec),
             None => (self.page.as_slice(), ReplicationCodec::Raw),
         };
         let descriptor = encoded_page_descriptor(
             ordinal,
-            self.stage.written_bytes(),
+            self.payload_bytes,
             self.page_first
                 .ok_or_else(|| plan_error("replication page has no first record"))?,
             self.page_last
@@ -458,7 +491,26 @@ impl RawPackageExporter {
             &self.page,
             codec,
         )?;
-        self.stage.write(encoded)?;
+        let next_payload_bytes = self
+            .payload_bytes
+            .checked_add(encoded.len() as u64)
+            .filter(|next| *next <= self.plan.maximum_payload_bytes)
+            .ok_or_else(|| {
+                export_error(
+                    "REPLICATION_PAYLOAD_LIMIT",
+                    "replication payload exceeds its admitted export bound",
+                )
+            })?;
+        self.sink
+            .as_mut()
+            .ok_or_else(|| corrupt_exporter("replication export sink is unavailable"))?
+            .write_page(&descriptor, encoded)?;
+        self.payload_hasher.update(encoded);
+        self.payload_bytes = next_payload_bytes;
+        if compression_attempted {
+            self.codec_stats.compression_attempts =
+                self.codec_stats.compression_attempts.saturating_add(1);
+        }
         self.codec_stats.decoded_bytes = self
             .codec_stats
             .decoded_bytes
@@ -481,9 +533,9 @@ impl RawPackageExporter {
         Ok(())
     }
 
-    fn encode_current_page(&mut self) -> Result<Option<Vec<u8>>> {
+    fn encode_current_page(&mut self) -> Result<(Option<Vec<u8>>, bool)> {
         if self.encoding.codec == ReplicationCodec::Raw {
-            return Ok(None);
+            return Ok((None, false));
         }
         let encoders = self
             .encoders
@@ -494,10 +546,8 @@ impl RawPackageExporter {
             .compression_probe(self.encoding.compression_probe)
             .ok_or_else(|| plan_error("replication compression probe is unavailable"))?;
         if !probe.should_attempt(&self.page) {
-            return Ok(None);
+            return Ok((None, false));
         }
-        self.codec_stats.compression_attempts =
-            self.codec_stats.compression_attempts.saturating_add(1);
         let key: PageCodecKey = codec_key(self.encoding.codec);
         let bound = encoders
             .runtime()
@@ -513,9 +563,9 @@ impl RawPackageExporter {
         let maximum_retained =
             10_000usize - usize::from(self.encoding.minimum_savings_basis_points);
         if encoded.len() >= self.page.len() || retained_basis_points > maximum_retained {
-            return Ok(None);
+            return Ok((None, true));
         }
-        Ok(Some(encoded))
+        Ok((Some(encoded), true))
     }
 }
 
@@ -551,6 +601,10 @@ fn allocation_error(message: &str) -> StableError {
     }
 }
 
+fn corrupt_exporter(message: &str) -> StableError {
+    export_error("REPLICATION_EXPORT_STATE", message)
+}
+
 #[cfg(test)]
 mod target_page_tests {
     use super::*;
@@ -577,8 +631,8 @@ mod target_page_tests {
             maximum_pages: 2,
             maximum_payload_bytes: u64::from(MAX_REPLICATION_PAGE_BYTES) * 2,
         };
-        assert!(plan.validate(&store).is_ok());
+        assert!(plan.validate(store.limits()).is_ok());
         plan.target_page_bytes = MAX_REPLICATION_PAGE_BYTES + 1;
-        assert!(plan.validate(&store).is_err());
+        assert!(plan.validate(store.limits()).is_err());
     }
 }

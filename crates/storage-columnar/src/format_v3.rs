@@ -1,3 +1,5 @@
+#[cfg(test)]
+use crate::model::GroupMetadata;
 use std::io::{IoSlice, Read, Seek, SeekFrom, Write};
 use std::ops::Range;
 use std::sync::Arc;
@@ -8,7 +10,7 @@ use cognivium_types::CommitSeq;
 
 use crate::codec::{
     AUTHORITY_COLUMN_COUNT, ParsedSegment, decode_authority_columns, decoded_rows_estimate,
-    encode_authority_columns, homogeneous_put_type,
+    encode_authority_columns,
 };
 use crate::codec_usage::{PayloadCodecUsage, to_u64 as usage_u64};
 use crate::column_codec::{
@@ -17,8 +19,8 @@ use crate::column_codec::{
     ColumnCodecCapability, ColumnCodecRegistry,
 };
 use crate::model::{
-    ColumnarLimits, GroupMetadata, GroupStorage, PayloadCompression, PhysicalRow, RowOperation,
-    V3ColumnLocation, V3GroupLayout, V3PayloadPage,
+    ColumnarLimits, GroupStorage, PayloadCompression, PhysicalRow, RowOperation, V3ColumnLocation,
+    V3GroupLayout, V3PayloadPage,
 };
 #[cfg(test)]
 use crate::payload_codec::{PAGE_CODEC_LZ4, PAGE_CODEC_VERSION, PAGE_CODEC_ZSTD, decode_checked};
@@ -58,6 +60,8 @@ const GROUP_COALESCE_BYTES: usize = 128 * 1024;
 pub(crate) const TYPED_PACK_COLUMN_ID: u16 = 11;
 pub(crate) const TYPED_STATISTICS_COLUMN_ID: u16 = 12;
 const MAX_TYPED_FIELDS_PER_GROUP: usize = 256;
+#[cfg(test)]
+mod adjacent_bench;
 mod deferred;
 #[cfg(test)]
 mod filter_tests;
@@ -123,13 +127,16 @@ pub(crate) struct FinishedSegment<S> {
     pub crc32: u32,
 }
 
-#[derive(Debug)]
-struct ParsedBlock {
-    metadata: GroupMetadata,
-    rows: Vec<PhysicalRow>,
-    payload_codec_usage: PayloadCodecUsage,
-}
+mod read_block;
+#[cfg(feature = "metadata-tail")]
+mod tail_copy;
+pub(crate) use read_block::decode_rows;
+#[cfg(test)]
+use read_block::{decode_group, parse_block};
+#[cfg(feature = "metadata-tail")]
+pub(crate) use tail_copy::encode_group_into_tail;
 
+#[cfg(not(feature = "metadata-tail"))]
 pub(crate) fn source_is_v3(
     source: &dyn ByteSource,
     region: &Range<u64>,
@@ -936,12 +943,12 @@ pub(crate) fn parse_source(
         return Err(corrupt("segment directory is invalid"));
     }
 
-    let mut groups = Vec::with_capacity(group_count);
+    let mut groups = crate::fence_directory::GroupDirectoryBuilder::new(group_count, Some(memory))?;
     let mut total_payload = 0usize;
     let mut decoded_estimated_bytes = 0usize;
     let mut expected_offset = HEADER_LEN;
     let mut expected_first_row = 0usize;
-    let mut previous_last = None;
+    let mut previous_last = crate::parse_memory::PreviousKey::default();
     let mut payload_codec_usage = PayloadCodecUsage::default();
     let mut content_hasher = blake3::Hasher::new();
     let mut file_hasher = blake3::Hasher::new();
@@ -974,27 +981,35 @@ pub(crate) fn parse_source(
         content_hasher.update(&block);
         file_hasher.update(&block);
         file_crc.update(&block);
-        let parsed = parse_block(&block, limits, codecs, offset, first_row, Some(memory))?;
-        if parsed.metadata.row_count != declared_rows
+        let mut parsed = read_block::parse_admitted(
+            &block,
+            limits,
+            codecs,
+            offset,
+            first_row,
+            crate::parse_memory::ParseAdmission::source(memory, &mut groups),
+        )?;
+        if parsed
+            .metadata
+            .as_ref()
+            .expect("source metadata")
+            .row_count()
+            != declared_rows
             || read_u32_at(&block, block.len() - 8)? != declared_crc
         {
             return Err(corrupt("row group does not match directory"));
         }
         if let Some(first) = parsed.rows.first() {
             let first_key = (first.resource_id.as_str(), first.commit_seq);
-            if previous_last
-                .as_ref()
-                .is_some_and(|(id, commit): &(String, CommitSeq)| {
-                    (id.as_str(), *commit) >= first_key
-                })
-            {
+            if !previous_last.precedes(first_key.0, first_key.1) {
                 return Err(corrupt("segment MVCC rows are not strictly ordered"));
             }
         }
-        previous_last = parsed
-            .rows
-            .last()
-            .map(|row| (row.resource_id.as_str().to_owned(), row.commit_seq));
+        if index + 1 < group_count
+            && let Some(row) = parsed.rows.last()
+        {
+            previous_last.update(row.resource_id.as_str(), row.commit_seq, memory)?;
+        }
         total_payload = parsed.rows.iter().try_fold(total_payload, |bytes, row| {
             bytes
                 .checked_add(row.payload.len())
@@ -1011,8 +1026,9 @@ pub(crate) fn parse_source(
         expected_first_row = expected_first_row
             .checked_add(declared_rows)
             .ok_or_else(|| corrupt("row count overflow"))?;
-        groups.push(parsed.metadata);
+        groups.push_parsed(parsed.take_source_metadata()?)?;
     }
+    let groups = groups.finish()?;
     if expected_offset != directory_offset || expected_first_row != row_count {
         return Err(corrupt("row groups do not cover the declared segment"));
     }
@@ -1053,331 +1069,11 @@ pub(crate) fn parse_source(
     })
 }
 
+#[cfg(feature = "metadata-tail")]
+pub(crate) use deferred::tail::parse_group as parse_tail_group;
 pub(crate) use deferred::{DeferredParseUsage, parse_source_deferred};
-
-pub(crate) fn decode_group(
-    block: &[u8],
-    limits: &ColumnarLimits,
-    codecs: &ColumnCodecRegistry,
-    absolute_offset: usize,
-    first_row: usize,
-    memory: Option<&ReadMemoryPool>,
-) -> Result<(GroupMetadata, Vec<PhysicalRow>, PayloadCodecUsage)> {
-    let parsed = parse_block(block, limits, codecs, absolute_offset, first_row, memory)?;
-    Ok((parsed.metadata, parsed.rows, parsed.payload_codec_usage))
-}
-
-fn parse_block(
-    block: &[u8],
-    limits: &ColumnarLimits,
-    codecs: &ColumnCodecRegistry,
-    absolute_offset: usize,
-    first_row: usize,
-    memory: Option<&ReadMemoryPool>,
-) -> Result<ParsedBlock> {
-    let metadata_prefix_bytes = validate_group_header(block, block.len(), limits)?;
-    let row_count = to_usize(read_u32_at(block, 20)?.into())?;
-    if row_count == 0 || row_count > limits.row_group_rows {
-        return Err(corrupt("v3 row group row count is invalid"));
-    }
-    let column_count = to_usize(read_u32_at(block, 24)?.into())?;
-    if column_count < AUTHORITY_COLUMN_COUNT || column_count > limits.max_columns_per_group {
-        return Err(limit("v3 row group column count exceeds configured limits"));
-    }
-    let descriptor_len = to_usize(read_u32_at(block, 28)?.into())?;
-    if descriptor_len
-        != column_count
-            .checked_mul(COLUMN_DESCRIPTOR_LEN)
-            .ok_or_else(|| corrupt("v3 descriptor length overflow"))?
-        || to_usize(read_u64_at(block, 48)?)? != block.len()
-    {
-        return Err(corrupt("v3 row group descriptor length is invalid"));
-    }
-    let min_commit = CommitSeq(read_u64_at(block, 32)?);
-    let max_commit = CommitSeq(read_u64_at(block, 40)?);
-    if min_commit > max_commit {
-        return Err(corrupt("v3 row group commit range is invalid"));
-    }
-    let footer_start = block
-        .len()
-        .checked_sub(BLOCK_FOOTER_LEN)
-        .ok_or_else(|| corrupt("v3 row group footer is truncated"))?;
-    let footer = &block[footer_start..];
-    let descriptors_end = BLOCK_HEADER_LEN
-        .checked_add(descriptor_len)
-        .ok_or_else(|| corrupt("v3 descriptor range overflow"))?;
-    let descriptors = block
-        .get(BLOCK_HEADER_LEN..descriptors_end)
-        .ok_or_else(|| corrupt("v3 descriptors are truncated"))?;
-    if footer.get(..8) != Some(BLOCK_FOOTER_MAGIC.as_slice())
-        || to_usize(read_u64_at(footer, 8)?)? != block.len()
-        || footer.get(16..48) != Some(blake3::hash(descriptors).as_bytes())
-        || read_u32_at(footer, 48)? != cognivium_common::checksum::hash(&block[..footer_start])
-        || read_u32_at(footer, 52)? != cognivium_common::checksum::hash(&footer[..52])
-    {
-        return Err(corrupt("v3 row group footer or checksum is invalid"));
-    }
-
-    let mut locations = Vec::with_capacity(column_count);
-    let mut expected_offset = descriptors_end;
-    let mut previous_column_id = 0u16;
-    for index in 0..column_count {
-        let base = index * COLUMN_DESCRIPTOR_LEN;
-        let column_id = read_u16_at(descriptors, base)?;
-        let codec_id = read_u16_at(descriptors, base + 2)?;
-        let flags = read_u32_at(descriptors, base + 4)?;
-        let start = to_usize(read_u64_at(descriptors, base + 8)?)?;
-        let length = to_usize(read_u64_at(descriptors, base + 16)?)?;
-        let logical_values = to_usize(read_u64_at(descriptors, base + 24)?)?;
-        let logical_bytes = to_usize(read_u64_at(descriptors, base + 32)?)?;
-        let crc32 = read_u32_at(descriptors, base + 40)?;
-        let reserved = read_u32_at(descriptors, base + 44)?;
-        if column_id == 0
-            || column_id <= previous_column_id
-            || flags & !KNOWN_COLUMN_FLAGS != 0
-            || start != expected_offset
-            || length > limits.max_column_bytes
-            || logical_values != row_count
-            || reserved != 0
-        {
-            return Err(corrupt("v3 column descriptor is non-canonical"));
-        }
-        if index < AUTHORITY_COLUMN_COUNT {
-            let expected_flags = REQUIRED_COLUMN_FLAG
-                | if index == AUTHORITY_COLUMN_COUNT - 1 {
-                    PAGED_COLUMN_FLAG
-                } else {
-                    0
-                };
-            if usize::from(column_id) != index + 1
-                || codec_id != AUTHORITY_CODECS[index]
-                || flags != expected_flags
-            {
-                return Err(StableError::new(
-                    "INCOMPATIBLE_FORMAT",
-                    "v3 authority column or codec is unsupported",
-                ));
-            }
-            codecs.require(codec_id, AUTHORITY_CAPABILITIES[index])?;
-        } else {
-            if flags & REQUIRED_COLUMN_FLAG != 0 {
-                return Err(StableError::new(
-                    "INCOMPATIBLE_FORMAT",
-                    format!("required v3 column {column_id} is not supported"),
-                ));
-            }
-            if flags & PAGED_COLUMN_FLAG != 0 {
-                return Err(StableError::new(
-                    "INCOMPATIBLE_FORMAT",
-                    "unknown paged v3 column is not supported",
-                ));
-            }
-            if let Some(codec) = codecs.codec(codec_id) {
-                codec.validate_parameters(&[])?;
-            }
-        }
-        let end = start
-            .checked_add(length)
-            .filter(|end| *end <= footer_start)
-            .ok_or_else(|| corrupt("v3 column range is invalid"))?;
-        locations.push(V3ColumnLocation {
-            column_id,
-            codec_id,
-            flags,
-            range: absolute_offset + start..absolute_offset + end,
-            logical_values,
-            logical_bytes,
-            crc32,
-        });
-        expected_offset = end;
-        previous_column_id = column_id;
-    }
-    if expected_offset != footer_start {
-        return Err(corrupt("v3 columns do not cover the row group"));
-    }
-
-    let mut typed_pack = None;
-    let mut typed_statistics = None;
-    let mut typed_decode_memory = None;
-    let mut typed_statistics_memory = None;
-    for location in &locations[AUTHORITY_COLUMN_COUNT..] {
-        let relative = location.range.start - absolute_offset..location.range.end - absolute_offset;
-        let bytes = block
-            .get(relative)
-            .ok_or_else(|| corrupt("v3 optional column is truncated"))?;
-        if cognivium_common::checksum::hash(bytes) != location.crc32 {
-            return Err(corrupt("v3 optional column checksum is invalid"));
-        }
-        if location.column_id == TYPED_PACK_COLUMN_ID {
-            if location.codec_id != CODEC_TYPED_PROJECTION_PACK {
-                return Err(StableError::new(
-                    "INCOMPATIBLE_FORMAT",
-                    "typed projection pack uses an unsupported codec",
-                ));
-            }
-            let decoded_bound = crate::typed::projection_pack_decode_memory_bound(
-                bytes,
-                row_count,
-                MAX_TYPED_FIELDS_PER_GROUP,
-                limits.max_column_bytes,
-            )?;
-            typed_decode_memory = memory
-                .map(|memory| memory.reserve_lazy_decode(decoded_bound))
-                .transpose()?;
-            let decoded = crate::typed::decode_projection_pack(
-                bytes,
-                row_count,
-                MAX_TYPED_FIELDS_PER_GROUP,
-                limits.max_column_bytes,
-            )?;
-            if decoded.rows != row_count {
-                return Err(corrupt("typed projection pack row count is inconsistent"));
-            }
-            typed_pack = Some(decoded);
-        } else if location.column_id == TYPED_STATISTICS_COLUMN_ID {
-            if location.codec_id != CODEC_TYPED_STATISTICS {
-                return Err(StableError::new(
-                    "INCOMPATIBLE_FORMAT",
-                    "typed statistics use an unsupported codec",
-                ));
-            }
-            let decoded_bound = crate::typed::projection_statistics_decode_memory_bound(
-                bytes,
-                MAX_TYPED_FIELDS_PER_GROUP,
-                limits.max_column_bytes,
-            )?;
-            typed_statistics_memory = memory
-                .map(|memory| memory.reserve_lazy_decode(decoded_bound))
-                .transpose()?;
-            typed_statistics = Some(crate::typed::decode_projection_statistics(
-                bytes,
-                row_count,
-                MAX_TYPED_FIELDS_PER_GROUP,
-                limits.max_column_bytes,
-            )?);
-        }
-    }
-
-    let mut column_slices = [&[][..]; AUTHORITY_COLUMN_COUNT - 1];
-    for (index, location) in locations[..8].iter().enumerate() {
-        let relative = location.range.start - absolute_offset..location.range.end - absolute_offset;
-        let bytes = block
-            .get(relative)
-            .ok_or_else(|| corrupt("v3 authority column is truncated"))?;
-        if cognivium_common::checksum::hash(bytes) != location.crc32 {
-            return Err(corrupt("v3 authority column checksum is invalid"));
-        }
-        column_slices[index] = bytes;
-    }
-    let payload_location = &locations[8];
-    let payload_relative = payload_location.range.start - absolute_offset
-        ..payload_location.range.end - absolute_offset;
-    let payload_column = block
-        .get(payload_relative)
-        .ok_or_else(|| corrupt("v3 payload column is truncated"))?;
-    let (pages, directory_len, payload, payload_codec_usage) = parse_payload_pages(
-        payload_column,
-        payload_location.range.start,
-        payload_location.logical_bytes,
-        limits,
-        codecs,
-    )?;
-    if cognivium_common::checksum::hash(&payload_column[..directory_len]) != payload_location.crc32
-    {
-        return Err(corrupt("v3 payload directory checksum is invalid"));
-    }
-    validate_metadata_prefix(
-        metadata_prefix_bytes,
-        payload_location
-            .range
-            .start
-            .checked_sub(absolute_offset)
-            .and_then(|start| start.checked_add(directory_len))
-            .ok_or_else(|| corrupt("v3 metadata prefix length overflow"))?,
-    )?;
-    let columns = [
-        column_slices[0],
-        column_slices[1],
-        column_slices[2],
-        column_slices[3],
-        column_slices[4],
-        column_slices[5],
-        column_slices[6],
-        column_slices[7],
-        payload.as_slice(),
-    ];
-    let rows = decode_authority_columns(columns, row_count, limits)?;
-    if let Some(pack) = typed_pack.as_ref() {
-        validate_registered_typed_pack(pack, &rows, codecs)?;
-        if let Some(statistics) = typed_statistics.as_ref() {
-            crate::typed::validate_statistics_against_pack(statistics, pack)?;
-        }
-    } else if typed_statistics.is_some() {
-        return Err(corrupt("typed statistics exist without a typed value pack"));
-    }
-    drop(typed_decode_memory);
-    drop(typed_statistics_memory);
-    let membership_digest =
-        crate::point_filter::verify(block, absolute_offset, &locations, &rows, codecs)?;
-    let actual_min = rows
-        .iter()
-        .map(|row| row.commit_seq)
-        .min()
-        .unwrap_or_default();
-    let actual_max = rows
-        .iter()
-        .map(|row| row.commit_seq)
-        .max()
-        .unwrap_or_default();
-    if actual_min != min_commit || actual_max != max_commit {
-        return Err(corrupt("v3 row group commit range is inconsistent"));
-    }
-    let homogeneous_put_type = homogeneous_put_type(&rows);
-    let source_schema_summary = crate::source_schema_summary::SourceSchemaSummary::from_rows(&rows);
-    let unique_resource_ids = rows
-        .windows(2)
-        .all(|pair| pair[0].resource_id != pair[1].resource_id);
-    let decoded_estimated_bytes = decoded_rows_estimate(&rows)?;
-    if decoded_estimated_bytes > limits.max_decoded_row_group_bytes {
-        return Err(limit(
-            "decoded v3 row group exceeds configured memory maximum",
-        ));
-    }
-    Ok(ParsedBlock {
-        metadata: GroupMetadata {
-            offset: absolute_offset,
-            length: block.len(),
-            first_row,
-            row_count,
-            decoded_estimated_bytes,
-            min_commit,
-            max_commit,
-            min_id: rows
-                .first()
-                .expect("non-empty checked")
-                .resource_id
-                .as_str()
-                .into(),
-            max_id: rows
-                .last()
-                .expect("non-empty checked")
-                .resource_id
-                .as_str()
-                .into(),
-            unique_resource_ids,
-            homogeneous_put_type,
-            source_schema_summary,
-            storage: GroupStorage::V3(Arc::new(V3GroupLayout {
-                columns: Arc::from(locations),
-                payload_pages: Arc::from(pages),
-                payload_logical_bytes: payload.len(),
-                membership_digest,
-            })),
-        },
-        rows,
-        payload_codec_usage,
-    })
-}
+#[cfg(feature = "metadata-tail")]
+pub(crate) use read_block::parse_admitted as parse_tail_block;
 
 fn validate_registered_typed_pack(
     pack: &crate::typed::DecodedProjectionPack,
@@ -1532,13 +1228,41 @@ fn group_header_crc(header: &[u8], minor: u16) -> Result<u32> {
     Ok(crc.finalize())
 }
 
+#[cfg(test)]
 fn parse_payload_pages(
+    bytes: &[u8],
+    start: usize,
+    logical: usize,
+    limits: &ColumnarLimits,
+    codecs: &ColumnCodecRegistry,
+    memory: Option<&ReadMemoryPool>,
+) -> Result<(
+    Arc<crate::page_directory::PageDirectory>,
+    usize,
+    Vec<u8>,
+    PayloadCodecUsage,
+)> {
+    let (pages, directory, payload, usage) =
+        parse_payload_pages_admitted(bytes, start, logical, limits, codecs, memory, true)?;
+    Ok((pages.expect("fixture directory"), directory, payload, usage))
+}
+
+type ParsedPayload = (
+    Option<Arc<crate::page_directory::PageDirectory>>,
+    usize,
+    Vec<u8>,
+    PayloadCodecUsage,
+);
+
+fn parse_payload_pages_admitted(
     bytes: &[u8],
     absolute_column_start: usize,
     expected_logical_bytes: usize,
     limits: &ColumnarLimits,
     codecs: &ColumnCodecRegistry,
-) -> Result<(Vec<V3PayloadPage>, usize, Vec<u8>, PayloadCodecUsage)> {
+    memory: Option<&ReadMemoryPool>,
+    keep_directory: bool,
+) -> Result<ParsedPayload> {
     if bytes.len() < PAGE_HEADER_LEN || bytes.get(..8) != Some(PAGE_MAGIC.as_slice()) {
         return Err(corrupt("v3 payload page directory is truncated"));
     }
@@ -1562,10 +1286,13 @@ fn parse_payload_pages(
     {
         return Err(corrupt("v3 payload page header is invalid"));
     }
-    let mut pages = Vec::new();
-    pages
-        .try_reserve_exact(page_count)
-        .map_err(|_| limit("v3 payload page metadata exceeds address space"))?;
+    let mut pages = if keep_directory {
+        Some(crate::page_directory::PageDirectoryBuilder::new(
+            page_count, memory,
+        )?)
+    } else {
+        None
+    };
     let mut decoded_payload = Vec::new();
     decoded_payload
         .try_reserve_exact(logical_bytes)
@@ -1615,15 +1342,17 @@ fn parse_payload_pages(
             &mut usage,
         )?;
         decoded_payload.extend_from_slice(&decoded);
-        pages.push(V3PayloadPage {
-            logical_range: logical_start..logical_end,
-            physical_range: absolute_column_start + physical_start
-                ..absolute_column_start + physical_end,
-            encoded_crc32,
-            decoded_crc32,
-            codec_id,
-            codec_version,
-        });
+        if let Some(pages) = &mut pages {
+            pages.push(V3PayloadPage {
+                logical_range: logical_start..logical_end,
+                physical_range: absolute_column_start + physical_start
+                    ..absolute_column_start + physical_end,
+                encoded_crc32,
+                decoded_crc32,
+                codec_id,
+                codec_version,
+            })?;
+        }
         expected_logical = logical_end;
         expected_physical = physical_end;
     }
@@ -1631,7 +1360,12 @@ fn parse_payload_pages(
         return Err(corrupt("v3 payload pages do not cover the column"));
     }
     debug_assert!(usage.invariants_hold());
-    Ok((pages, directory_len, decoded_payload, usage))
+    Ok((
+        pages.map(|p| p.finish()).transpose()?,
+        directory_len,
+        decoded_payload,
+        usage,
+    ))
 }
 
 pub(crate) fn read_lazy_metadata_columns(
@@ -1644,20 +1378,9 @@ pub(crate) fn read_lazy_metadata_columns(
 ) -> Result<[Vec<u8>; AUTHORITY_COLUMN_COUNT - 1]> {
     let mut columns: [Vec<u8>; AUTHORITY_COLUMN_COUNT - 1] = Default::default();
     let locations = &layout.columns[..AUTHORITY_COLUMN_COUNT - 1];
-    let extent_start = locations
-        .first()
-        .ok_or_else(|| corrupt("v3 authority column directory is empty"))?
-        .range
-        .start;
-    let extent_end = locations
-        .last()
-        .ok_or_else(|| corrupt("v3 authority column directory is empty"))?
-        .range
-        .end;
-    let extent_len = extent_end
-        .checked_sub(extent_start)
-        .filter(|length| *length <= limits.max_row_group_bytes)
-        .ok_or_else(|| limit("v3 authority metadata extent exceeds configured maximum"))?;
+    let extent = lazy_authority_metadata_range(layout, limits)?;
+    let extent_start = extent.start;
+    let extent_len = extent.len();
     let source_start = region_start
         .checked_add(to_u64(extent_start)?)
         .ok_or_else(|| corrupt("v3 authority metadata source offset overflow"))?;
@@ -1696,6 +1419,31 @@ pub(crate) fn read_lazy_metadata_columns(
         columns[index].extend_from_slice(bytes);
     }
     Ok(columns)
+}
+
+pub(crate) fn lazy_authority_metadata_range(
+    layout: &V3GroupLayout,
+    limits: &ColumnarLimits,
+) -> Result<Range<usize>> {
+    let locations = layout
+        .columns
+        .get(..AUTHORITY_COLUMN_COUNT - 1)
+        .ok_or_else(|| corrupt("v3 authority column directory is truncated"))?;
+    let extent_start = locations
+        .first()
+        .ok_or_else(|| corrupt("v3 authority column directory is empty"))?
+        .range
+        .start;
+    let extent_end = locations
+        .last()
+        .ok_or_else(|| corrupt("v3 authority column directory is empty"))?
+        .range
+        .end;
+    extent_end
+        .checked_sub(extent_start)
+        .filter(|length| *length <= limits.max_row_group_bytes)
+        .map(|_| extent_start..extent_end)
+        .ok_or_else(|| limit("v3 authority metadata extent exceeds configured maximum"))
 }
 
 fn paged_directory_len(bytes: &[u8], limits: &ColumnarLimits) -> Result<usize> {
@@ -2341,7 +2089,9 @@ mod tests {
         .unwrap();
         let after_rejection_open = rejection_source.usage();
         let available = pack_bytes + decode_bytes - 1;
-        let competing = parent.reserve(parent_limit - available).unwrap();
+        let competing = parent
+            .reserve(parent.available_bytes() - available)
+            .unwrap();
         let error = rejection_reader
             .read_typed_physical_column(&selection)
             .unwrap_err();
@@ -2356,6 +2106,7 @@ mod tests {
             pack_bytes as u64
         );
         drop(competing);
+        drop(rejection_reader);
         assert_eq!(parent.usage().used, 0);
 
         // Mutating an unrequested extent does not force unrelated field I/O,
@@ -2472,7 +2223,15 @@ mod tests {
         )
         .unwrap();
         assert_eq!(parsed.rows, rows);
-        assert_eq!(parsed.metadata.storage.v3_column_count(), Some(10));
+        assert_eq!(
+            parsed
+                .metadata
+                .as_ref()
+                .unwrap()
+                .storage()
+                .v3_column_count(),
+            Some(10)
+        );
 
         let mut columns = encoded_authority_columns(&rows, &limits, &codecs).unwrap();
         columns.push(EncodedColumn {
@@ -2571,7 +2330,7 @@ mod tests {
         );
         assert!(first.len() < payload.len() / 4);
         let (pages, directory_len, decoded, usage) =
-            parse_payload_pages(&first, 7_000, payload.len(), &limits, &codecs).unwrap();
+            parse_payload_pages(&first, 7_000, payload.len(), &limits, &codecs, None).unwrap();
         assert_eq!(decoded, payload);
         assert_eq!(pages.len(), 4);
         assert!(pages.iter().all(|page| page.codec_id == PAGE_CODEC_ZSTD));
@@ -2606,7 +2365,7 @@ mod tests {
         );
         assert!(first.len() < payload.len() / 4);
         let (pages, directory_len, decoded, usage) =
-            parse_payload_pages(&first, 7_000, payload.len(), &limits, &codecs).unwrap();
+            parse_payload_pages(&first, 7_000, payload.len(), &limits, &codecs, None).unwrap();
         assert_eq!(decoded, payload);
         assert_eq!(pages.len(), 4);
         assert!(pages.iter().all(|page| page.codec_id == PAGE_CODEC_LZ4));
@@ -2776,7 +2535,7 @@ mod tests {
         let mut corrupt_encoded = encoded.clone();
         *corrupt_encoded.last_mut().unwrap() ^= 0x80;
         assert_eq!(
-            parse_payload_pages(&corrupt_encoded, 0, payload.len(), &limits, &codecs)
+            parse_payload_pages(&corrupt_encoded, 0, payload.len(), &limits, &codecs, None)
                 .unwrap_err()
                 .code,
             "COLUMNAR_CORRUPT"
@@ -2786,9 +2545,16 @@ mod tests {
         corrupt_decoded_crc[PAGE_HEADER_LEN + 36..PAGE_HEADER_LEN + 40]
             .copy_from_slice(&0u32.to_le_bytes());
         assert_eq!(
-            parse_payload_pages(&corrupt_decoded_crc, 0, payload.len(), &limits, &codecs,)
-                .unwrap_err()
-                .code,
+            parse_payload_pages(
+                &corrupt_decoded_crc,
+                0,
+                payload.len(),
+                &limits,
+                &codecs,
+                None
+            )
+            .unwrap_err()
+            .code,
             "COLUMNAR_CORRUPT"
         );
 

@@ -6,15 +6,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use super::authorization::{
     Action, AuthorizationDenial, AuthorizationMetrics, AuthorizationObservation,
     AuthorizationProvider, AuthorizedPrincipal, DenialReason, RequestSecurityContext,
-    SharedAuthorizer, current_time_millis, valid_credential_bytes,
+    SharedAuthorizer, current_time_millis,
 };
 use crate::error::Error;
 
 const MAX_ENTRIES: usize = 4_096;
-const MAX_KEY_BYTES: usize = 512;
 const MAX_ID_BYTES: usize = 128;
 const LEGACY_OWNER_CAPABILITIES: u64 = (1_u64 << 24) - 1;
-const ALL_CAPABILITIES: u64 = (1_u64 << 27) - 1;
+const ALL_CAPABILITIES: u64 = (1_u64 << 30) - 1;
 
 #[derive(Clone)]
 pub struct ApiKeys {
@@ -36,7 +35,7 @@ impl ApiKeys {
         self.provider.legacy_owner_entries
     }
 
-    pub(crate) fn authorizer(&self) -> SharedAuthorizer {
+    pub fn authorizer(&self) -> SharedAuthorizer {
         self.provider.clone()
     }
 
@@ -93,9 +92,7 @@ impl ApiKeys {
         context: &RequestSecurityContext,
     ) -> Result<AuthorizedPrincipal, Error> {
         self.provider.observe(AuthorizationObservation::Attempt);
-        if !(8..=MAX_KEY_BYTES).contains(&credential.len())
-            || !valid_credential_bytes(credential.as_bytes())
-        {
+        if cognivium_credentials::validate_static_key(credential.as_bytes()).is_err() {
             self.provider.observe(AuthorizationObservation::Denied(
                 DenialReason::InvalidCredential,
             ));
@@ -134,6 +131,9 @@ impl fmt::Debug for ApiKeys {
 }
 
 impl AuthorizationProvider for ApiKeys {
+    fn query_identity_epoch(&self) -> Option<[u8; 32]> {
+        self.provider.query_identity_epoch()
+    }
     fn authorize(
         &self,
         credential: &[u8],
@@ -266,12 +266,27 @@ impl StaticKeyProvider {
             forbidden: self.metrics.forbidden.load(Ordering::Relaxed),
             expired: self.metrics.expired.load(Ordering::Relaxed),
             constraint_denied: self.metrics.constraint_denied.load(Ordering::Relaxed),
+            unavailable: 0,
             configuration_generation: self.policy_generation,
+            configuration_reload_successes: 0,
+            configuration_reload_failures: 0,
+            configuration_available: true,
+            signature_verifications: 0,
+            signature_cache_hits: 0,
+            signature_verification_overloads: 0,
+            ..AuthorizationMetrics::default()
         }
     }
 }
 
 impl AuthorizationProvider for StaticKeyProvider {
+    fn query_identity_epoch(&self) -> Option<[u8; 32]> {
+        // This provider is immutable and the witness retains this exact Arc.
+        let mut hash = blake3::Hasher::new();
+        hash.update(b"cognivium.static-key.data-identity.v1\0");
+        hash.update(&self.policy_generation.to_le_bytes());
+        Some(*hash.finalize().as_bytes())
+    }
     fn authorize(
         &self,
         credential: &[u8],
@@ -311,7 +326,8 @@ impl AuthorizationProvider for StaticKeyProvider {
             entry.capabilities,
             self.policy_generation,
             context_digest(entry, context, self.policy_generation),
-        ))
+        )
+        .with_credential_expiry(entry.expires_at_ms))
     }
 
     fn policy_generation(&self) -> u64 {
@@ -329,6 +345,7 @@ impl AuthorizationProvider for StaticKeyProvider {
                 increment(&self.metrics.authenticated);
                 increment(&self.metrics.authorized);
             }
+            AuthorizationObservation::Denied(DenialReason::ProviderUnavailable) => {}
             AuthorizationObservation::Denied(reason) if reason.is_unauthorized() => {
                 increment(&self.metrics.unauthorized);
             }
@@ -479,6 +496,7 @@ fn parse_roles(value: &str) -> Result<u64, Error> {
                     | Action::MemoryManage.bit()
                     | Action::IndexRead.bit()
                     | Action::IndexManage.bit()
+                    | Action::SecurityPolicyManage.bit()
             }
             "deletion_governor" => Action::DeletionGovern.bit(),
             "replica" => Action::ReplicationRead.bit(),
@@ -557,7 +575,7 @@ fn parse_u64(name: &str, value: &str) -> Result<u64, Error> {
 }
 
 fn validate_key(key: &str) -> Result<(), Error> {
-    if !(8..=MAX_KEY_BYTES).contains(&key.len()) || !valid_credential_bytes(key.as_bytes()) {
+    if cognivium_credentials::validate_static_key(key.as_bytes()).is_err() {
         return Err(invalid(
             "API keys require 8 to 512 token-safe ASCII characters",
         ));
@@ -785,6 +803,28 @@ mod tests {
         );
         assert_eq!(
             keys.authorize(b"writer-key", &request, current_time_millis())
+                .unwrap_err()
+                .reason,
+            DenialReason::CapabilityDenied
+        );
+    }
+
+    #[test]
+    fn security_policy_management_is_operator_owner_or_explicit_not_legacy() {
+        let keys = ApiKeys::parse(
+            "legacy-key=tenant-a,operator-key=tenant-a|roles=operator,owner-key=tenant-a|roles=owner,explicit-key=tenant-a|allow=security.policy.manage",
+        )
+        .unwrap();
+        let request = context(Action::SecurityPolicyManage);
+        for key in [
+            b"operator-key".as_slice(),
+            b"owner-key".as_slice(),
+            b"explicit-key".as_slice(),
+        ] {
+            assert!(keys.authorize(key, &request, current_time_millis()).is_ok());
+        }
+        assert_eq!(
+            keys.authorize(b"legacy-key", &request, current_time_millis())
                 .unwrap_err()
                 .reason,
             DenialReason::CapabilityDenied

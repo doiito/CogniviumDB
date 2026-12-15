@@ -5,12 +5,14 @@ use std::{
 };
 
 use cognivium_common::{Result, StableError};
-use cognivium_resource_governor::{
-    DeviceIoGovernor, IoContext, IoOutcome, IoRequest, stream_io::metadata_result_operation,
-};
+use cognivium_resource_governor::{IoOutcome, IoRequest};
 use serde::Serialize;
 
-use crate::{ReclaimReport, RecoveryPackConfig, files, format};
+use crate::{
+    ReclaimReport, RecoveryPackConfig, files, format,
+    model::{ReclaimFaultPoint, ReclaimHooks},
+    resources::RecoveryPackIo,
+};
 
 #[cfg(test)]
 mod bench;
@@ -70,24 +72,12 @@ pub(crate) struct VerifiedRegularFile {
     pub(crate) bytes: u64,
 }
 
-pub(crate) fn path_exists(
-    path: &Path,
-    governor: &DeviceIoGovernor,
-    context: IoContext,
-    counters: Option<&RecoveryPackNamespaceCounters>,
-) -> Result<bool> {
-    metadata(governor, context, counters, || {
-        path.try_exists().map_err(format::io_error)
-    })
+pub(crate) fn path_exists(path: &Path, io: RecoveryPackIo<'_>) -> Result<bool> {
+    metadata(io, || path.try_exists().map_err(format::io_error))
 }
 
-pub(crate) fn ensure_directory(
-    path: &Path,
-    governor: &DeviceIoGovernor,
-    context: IoContext,
-    counters: Option<&RecoveryPackNamespaceCounters>,
-) -> Result<()> {
-    metadata(governor, context, counters, || {
+pub(crate) fn ensure_directory(path: &Path, io: RecoveryPackIo<'_>) -> Result<()> {
+    metadata(io, || {
         let metadata = fs::symlink_metadata(path).map_err(format::io_error)?;
         if metadata.file_type().is_dir() {
             Ok(())
@@ -100,20 +90,33 @@ pub(crate) fn ensure_directory(
 pub(crate) fn inventory(
     directory: &Path,
     config: &RecoveryPackConfig,
-    governor: &DeviceIoGovernor,
-    context: IoContext,
-    counters: Option<&RecoveryPackNamespaceCounters>,
+    io: RecoveryPackIo<'_>,
 ) -> Result<Inventory> {
+    inventory_with_names(directory, config, io, false)
+}
+
+pub(crate) fn inventory_encrypted(
+    directory: &Path,
+    config: &RecoveryPackConfig,
+    io: RecoveryPackIo<'_>,
+) -> Result<Inventory> {
+    inventory_with_names(directory, config, io, true)
+}
+
+fn inventory_with_names(
+    directory: &Path,
+    config: &RecoveryPackConfig,
+    io: RecoveryPackIo<'_>,
+    encrypted: bool,
+) -> Result<Inventory> {
+    let counters = io.namespace_counters;
     increment_optional(counters.map(|value| &value.inventory_scan_passes));
-    let mut iterator = open_directory(directory, governor, context, counters)?;
+    let mut iterator = open_directory(directory, io)?;
     let mut entries = 0_usize;
     let mut maximum_id = 0_u64;
     loop {
-        let (chunk_entries, finished, chunk_maximum) = metadata(
-            governor,
-            context,
-            counters,
-            || -> Result<(usize, bool, u64)> {
+        let (chunk_entries, finished, chunk_maximum) =
+            metadata(io, || -> Result<(usize, bool, u64)> {
                 let mut chunk_entries = 0_usize;
                 let mut chunk_maximum = maximum_id;
                 while chunk_entries < DIRECTORY_ENTRY_QUANTUM {
@@ -122,7 +125,12 @@ pub(crate) fn inventory(
                     };
                     validate_regular_name(&entry)?;
                     let name = entry_name(&entry)?;
-                    if let Some(id) = files::parse_pack_name(&name) {
+                    let id = if encrypted {
+                        files::parse_encrypted_pack_name(&name)
+                    } else {
+                        files::parse_pack_name(&name)
+                    };
+                    if let Some(id) = id {
                         chunk_maximum = chunk_maximum.max(id);
                     } else if !files::is_temporary(&name) {
                         return Err(format::corrupt("unrecognized recovery directory entry"));
@@ -130,8 +138,7 @@ pub(crate) fn inventory(
                     chunk_entries += 1;
                 }
                 Ok((chunk_entries, false, chunk_maximum))
-            },
-        )?;
+            })?;
         increment_optional(counters.map(|value| &value.inventory_quanta));
         add_optional(
             counters.map(|value| &value.inventory_entries),
@@ -162,11 +169,9 @@ pub(crate) fn inventory(
 pub(crate) fn verified_open(
     path: &Path,
     writable: bool,
-    governor: &DeviceIoGovernor,
-    context: IoContext,
-    counters: Option<&RecoveryPackNamespaceCounters>,
+    io: RecoveryPackIo<'_>,
 ) -> Result<VerifiedRegularFile> {
-    let verified = metadata(governor, context, counters, || {
+    let verified = metadata(io, || {
         let before = fs::symlink_metadata(path).map_err(format::io_error)?;
         if !before.file_type().is_file() {
             return Err(format::corrupt("recovery pack is not a regular file"));
@@ -194,27 +199,100 @@ pub(crate) fn verified_open(
             bytes: after.len(),
         })
     })?;
-    increment_optional(counters.map(|value| &value.verified_opens));
+    increment_optional(io.namespace_counters.map(|value| &value.verified_opens));
     Ok(verified)
+}
+
+/// Publication must still name the original inode. This does not authenticate
+/// content and must follow the original-source proof under the caller's root
+/// exclusion lease. It never opens a second File or follows a final symlink.
+pub(crate) fn require_original_file(
+    path: &Path,
+    file: &File,
+    expected_bytes: u64,
+    io: RecoveryPackIo<'_>,
+) -> Result<()> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| format::corrupt("recovery pack publication namespace lacks a parent"))?;
+    ensure_directory(parent, io)?;
+    metadata(io, || {
+        let named = fs::symlink_metadata(path).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                format::corrupt(
+                    "recovery pack publication namespace no longer selects its original inode",
+                )
+            } else {
+                format::io_error(error)
+            }
+        })?;
+        let original = file.metadata().map_err(format::io_error)?;
+        if !named.file_type().is_file()
+            || !original.file_type().is_file()
+            || named.len() != expected_bytes
+            || original.len() != expected_bytes
+        {
+            return Err(format::corrupt(
+                "recovery pack publication namespace differs from its original inode",
+            ));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if (named.dev(), named.ino()) != (original.dev(), original.ino()) {
+                return Err(format::corrupt(
+                    "recovery pack publication namespace differs from its original inode",
+                ));
+            }
+        }
+        #[cfg(not(unix))]
+        return Err(format::corrupt(
+            "recovery pack publication namespace identity is unavailable",
+        ));
+        #[cfg(unix)]
+        Ok(())
+    })?;
+    io.check_deadline()
 }
 
 pub(crate) fn reconcile(
     directory: &Path,
     active: Option<&str>,
     config: &RecoveryPackConfig,
-    governor: &DeviceIoGovernor,
-    context: IoContext,
-    counters: Option<&RecoveryPackNamespaceCounters>,
+    io: RecoveryPackIo<'_>,
+    hooks: &ReclaimHooks,
 ) -> Result<ReclaimReport> {
+    reconcile_inner(directory, active, config, io, false, hooks)
+}
+
+pub(crate) fn reconcile_encrypted(
+    directory: &Path,
+    active: Option<&str>,
+    config: &RecoveryPackConfig,
+    io: RecoveryPackIo<'_>,
+    hooks: &ReclaimHooks,
+) -> Result<ReclaimReport> {
+    reconcile_inner(directory, active, config, io, true, hooks)
+}
+
+fn reconcile_inner(
+    directory: &Path,
+    active: Option<&str>,
+    config: &RecoveryPackConfig,
+    io: RecoveryPackIo<'_>,
+    encrypted: bool,
+    hooks: &ReclaimHooks,
+) -> Result<ReclaimReport> {
+    let counters = io.namespace_counters;
     increment_optional(counters.map(|value| &value.reconcile_validation_passes));
-    validate_reconcile_directory(directory, active, config, governor, context, counters)?;
+    let maximum_id = validate_reconcile_directory(directory, active, config, io, encrypted)?;
     increment_optional(counters.map(|value| &value.reconcile_mutation_passes));
-    let mut iterator = open_directory(directory, governor, context, counters)?;
+    let mut iterator = open_directory(directory, io)?;
     let mut report = ReclaimReport::default();
     let mut observed = 0_usize;
     loop {
-        let permit = governor
-            .acquire_default(IoRequest::metadata(context.class, context.workload))
+        let permit = io
+            .acquire(IoRequest::metadata(io.context.class, io.context.workload))
             .map_err(|error| record_admission(error, counters))?;
         let mut chunk = 0_usize;
         let mut finished = false;
@@ -227,17 +305,19 @@ pub(crate) fn reconcile(
                 };
                 validate_regular_name(&entry)?;
                 let name = entry_name(&entry)?;
-                if files::parse_pack_name(&name).is_none() && !files::is_temporary(&name) {
-                    return Err(format::corrupt("unrecognized recovery directory entry"));
-                }
+                let pack_id = classify_reconcile_name(&name, encrypted)?;
                 chunk += 1;
-                if active == Some(name.as_str()) {
+                if active == Some(name.as_str()) || encrypted && pack_id == Some(maximum_id) {
                     continue;
                 }
-                match entry
-                    .metadata()
-                    .and_then(|metadata| fs::remove_file(entry.path()).map(|_| metadata.len()))
-                {
+                let removed: Result<u64> = (|| {
+                    hooks.hit(ReclaimFaultPoint::BeforeDelete)?;
+                    let metadata = entry.metadata().map_err(format::io_error)?;
+                    fs::remove_file(entry.path()).map_err(format::io_error)?;
+                    hooks.hit(ReclaimFaultPoint::Deleted)?;
+                    Ok(metadata.len())
+                })();
+                match removed {
                     Ok(bytes) => {
                         report.deleted_files = report.deleted_files.saturating_add(1);
                         report.deleted_bytes = report.deleted_bytes.saturating_add(bytes);
@@ -257,6 +337,8 @@ pub(crate) fn reconcile(
             IoOutcome::Failed
         };
         permit.finish(0, outcome)?;
+        io.check_deadline()
+            .map_err(|error| record_admission(error, counters))?;
         result?;
         increment_optional(counters.map(|value| &value.reconcile_quanta));
         add_optional(counters.map(|value| &value.reconcile_entries), chunk as u64);
@@ -276,30 +358,32 @@ fn validate_reconcile_directory(
     directory: &Path,
     active: Option<&str>,
     config: &RecoveryPackConfig,
-    governor: &DeviceIoGovernor,
-    context: IoContext,
-    counters: Option<&RecoveryPackNamespaceCounters>,
-) -> Result<()> {
-    let mut iterator = open_directory(directory, governor, context, counters)?;
+    io: RecoveryPackIo<'_>,
+    encrypted: bool,
+) -> Result<u64> {
+    let counters = io.namespace_counters;
+    let mut iterator = open_directory(directory, io)?;
     let mut entries = 0_usize;
     let mut found_active = active.is_none();
+    let mut maximum_id = 0_u64;
     loop {
-        let (chunk, finished, active_seen) = metadata(governor, context, counters, || {
+        let (chunk, finished, active_seen, chunk_maximum) = metadata(io, || {
             let mut chunk = 0_usize;
             let mut active_seen = false;
+            let mut chunk_maximum = maximum_id;
             while chunk < DIRECTORY_ENTRY_QUANTUM {
                 let Some(entry) = iterator.next().transpose().map_err(format::io_error)? else {
-                    return Ok((chunk, true, active_seen));
+                    return Ok((chunk, true, active_seen, chunk_maximum));
                 };
                 validate_regular_name(&entry)?;
                 let name = entry_name(&entry)?;
-                if files::parse_pack_name(&name).is_none() && !files::is_temporary(&name) {
-                    return Err(format::corrupt("unrecognized recovery directory entry"));
+                if let Some(id) = classify_reconcile_name(&name, encrypted)? {
+                    chunk_maximum = chunk_maximum.max(id);
                 }
                 active_seen |= active == Some(name.as_str());
                 chunk += 1;
             }
-            Ok((chunk, false, active_seen))
+            Ok((chunk, false, active_seen, chunk_maximum))
         })?;
         increment_optional(counters.map(|value| &value.reconcile_quanta));
         add_optional(counters.map(|value| &value.reconcile_entries), chunk as u64);
@@ -310,6 +394,7 @@ fn validate_reconcile_directory(
             return Err(format::limit("recovery directory entry budget exceeded"));
         }
         found_active |= active_seen;
+        maximum_id = chunk_maximum;
         if finished {
             break;
         }
@@ -319,18 +404,23 @@ fn validate_reconcile_directory(
             "active recovery pack is missing from its directory",
         ));
     }
-    Ok(())
+    Ok(maximum_id)
 }
 
-fn open_directory(
-    directory: &Path,
-    governor: &DeviceIoGovernor,
-    context: IoContext,
-    counters: Option<&RecoveryPackNamespaceCounters>,
-) -> Result<ReadDir> {
-    metadata(governor, context, counters, || {
-        fs::read_dir(directory).map_err(format::io_error)
-    })
+fn classify_reconcile_name(name: &str, encrypted: bool) -> Result<Option<u64>> {
+    let id = if encrypted {
+        files::parse_encrypted_pack_name(name)
+    } else {
+        files::parse_pack_name(name)
+    };
+    if id.is_none() && !files::is_temporary(name) {
+        return Err(format::corrupt("unrecognized recovery directory entry"));
+    }
+    Ok(id)
+}
+
+fn open_directory(directory: &Path, io: RecoveryPackIo<'_>) -> Result<ReadDir> {
+    metadata(io, || fs::read_dir(directory).map_err(format::io_error))
 }
 
 fn validate_regular_name(entry: &fs::DirEntry) -> Result<()> {
@@ -354,14 +444,9 @@ fn entry_name(entry: &fs::DirEntry) -> Result<String> {
         .map_err(|_| format::corrupt("non-UTF-8 recovery filename"))
 }
 
-fn metadata<T>(
-    governor: &DeviceIoGovernor,
-    context: IoContext,
-    counters: Option<&RecoveryPackNamespaceCounters>,
-    operation: impl FnOnce() -> Result<T>,
-) -> Result<T> {
-    metadata_result_operation(governor, context, operation)
-        .map_err(|error| record_admission(error, counters))
+fn metadata<T>(io: RecoveryPackIo<'_>, operation: impl FnOnce() -> Result<T>) -> Result<T> {
+    io.metadata_result(operation)
+        .map_err(|error| record_admission(error, io.namespace_counters))
 }
 
 fn record_admission(
@@ -396,25 +481,13 @@ fn load(counter: &AtomicU64) -> u64 {
     counter.load(Ordering::Relaxed)
 }
 
-pub(crate) fn create_directory(
-    path: &Path,
-    governor: &DeviceIoGovernor,
-    context: IoContext,
-    counters: Option<&RecoveryPackNamespaceCounters>,
-) -> Result<()> {
-    metadata(governor, context, counters, || {
-        fs::create_dir(path).map_err(format::io_error)
-    })
+pub(crate) fn create_directory(path: &Path, io: RecoveryPackIo<'_>) -> Result<()> {
+    metadata(io, || fs::create_dir(path).map_err(format::io_error))
 }
 
-pub(crate) fn sync_directory(
-    path: &Path,
-    governor: &DeviceIoGovernor,
-    context: IoContext,
-    counters: Option<&RecoveryPackNamespaceCounters>,
-) -> Result<()> {
-    ensure_directory(path, governor, context, counters)?;
-    metadata(governor, context, counters, || {
+pub(crate) fn sync_directory(path: &Path, io: RecoveryPackIo<'_>) -> Result<()> {
+    ensure_directory(path, io)?;
+    metadata(io, || {
         File::open(path)
             .and_then(|directory| directory.sync_all())
             .map_err(format::io_error)
@@ -424,7 +497,7 @@ pub(crate) fn sync_directory(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cognivium_resource_governor::IoGovernorConfig;
+    use cognivium_resource_governor::{DeviceIoGovernor, IoContext, IoGovernorConfig};
 
     #[test]
     fn inventory_is_streaming_gap_safe_quantized_and_retryable() {
@@ -444,14 +517,8 @@ mod tests {
         })
         .unwrap();
         let counters = RecoveryPackNamespaceCounters::default();
-        let found = inventory(
-            root.path(),
-            &config,
-            &governor,
-            IoContext::maintenance(),
-            Some(&counters),
-        )
-        .unwrap();
+        let io = RecoveryPackIo::unbounded(&governor, IoContext::maintenance(), Some(&counters));
+        let found = inventory(root.path(), &config, io).unwrap();
         assert_eq!(found.next_id, 131);
         let snapshot = counters.snapshot();
         assert_eq!(snapshot.inventory_scan_passes, 1);
@@ -465,14 +532,7 @@ mod tests {
                 IoContext::maintenance().workload,
             ))
             .unwrap();
-        let error = inventory(
-            root.path(),
-            &config,
-            &governor,
-            IoContext::maintenance(),
-            Some(&counters),
-        )
-        .unwrap_err();
+        let error = inventory(root.path(), &config, io).unwrap_err();
         assert_eq!(error.code, "IO_ADMISSION_TIMEOUT");
         assert!(error.retryable);
         assert_eq!(counters.snapshot().admission_failures, 1);
@@ -493,9 +553,8 @@ mod tests {
             root.path(),
             None,
             &RecoveryPackConfig::default(),
-            &governor,
-            IoContext::maintenance(),
-            Some(&counters),
+            RecoveryPackIo::unbounded(&governor, IoContext::maintenance(), Some(&counters)),
+            &ReclaimHooks::default(),
         )
         .unwrap_err();
         assert_eq!(error.code, "RECOVERY_PACK_CORRUPT");

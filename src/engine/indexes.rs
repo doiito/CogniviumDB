@@ -1,7 +1,11 @@
 use super::*;
 
-mod artifact_open;
-mod external_source;
+pub(in crate::engine) mod artifact_open;
+pub(in crate::engine) mod authority_external_source;
+pub(in crate::engine) mod encrypted_active;
+pub(in crate::engine) mod encrypted_build;
+pub(in crate::engine) mod external_source;
+pub(in crate::engine) mod generation_metadata;
 mod graph_analytics;
 mod memory;
 mod rebuild_state;
@@ -14,6 +18,10 @@ use external_source::EngineExternalDeltaSource;
 pub(in crate::engine) use memory::MemoryIndexAttempt;
 pub(in crate::engine) use memory::build_memory_fallback;
 use memory::memory_index_delta;
+pub(in crate::engine) use memory::{
+    GovernedMemorySeedAttempt, GovernedMemorySeedKind, GovernedMemorySeedPlan,
+    plan_governed_memory_seed,
+};
 use sync::sync_indexes;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -123,14 +131,8 @@ impl Database {
         let generation = state
             .catalog
             .index_catalog
-            .records(&index_id)
-            .map_err(index_error)?
-            .into_iter()
-            .map(|record| record.descriptor.generation.0)
-            .max()
-            .unwrap_or(1)
-            .checked_add(1)
-            .ok_or_else(|| Error::Conflict("index generation exhausted".into()))?;
+            .next_generation(&index_id)
+            .map_err(index_error)?;
         let commit_seq = next_sequence(&state)?;
         let format = provider.preferred_format();
         let descriptor = IndexDescriptor {
@@ -141,7 +143,7 @@ impl Database {
                 .capabilities_for_format(format)
                 .map_err(index_error)?,
             format,
-            generation: Generation(generation),
+            generation,
             config_digest,
         };
         let services = GenerationBuildServices {
@@ -198,7 +200,7 @@ impl Database {
                 self.metrics
                     .index_artifact_opens
                     .fetch_add(1, Ordering::Relaxed);
-                (reopened, Some(artifact))
+                (reopened, Some(*artifact))
             }
         };
         let ready = if index_id.as_str() == "claim-sparse" {
@@ -240,7 +242,7 @@ impl Database {
         self.retained_indexes
             .lock()
             .map_err(lock_error)?
-            .insert((index_id.clone(), Generation(generation)), index);
+            .insert((index_id.clone(), generation), index);
         let result = self.commit_integration_with_request_digest(
             tenant,
             idempotency_key,
@@ -249,13 +251,13 @@ impl Database {
             "index.generation.build",
             "index.generation.ready",
             index_id.as_str(),
-            generation,
+            generation.0,
         );
         if result.is_err() {
             self.retained_indexes
                 .lock()
                 .map_err(lock_error)?
-                .remove(&(index_id, Generation(generation)));
+                .remove(&(index_id, generation));
             if let Some(cleanup) = cleanup.take() {
                 self.quarantine_prepared_artifact(cleanup, "catalog commit failed");
             }
@@ -468,6 +470,7 @@ impl Database {
                 Vec::new(),
                 0,
                 request.quarantine_grace_seconds,
+                None,
             );
         }
 
@@ -508,12 +511,15 @@ impl Database {
         drop(handles);
         let commit_seq = next_sequence(&state)?;
         drop(state);
+        // Durable apply returns canonical ascending order. Do not append a
+        // descending policy selection and only discover the mismatch afterward.
+        eligible.sort_unstable();
         let reclamation = IndexReclamation {
             index_id: index_id.clone(),
             generations: eligible.clone(),
             commit_seq: CommitSeq(commit_seq),
         };
-        let transaction = self.commit_integration_with_request_digest(
+        let (transaction, physical_report) = self.commit_integration_with_reclamation_receipt(
             tenant,
             idempotency_key,
             request_digest,
@@ -544,9 +550,11 @@ impl Database {
             leased,
             retained_by_policy,
             request.quarantine_grace_seconds,
+            Some(physical_report),
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn finish_index_reclamation(
         &self,
         transaction: ManagedWriteResponse,
@@ -555,22 +563,31 @@ impl Database {
         leased_generations: Vec<u64>,
         retained_by_policy: usize,
         quarantine_grace_seconds: u64,
+        initial: Option<ArtifactReconcileReport>,
     ) -> Result<IndexReclaimResponse> {
-        let state = self.state.read().map_err(lock_error)?;
-        let reconciliation = reconcile_reclaimed_artifacts(
-            &state,
-            &self.artifact_store,
-            Some(index_id),
-            IndexStartupMode::WritableRecovery,
-        )
-        .map_err(index_error)?;
-        drop(state);
+        let mut reconciliation = self.recover_scoped_index_debt(
+            index_id,
+            initial.as_ref().map(|_| CommitSeq(transaction.commit_seq)),
+        )?;
         self.metrics
             .index_artifact_quarantines
             .fetch_add(reconciliation.quarantined, Ordering::Relaxed);
         self.metrics
             .index_artifact_physical_pending
             .fetch_add(reconciliation.physical_pending, Ordering::Relaxed);
+        // Fresh receipts have already updated metrics in the common batch.
+        // Their members were excluded above, including failed quarantine debt.
+        if let Some(initial) = initial {
+            reconciliation.quarantined = reconciliation
+                .quarantined
+                .saturating_add(initial.quarantined);
+            reconciliation.quarantined_bytes = reconciliation
+                .quarantined_bytes
+                .saturating_add(initial.quarantined_bytes);
+            reconciliation.physical_pending = reconciliation
+                .physical_pending
+                .saturating_add(initial.physical_pending);
+        }
         let now = u64::try_from(now_millis()).unwrap_or(0);
         let before = now.saturating_sub(quarantine_grace_seconds.saturating_mul(1_000));
         let (quarantine_purged, purged_bytes, sweep_pending) = self
@@ -728,6 +745,9 @@ impl Database {
         if tenant != "system" {
             return Err(Error::Forbidden);
         }
+        // Debt recovery continues even when no rebuild task is queued.
+        self.recover_artifact_debt_window()?;
+        self.run_artifact_purge_window()?;
         let pending = {
             // Admit queue changes under the same gate, then release it before
             // build/activate acquire their own commit capabilities.
@@ -956,25 +976,13 @@ impl Database {
         index: &dyn MutableIndex,
         commit_seq: CommitSeq,
     ) -> Result<()> {
-        if generation.descriptor.id.as_str() == "claim-sparse" {
-            let runtime = self.learned_sparse_runtime.as_ref().ok_or_else(|| {
-                Error::IncompatibleFormat(
-                    "claim-sparse activation requires its exact model runtime".into(),
-                )
-            })?;
-            sparse_generation::prepare_catalog_commit(
-                state,
-                index,
-                &generation.provider_config,
-                runtime,
-                commit_seq,
-            )
-        } else {
-            index
-                .apply(&[noop_index_delta(commit_seq.0)?])
-                .and_then(|_| index.verify())
-                .map_err(index_error)
-        }
+        prepare_index_catalog_transition(
+            state,
+            generation,
+            index,
+            commit_seq,
+            self.learned_sparse_runtime.as_ref(),
+        )
     }
 
     pub(super) fn set_active_index(
@@ -1044,6 +1052,22 @@ impl Database {
                 Ordering::Relaxed,
                 |current| Some(current.saturating_add(1)),
             );
+        }
+        if let Err(error) = query::ordered_identity::synchronize_relationship_targets(
+            self.ordered_identities.as_ref(),
+            &self.config.ordered_identity_provider,
+            state,
+            seq,
+        ) {
+            if !error.retryable {
+                return Err(query::ordered_identity::index_error(error));
+            }
+            let _ = self
+                .metrics
+                .ordered_relationship_target_sync_failures
+                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+                    Some(current.saturating_add(1))
+                });
         }
         let failures = sync_indexes(
             &self.retained_indexes,
@@ -1163,49 +1187,32 @@ pub(in crate::engine) fn open_published_generation(
     }
 }
 
-pub(super) fn reconcile_reclaimed_artifacts(
+pub(in crate::engine) fn prepare_index_catalog_transition(
     state: &State,
-    artifact_store: &dyn ArtifactStore,
-    index_id: Option<&IndexId>,
-    mode: IndexStartupMode,
-) -> cognivium_common::Result<ArtifactReconcileReport> {
-    let mut report = ArtifactReconcileReport::default();
-    for record in state
-        .catalog
-        .index_catalog
-        .all_records()?
-        .into_iter()
-        .filter(|record| {
-            record.state == LifecycleState::Reclaimed
-                && record.artifact.is_some()
-                && index_id.is_none_or(|id| id == &record.descriptor.id)
-        })
-    {
-        let key = ArtifactKey {
-            index_id: record.descriptor.id,
-            generation: record.descriptor.generation,
-        };
-        match artifact_store.contains(&key) {
-            Ok(true) if mode == IndexStartupMode::ImmutableReplica => {
-                return Err(cognivium_common::StableError::new(
-                    "INDEX_RECLAIMED_ARTIFACT_PRESENT",
-                    "immutable replica contains a catalog-reclaimed index artifact",
-                ));
-            }
-            Ok(true) => match artifact_store.quarantine(&key, "catalog reclaimed") {
-                Ok(receipt) => {
-                    report.quarantined = report.quarantined.saturating_add(1);
-                    report.quarantined_bytes =
-                        report.quarantined_bytes.saturating_add(receipt.moved_bytes);
-                }
-                Err(_) => report.physical_pending = report.physical_pending.saturating_add(1),
-            },
-            Ok(false) => {}
-            Err(error) if mode == IndexStartupMode::ImmutableReplica => return Err(error),
-            Err(_) => report.physical_pending = report.physical_pending.saturating_add(1),
-        }
+    generation: &GenerationRecord,
+    index: &dyn MutableIndex,
+    commit_seq: CommitSeq,
+    learned_sparse_runtime: Option<&learned_sparse::LearnedSparseRuntime>,
+) -> Result<()> {
+    if generation.descriptor.id.as_str() == "claim-sparse" {
+        let runtime = learned_sparse_runtime.ok_or_else(|| {
+            Error::IncompatibleFormat(
+                "claim-sparse activation requires its exact model runtime".into(),
+            )
+        })?;
+        sparse_generation::prepare_catalog_commit(
+            state,
+            index,
+            &generation.provider_config,
+            runtime,
+            commit_seq,
+        )
+    } else {
+        index
+            .apply(&[noop_index_delta(commit_seq.0)?])
+            .and_then(|_| index.verify())
+            .map_err(index_error)
     }
-    Ok(report)
 }
 
 pub(super) fn build_exact_claim_fallback(
@@ -1232,15 +1239,11 @@ pub(super) fn build_exact_claim_fallback(
         .map_err(index_error)
 }
 
-pub(super) fn build_indexes(
-    state: &State,
-    artifact_store: &dyn ArtifactStore,
-    index_memory: &IndexMemoryRuntime,
+pub(in crate::engine) fn build_index_registry(
     paged_vector_resources: &PagedVectorResources,
     paged_fulltext_resources: &PagedFullTextResources,
     learned_sparse_runtime: Option<&learned_sparse::LearnedSparseRuntime>,
-    mode: IndexStartupMode,
-) -> Result<BuiltIndexes> {
+) -> Result<Arc<IndexRegistry>> {
     let registry = Arc::new(IndexRegistry::default());
     let provider_id = ProviderId::parse("builtin.memory.hybrid").map_err(index_error)?;
     let provider = Arc::new(MemoryIndexProvider::new(provider_id.clone()));
@@ -1340,6 +1343,34 @@ pub(super) fn build_indexes(
     if let Some(runtime) = learned_sparse_runtime {
         registry.register(runtime.provider()).map_err(index_error)?;
     }
+    let scalar_provider_id = ProviderId::parse("builtin.scalar").map_err(index_error)?;
+    registry
+        .register(Arc::new(ScalarIndexProvider::new(scalar_provider_id)))
+        .map_err(index_error)?;
+    registry
+        .register(Arc::new(PersistentScalarSnapshotProvider::default()))
+        .map_err(index_error)?;
+    Ok(registry)
+}
+
+pub(super) fn build_indexes(
+    state: &State,
+    artifact_store: &dyn ArtifactStore,
+    index_memory: &IndexMemoryRuntime,
+    paged_vector_resources: &PagedVectorResources,
+    paged_fulltext_resources: &PagedFullTextResources,
+    learned_sparse_runtime: Option<&learned_sparse::LearnedSparseRuntime>,
+    mode: IndexStartupMode,
+) -> Result<BuiltIndexes> {
+    let registry = build_index_registry(
+        paged_vector_resources,
+        paged_fulltext_resources,
+        learned_sparse_runtime,
+    )?;
+    let provider_id = ProviderId::parse("builtin.memory.hybrid").map_err(index_error)?;
+    let provider = registry.provider(&provider_id).map_err(index_error)?;
+    let graph_provider_id = ProviderId::parse("builtin.graph.csr-csc").map_err(index_error)?;
+    let graph_provider = registry.provider(&graph_provider_id).map_err(index_error)?;
     let claim_id = IndexId::parse("claim-current").map_err(index_error)?;
     let mut descriptor = IndexDescriptor {
         id: claim_id.clone(),
@@ -1676,9 +1707,8 @@ pub(super) fn build_indexes(
     };
 
     let scalar_provider_id = ProviderId::parse("builtin.scalar").map_err(index_error)?;
-    let scalar_provider = Arc::new(ScalarIndexProvider::new(scalar_provider_id.clone()));
-    registry
-        .register(scalar_provider.clone())
+    let scalar_provider = registry
+        .provider(&scalar_provider_id)
         .map_err(index_error)?;
     let resource_id = IndexId::parse("resource-current").map_err(index_error)?;
     let mut descriptor = IndexDescriptor {
@@ -1874,7 +1904,7 @@ enum PreparedIndexGeneration<'a> {
     Published {
         key: ArtifactKey,
         manifest_digest: Digest,
-        artifact: GenerationArtifact,
+        artifact: Box<GenerationArtifact>,
         quarantine: Box<dyn cognivium_index_api::ArtifactQuarantinePreparation + 'a>,
     },
 }
@@ -1962,12 +1992,13 @@ fn prepare_index_generation<'a>(
             key,
             quarantine,
             manifest_digest: published.manifest.manifest_digest.clone(),
-            artifact: GenerationArtifact {
+            artifact: Box::new(GenerationArtifact {
                 manifest_digest: published.manifest.manifest_digest,
+                encryption: None,
                 watermark: published.output.watermark,
                 total_bytes: published.manifest.body.total_bytes,
                 verification: published.output.verification,
-            },
+            }),
         });
     }
 
@@ -2010,12 +2041,13 @@ fn prepare_index_generation<'a>(
         key,
         quarantine,
         manifest_digest: published.manifest.manifest_digest.clone(),
-        artifact: GenerationArtifact {
+        artifact: Box::new(GenerationArtifact {
             manifest_digest: published.manifest.manifest_digest,
+            encryption: None,
             watermark: published.watermark,
             total_bytes: published.manifest.body.total_bytes,
             verification: published.verification,
-        },
+        }),
     })
 }
 
@@ -2031,7 +2063,7 @@ pub(super) fn index_domain(index_id: &IndexId, provider_id: &ProviderId) -> Resu
         ("memory-fulltext", "builtin.memory.hybrid" | "builtin.bm25" | "builtin.bm25.paged") => {
             Ok(Domain::Memory)
         }
-        ("memory-temporal", "builtin.scalar") => Ok(Domain::Memory),
+        ("memory-temporal", "builtin.scalar" | "builtin.scalar.snapshot") => Ok(Domain::Memory),
         _ => Err(Error::InvalidInput(
             "provider is not compatible with the logical index".into(),
         )),
@@ -2393,7 +2425,7 @@ pub(super) fn validate_index_admin(tenant: &str, idempotency_key: &str) -> Resul
     Ok(())
 }
 
-fn index_request_digest<T: Serialize>(
+pub(in crate::engine) fn index_request_digest<T: Serialize>(
     domain: &[u8],
     index_id: &str,
     request: &T,
@@ -2479,8 +2511,12 @@ pub(super) fn validate_index_generation(generation: &GenerationRecord) -> Result
                     || generation.artifact.is_some())
         }
         "memory-temporal" => {
-            generation.descriptor.provider.as_str() == "builtin.scalar"
-                && generation.descriptor.domain == Domain::Memory
+            matches!(
+                generation.descriptor.provider.as_str(),
+                "builtin.scalar" | "builtin.scalar.snapshot"
+            ) && generation.descriptor.domain == Domain::Memory
+                && (generation.descriptor.provider.as_str() == "builtin.scalar"
+                    || generation.artifact.is_some())
         }
         _ => false,
     };

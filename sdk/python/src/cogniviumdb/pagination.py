@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import math
+import time
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from .errors import InvalidRequestError, ProtocolError
+from .errors import InvalidRequestError, ProtocolError, RequestTimeoutError
 
 QueryPageExecution = Literal["materialized", "streaming", "auto"]
 
@@ -14,6 +15,13 @@ class QueryPage:
     rows: list[Any]
     continuation: str | None
     complete: bool
+
+
+def remaining_page_time(deadline: float) -> float:
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise RequestTimeoutError("query page iterator deadline expired")
+    return remaining
 
 
 def validate_iterator_limits(

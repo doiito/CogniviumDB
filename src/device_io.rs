@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use cognivium_common::Deadline;
+use cognivium_envelope_crypto::KeyProvider;
 use cognivium_index_ordered::OrderedIdentityProviderRegistry;
 use cognivium_integrity_tree::IntegrityTreeRegistry;
 use cognivium_resource_governor::{
@@ -48,7 +49,19 @@ pub struct DatabaseRuntime {
     resolver: Arc<dyn DeviceIdentityResolver>,
     integrity_registry: Arc<IntegrityTreeRegistry>,
     ordered_identity_registry: Arc<OrderedIdentityProviderRegistry>,
+    encryption_key_provider: Option<EncryptionKeyProviderBinding>,
     operation_device: Option<OperationDeviceBinding>,
+    #[cfg(feature = "fault-injection")]
+    replication_generation_faults: Option<cognivium_replication_local::FaultController>,
+}
+
+#[derive(Clone)]
+struct EncryptionKeyProviderBinding(Arc<dyn KeyProvider>);
+
+impl std::fmt::Debug for EncryptionKeyProviderBinding {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("EncryptionKeyProvider([REDACTED])")
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -67,7 +80,10 @@ impl DatabaseRuntime {
                 OrderedIdentityProviderRegistry::with_builtins()
                     .expect("built-in ordered identity provider registry is valid"),
             ),
+            encryption_key_provider: None,
             operation_device: None,
+            #[cfg(feature = "fault-injection")]
+            replication_generation_faults: None,
         }
     }
 
@@ -146,6 +162,30 @@ impl DatabaseRuntime {
         Ok(self)
     }
 
+    pub fn with_encryption_key_provider(mut self, provider: Arc<dyn KeyProvider>) -> Result<Self> {
+        if self.encryption_key_provider.is_some() {
+            return Err(Error::InvalidInput(
+                "encryption key provider is already bound".into(),
+            ));
+        }
+        self.encryption_key_provider = Some(EncryptionKeyProviderBinding(provider));
+        Ok(self)
+    }
+
+    #[cfg(feature = "fault-injection")]
+    pub fn with_replication_generation_faults(
+        mut self,
+        faults: cognivium_replication_local::FaultController,
+    ) -> Result<Self> {
+        if self.replication_generation_faults.is_some() {
+            return Err(Error::InvalidInput(
+                "replication generation fault controller is already bound".into(),
+            ));
+        }
+        self.replication_generation_faults = Some(faults);
+        Ok(self)
+    }
+
     pub fn with_registry_capacity(max_devices: usize) -> Result<Self> {
         let registry = DeviceIoRegistry::new(max_devices).map_err(registry_error)?;
         Ok(Self::new(
@@ -202,6 +242,19 @@ impl DatabaseRuntime {
 
     pub(crate) fn ordered_identity_registry(&self) -> Arc<OrderedIdentityProviderRegistry> {
         self.ordered_identity_registry.clone()
+    }
+
+    pub(crate) fn encryption_key_provider(&self) -> Option<Arc<dyn KeyProvider>> {
+        self.encryption_key_provider
+            .as_ref()
+            .map(|binding| binding.0.clone())
+    }
+
+    #[cfg(feature = "fault-injection")]
+    pub(crate) fn replication_generation_faults(
+        &self,
+    ) -> Option<cognivium_replication_local::FaultController> {
+        self.replication_generation_faults.clone()
     }
 }
 
@@ -402,6 +455,20 @@ mod tests {
         #[derive(Debug)]
         struct PathResolver;
 
+        impl PathResolver {
+            fn identity(path: &Path) -> Result<DeviceIdentity> {
+                let basename =
+                    path.file_name()
+                        .and_then(|name| name.to_str())
+                        .ok_or_else(|| {
+                            Error::InvalidInput(
+                                "test device path must have a non-empty UTF-8 basename".to_owned(),
+                            )
+                        })?;
+                DeviceIdentity::parse(basename.to_owned()).map_err(registry_error)
+            }
+        }
+
         impl DeviceIdentityResolver for PathResolver {
             fn identify_directory(
                 &self,
@@ -409,7 +476,7 @@ mod tests {
                 context: &DeviceIdentityResolutionContext<'_>,
             ) -> Result<DeviceIdentity> {
                 context.metadata_operation(|| std::fs::symlink_metadata("."))?;
-                DeviceIdentity::parse(path.display().to_string()).map_err(registry_error)
+                Self::identity(path)
             }
         }
 
@@ -417,6 +484,10 @@ mod tests {
             DatabaseRuntime::new(DeviceIoRegistry::new(1).unwrap(), Arc::new(PathResolver));
         let first = tempfile::tempdir().unwrap();
         let second = tempfile::tempdir().unwrap();
+        assert_ne!(
+            PathResolver::identity(first.path()).unwrap(),
+            PathResolver::identity(second.path()).unwrap()
+        );
         runtime
             .acquire_existing_directory(first.path(), &IoGovernorConfig::default())
             .unwrap();

@@ -33,6 +33,11 @@ impl Database {
                 plan.with_source_owner_memory(self.artifact_store.load_memory_budget())
             })
             .map_err(backup_error)?;
+        if let Some(digest) = hook_trust_snapshot_digest(&self.config)? {
+            plan = plan
+                .with_hook_trust_snapshot_digest(digest)
+                .map_err(backup_error)?;
+        }
         add_fixed_files(self, &mut plan)?;
         add_wal_files(self, &mut plan, &wal_snapshot, wal_files)?;
         add_storage_files(

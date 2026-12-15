@@ -14,7 +14,7 @@ cognivium-common = { path = "../common" }
 cognivium-resource-governor = { path = "../resource-governor" }
 cognivium-testkit = { path = "../testkit", optional = true }
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.151"
+serde_json.workspace = true
 
 [dev-dependencies]
 cognivium-testkit = { path = "../testkit" }

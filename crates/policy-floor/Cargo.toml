@@ -1,0 +1,31 @@
+[package]
+name = "cognivium-policy-floor"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98.1"
+license = "Apache-2.0"
+description = "Independent bounded current-policy floors for CogniviumDB"
+
+[features]
+default = []
+fault-injection = ["dep:cognivium-testkit"]
+
+[dependencies]
+arc-swap = "1.9.3"
+cognivium-common = { path = "../common" }
+cognivium-private-file = { path = "../private-file" }
+cognivium-strict-json = { path = "../strict-json" }
+cognivium-file-lock = { path = "../file-lock" }
+cognivium-resource-governor = { path = "../resource-governor" }
+cognivium-testkit = { path = "../testkit", optional = true }
+rustix = { version = "1.1.4", features = ["fs", "process"] }
+blake3 = "1.8.5"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json.workspace = true
+
+[dev-dependencies]
+cognivium-testkit = { path = "../testkit" }
+tempfile = "3.27.0"
+
+[lints]
+workspace = true

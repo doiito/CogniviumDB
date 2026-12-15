@@ -1,9 +1,11 @@
 use crate::{
-    BackupFile, BackupIo, BackupManifest, BackupPlan, MANIFEST, TEMPORARY,
+    BACKUP_FORMAT_V1, BACKUP_FORMAT_V2, BackupFile, BackupIo, BackupManifest, BackupPlan, MANIFEST,
+    TEMPORARY,
     capacity::BackupCapacityPlan,
     corrupt,
     faults::{FaultPoint as P, Hooks},
     governed_io_error, io_error, limit, paths,
+    pinned_inputs::PinnedSources,
 };
 use cognivium_common::{
     Result, StableError,
@@ -107,6 +109,11 @@ fn publish_inner(
     // The sources map is consumed below; owners must survive until copying,
     // readback, semantic validation and final durable publication all finish.
     let _source_owners = plan.source_owners;
+    let mut pinned_inputs = plan.pinned_sources;
+    let source_bindings = plan.source_io_bindings;
+    if let Some(inputs) = &mut pinned_inputs {
+        inputs.sort();
+    }
     let parent = paths::parent(output)?;
     paths::directory_chain(parent)?;
     match fs::symlink_metadata(output) {
@@ -122,9 +129,15 @@ fn publish_inner(
     let directories = paths::directories(plan.sources.keys(), &plan.limits)?;
     // Preflight exact encoded size with fixed-width placeholder digests, before creating output.
     let provisional = BackupManifest {
-        format_version: 1,
+        format_version: if plan.hook_trust_snapshot_digest.is_some() {
+            BACKUP_FORMAT_V2
+        } else {
+            BACKUP_FORMAT_V1
+        },
         commit_seq,
         created_at,
+        hook_trust_snapshot_digest: plan.hook_trust_snapshot_digest.clone(),
+        encrypted_replication: plan.encrypted_replication.clone(),
         files: plan
             .sources
             .iter()
@@ -147,15 +160,10 @@ fn publish_inner(
     serde_json::to_writer_pretty(&mut budget, &provisional).map_err(|e| limit(e.to_string()))?;
     let exact_manifest_bytes = plan.limits.max_manifest_bytes - budget.remaining;
     drop(provisional);
-    for source in plan.sources.values() {
-        if paths::regular(&source.source)?
-            .metadata()
-            .map_err(io_error)?
-            .len()
-            != source.bytes
-        {
-            return Err(corrupt("backup source changed length before copying"));
-        }
+    for (name, source) in &plan.sources {
+        let member_io =
+            crate::source_io::SourceIoBindings::select(source_bindings.as_ref(), name, source_io)?;
+        PinnedSources::verify_length(pinned_inputs.as_ref(), name, source, &member_io, context)?;
     }
     let filesystem =
         metadata_result_operation(destination_io, context, || filesystem_capacity(parent))?;
@@ -192,14 +200,14 @@ fn publish_inner(
     }
     let mut files = BTreeMap::new();
     for (name, source) in plan.sources {
-        let mut input = paths::regular(&source.source)?;
-        if input.metadata().map_err(io_error)?.len() != source.bytes {
-            return Err(corrupt("backup source length changed"));
-        }
+        let member_io =
+            crate::source_io::SourceIoBindings::select(source_bindings.as_ref(), &name, source_io)?;
+        let mut input =
+            PinnedSources::open(pinned_inputs.as_ref(), &name, &source, &member_io, context)?;
         let mut target = paths::create_file(&output.join(&name)).map_err(io_error)?;
         hooks.hit(P::FileCreated)?;
         let copied = {
-            let mut input = GovernedReader::new(&mut input, source_io.clone(), context);
+            let mut input = GovernedReader::new(&mut input, member_io, context);
             let mut output = GovernedWriter::new(&mut target, destination_io.clone(), context);
             blake3_copy_exact(&mut input, &mut output, source.bytes).map_err(io_error)?
         };
@@ -243,9 +251,15 @@ fn publish_inner(
     paths::sync(parent, destination_io, context)?;
     hooks.hit(P::ParentPrepared)?;
     let manifest = BackupManifest {
-        format_version: 1,
+        format_version: if plan.hook_trust_snapshot_digest.is_some() {
+            BACKUP_FORMAT_V2
+        } else {
+            BACKUP_FORMAT_V1
+        },
         commit_seq,
         created_at,
+        hook_trust_snapshot_digest: plan.hook_trust_snapshot_digest,
+        encrypted_replication: plan.encrypted_replication,
         files,
     };
     let mut file = paths::create_file(&output.join(TEMPORARY)).map_err(io_error)?;

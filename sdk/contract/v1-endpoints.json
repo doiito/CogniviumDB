@@ -43,11 +43,59 @@
       "response": "json"
     },
     {
+      "name": "context_page",
+      "method": "GET",
+      "path": "/v1/schema/contexts/pages",
+      "body": "forbidden",
+      "requires_idempotency": false,
+      "response": "json"
+    },
+    {
+      "name": "shape_set_page",
+      "method": "GET",
+      "path": "/v1/schema/shapes/pages",
+      "body": "forbidden",
+      "requires_idempotency": false,
+      "response": "json"
+    },
+    {
+      "name": "ontology_page",
+      "method": "GET",
+      "path": "/v1/schema/ontologies/pages",
+      "body": "forbidden",
+      "requires_idempotency": false,
+      "response": "json"
+    },
+    {
+      "name": "projection_set_page",
+      "method": "GET",
+      "path": "/v1/schema/projections/pages",
+      "body": "forbidden",
+      "requires_idempotency": false,
+      "response": "json"
+    },
+    {
       "name": "upsert_semantic_document",
       "method": "POST",
       "path": "/v1/semantic/documents",
       "body": "required",
       "requires_idempotency": true,
+      "response": "json"
+    },
+    {
+      "name": "semantic_derived_page",
+      "method": "GET",
+      "path_template": "/v1/semantic/documents/{id}/derived/pages",
+      "body": "forbidden",
+      "requires_idempotency": false,
+      "response": "json"
+    },
+    {
+      "name": "projection_rows_page",
+      "method": "GET",
+      "path_template": "/v1/projections/{id}/rows/pages",
+      "body": "forbidden",
+      "requires_idempotency": false,
       "response": "json"
     },
     {
@@ -119,6 +167,30 @@
       "method": "GET",
       "path_template": "/v1/memory-feedback/{id}",
       "body": "forbidden",
+      "requires_idempotency": false,
+      "response": "json"
+    },
+    {
+      "name": "adjudicate_memory_feedback",
+      "method": "POST",
+      "path_template": "/v1/memory-feedback/{id}/adjudications",
+      "body": "required",
+      "requires_idempotency": true,
+      "response": "json"
+    },
+    {
+      "name": "get_memory_feedback_adjudication",
+      "method": "GET",
+      "path_template": "/v1/memory-feedback/{id}/adjudication",
+      "body": "forbidden",
+      "requires_idempotency": false,
+      "response": "json"
+    },
+    {
+      "name": "search_memory_feedback_adjudications",
+      "method": "POST",
+      "path_template": "/v1/memory-feedback/{id}/adjudications/search",
+      "body": "required",
       "requires_idempotency": false,
       "response": "json"
     },

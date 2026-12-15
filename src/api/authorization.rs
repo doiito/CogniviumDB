@@ -5,6 +5,8 @@ use axum::extract::FromRequestParts;
 use axum::http::{HeaderMap, request::Parts};
 use serde::Serialize;
 
+use cognivium_transport_tls::{ReloadableTls, TransportPolicyDenial, TransportSession};
+
 use super::{ApiError, AppState};
 use crate::engine::{MemoryFeedbackPrincipal, now_millis};
 use crate::error::Error;
@@ -12,8 +14,18 @@ use crate::error::Error;
 pub const PURPOSE_HEADER: &str = "x-cognivium-purpose";
 pub const WORKSPACE_HEADER: &str = "x-cognivium-workspace";
 pub const APPROVAL_AUTHORIZATION_HEADER: &str = "x-cognivium-approval-authorization";
-const MAX_BEARER_BYTES: usize = 512;
 const MAX_CONTEXT_VALUE_BYTES: usize = 128;
+mod data_query;
+mod resource_point;
+mod resource_write;
+pub(in crate::api) mod retention_write;
+pub use data_query::{
+    DataQueryTransport, authorize_data_query, authorize_data_query_with_transport,
+};
+pub(super) use resource_point::PointAuthorization;
+pub(crate) use resource_point::{ObservationPointRead, ResourcePointRead};
+pub use resource_write::AuthenticatedResourceWrite;
+pub(crate) use resource_write::ResourceWrite;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(u8)]
@@ -45,10 +57,13 @@ pub enum Action {
     DeletionGovern,
     KnowledgeManage,
     ReplicationRead,
+    RetentionRead,
+    RetentionManage,
+    SecurityPolicyManage,
 }
 
 impl Action {
-    pub const ALL: [Self; 27] = [
+    pub const ALL: [Self; 30] = [
         Self::MetricsRead,
         Self::KnowledgeRead,
         Self::KnowledgeWrite,
@@ -76,6 +91,9 @@ impl Action {
         Self::DeletionGovern,
         Self::KnowledgeManage,
         Self::ReplicationRead,
+        Self::RetentionRead,
+        Self::RetentionManage,
+        Self::SecurityPolicyManage,
     ];
 
     pub const fn bit(self) -> u64 {
@@ -111,6 +129,9 @@ impl Action {
             Self::DeletionGovern => "deletion.govern",
             Self::KnowledgeManage => "knowledge.manage",
             Self::ReplicationRead => "replication.read",
+            Self::RetentionRead => "retention.read",
+            Self::RetentionManage => "retention.manage",
+            Self::SecurityPolicyManage => "security.policy.manage",
         }
     }
 
@@ -131,6 +152,8 @@ impl Action {
             Self::AuditRead => "audit",
             Self::DeletionGovern => "deletion",
             Self::ReplicationRead => "replication",
+            Self::RetentionRead | Self::RetentionManage => "retention",
+            Self::SecurityPolicyManage => "security",
         }
     }
 
@@ -150,13 +173,26 @@ pub struct RequestSecurityContext {
 }
 
 impl RequestSecurityContext {
-    fn from_headers(action: Action, headers: &HeaderMap) -> Result<Self, AuthorizationDenial> {
+    pub fn for_action(
+        action: Action,
+        purpose: Option<&str>,
+        workspace: Option<&str>,
+    ) -> Result<Self, AuthorizationDenial> {
         Ok(Self {
             action,
-            purpose: single_context_header(headers, PURPOSE_HEADER)?,
-            workspace: single_context_header(headers, WORKSPACE_HEADER)?,
+            purpose: validated_context_value(purpose)?,
+            workspace: validated_context_value(workspace)?,
             resource_domain: action.resource_domain(),
         })
+    }
+
+    pub(crate) fn from_headers(
+        action: Action,
+        headers: &HeaderMap,
+    ) -> Result<Self, AuthorizationDenial> {
+        let purpose = single_context_header(headers, PURPOSE_HEADER)?;
+        let workspace = single_context_header(headers, WORKSPACE_HEADER)?;
+        Self::for_action(action, purpose.as_deref(), workspace.as_deref())
     }
 }
 
@@ -167,6 +203,7 @@ pub struct AuthorizedPrincipal {
     effective_capabilities: u64,
     policy_generation: u64,
     context_digest: [u8; 32],
+    credential_expires_at_ms: Option<u64>,
 }
 
 impl AuthorizedPrincipal {
@@ -183,11 +220,18 @@ impl AuthorizedPrincipal {
             effective_capabilities,
             policy_generation,
             context_digest,
+            credential_expires_at_ms: None,
         }
     }
 
     pub fn tenant(&self) -> &str {
         &self.tenant
+    }
+
+    /// Absolute nominal credential expiry, captured only by the trusted provider.
+    pub fn with_credential_expiry(mut self, expires_at_ms: Option<u64>) -> Self {
+        self.credential_expires_at_ms = expires_at_ms;
+        self
     }
 
     pub fn subject(&self) -> &str {
@@ -205,6 +249,40 @@ impl AuthorizedPrincipal {
     pub fn permits(&self, action: Action) -> bool {
         self.effective_capabilities & action.bit() != 0
     }
+
+    fn bind_transport(mut self, session: &TransportSession) -> Self {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(b"cognivium.authorization.transport.v1\0");
+        hasher.update(&self.context_digest);
+        hasher.update(&session.generation().to_le_bytes());
+        hasher.update(&[u8::from(session.is_mutual_tls())]);
+        if let Some(identity) = session.identity() {
+            hash_transport_field(&mut hasher, identity.as_str().as_bytes());
+        } else {
+            hash_transport_field(&mut hasher, &[]);
+        }
+        if let Some(fingerprint) = session.leaf_fingerprint() {
+            hash_transport_field(&mut hasher, fingerprint);
+        } else {
+            hash_transport_field(&mut hasher, &[]);
+        }
+        self.context_digest = *hasher.finalize().as_bytes();
+        self
+    }
+
+    pub(crate) fn bind_database(mut self, database_id: &[u8; 16]) -> Self {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(b"cognivium.authorization.database.v1\0");
+        hasher.update(database_id);
+        hasher.update(&self.context_digest);
+        self.context_digest = *hasher.finalize().as_bytes();
+        self
+    }
+}
+
+fn hash_transport_field(hasher: &mut blake3::Hasher, value: &[u8]) {
+    hasher.update(&(value.len() as u64).to_le_bytes());
+    hasher.update(value);
 }
 
 impl fmt::Debug for AuthorizedPrincipal {
@@ -223,6 +301,7 @@ impl fmt::Debug for AuthorizedPrincipal {
 pub enum DenialReason {
     MissingCredential,
     InvalidCredential,
+    ProviderUnavailable,
     Expired,
     NotYetValid,
     CapabilityDenied,
@@ -238,6 +317,7 @@ impl DenialReason {
         match self {
             Self::MissingCredential => "missing_credential",
             Self::InvalidCredential => "invalid_credential",
+            Self::ProviderUnavailable => "provider_unavailable",
             Self::Expired => "expired",
             Self::NotYetValid => "not_yet_valid",
             Self::CapabilityDenied => "capability_denied",
@@ -257,10 +337,15 @@ impl AuthorizationDenial {
     }
 
     fn into_api_error(self) -> ApiError {
-        if self.reason.is_unauthorized() {
-            ApiError::new(Error::Unauthorized)
-        } else {
-            ApiError::new(Error::Forbidden)
+        match self.reason {
+            DenialReason::MissingCredential | DenialReason::InvalidCredential => {
+                ApiError::new(Error::Unauthorized)
+            }
+            DenialReason::ProviderUnavailable => ApiError::new(Error::Backpressure {
+                code: "AUTHORIZATION_PROVIDER_UNAVAILABLE".to_owned(),
+                message: "authorization provider is unavailable".to_owned(),
+            }),
+            _ => ApiError::new(Error::Forbidden),
         }
     }
 }
@@ -275,7 +360,32 @@ pub struct AuthorizationMetrics {
     pub forbidden: u64,
     pub expired: u64,
     pub constraint_denied: u64,
+    pub unavailable: u64,
     pub configuration_generation: u64,
+    pub configuration_reload_successes: u64,
+    pub configuration_reload_failures: u64,
+    pub configuration_available: bool,
+    pub signature_verifications: u64,
+    pub signature_cache_hits: u64,
+    pub signature_verification_overloads: u64,
+    pub oidc_discovery_attempts: u64,
+    pub oidc_discovery_successes: u64,
+    pub oidc_discovery_not_modified: u64,
+    pub oidc_discovery_failures: u64,
+    pub oidc_jwks_attempts: u64,
+    pub oidc_jwks_successes: u64,
+    pub oidc_jwks_not_modified: u64,
+    pub oidc_jwks_failures: u64,
+    pub oidc_fetch_latency_micros: u64,
+    pub oidc_fetch_latency_buckets: [u64; 8],
+    pub oidc_refresh_attempts: u64,
+    pub oidc_refresh_successes: u64,
+    pub oidc_refresh_failures: u64,
+    pub oidc_cache_publications: u64,
+    pub oidc_cache_failures: u64,
+    pub oidc_semantic_changes: u64,
+    pub oidc_validated_at_unix_seconds: u64,
+    pub oidc_consecutive_failures: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -295,9 +405,35 @@ pub trait AuthorizationProvider: fmt::Debug + Send + Sync + 'static {
 
     fn policy_generation(&self) -> u64;
 
+    /// Non-blocking lifecycle receipt for long-lived data results. Unknown
+    /// providers fail closed until they implement revocation/recovery fencing.
+    fn query_identity_epoch(&self) -> Option<[u8; 32]> {
+        None
+    }
+
+    /// Authorizes two credentials against one provider instance. Reloadable
+    /// wrappers override this method so a governed request cannot cross an
+    /// authorization snapshot activation between its two credentials.
+    fn authorize_pair(
+        &self,
+        initiator: &[u8],
+        approver: &[u8],
+        context: &RequestSecurityContext,
+        now_ms: u64,
+    ) -> Result<(AuthorizedPrincipal, AuthorizedPrincipal), AuthorizationDenial> {
+        let initiator = self.authorize(initiator, context, now_ms)?;
+        let approver = self.authorize(approver, context, now_ms)?;
+        Ok((initiator, approver))
+    }
+
+    fn is_available(&self) -> bool {
+        true
+    }
+
     fn metrics(&self) -> AuthorizationMetrics {
         AuthorizationMetrics {
             configuration_generation: self.policy_generation(),
+            configuration_available: self.is_available(),
             ..AuthorizationMetrics::default()
         }
     }
@@ -311,7 +447,10 @@ pub(crate) fn current_time_millis() -> u64 {
     u64::try_from(now_millis()).unwrap_or(0)
 }
 
-fn bearer<'a>(headers: &'a HeaderMap, name: &'static str) -> Result<&'a [u8], AuthorizationDenial> {
+pub(crate) fn bearer<'a>(
+    headers: &'a HeaderMap,
+    name: &'static str,
+) -> Result<&'a [u8], AuthorizationDenial> {
     let mut values = headers.get_all(name).iter();
     let value = values
         .next()
@@ -324,18 +463,9 @@ fn bearer<'a>(headers: &'a HeaderMap, name: &'static str) -> Result<&'a [u8], Au
         .map_err(|_| AuthorizationDenial::new(DenialReason::InvalidCredential))?;
     let token = value
         .strip_prefix("Bearer ")
-        .filter(|token| {
-            (8..=MAX_BEARER_BYTES).contains(&token.len())
-                && valid_credential_bytes(token.as_bytes())
-        })
+        .filter(|token| cognivium_credentials::validate_bearer(token.as_bytes()).is_ok())
         .ok_or_else(|| AuthorizationDenial::new(DenialReason::InvalidCredential))?;
     Ok(token.as_bytes())
-}
-
-pub(crate) fn valid_credential_bytes(value: &[u8]) -> bool {
-    value.iter().all(|byte| {
-        byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'+' | b'/')
-    })
 }
 
 fn single_context_header(
@@ -352,6 +482,13 @@ fn single_context_header(
     let value = value
         .to_str()
         .map_err(|_| AuthorizationDenial::new(DenialReason::ConstraintDenied))?;
+    validated_context_value(Some(value))
+}
+
+fn validated_context_value(value: Option<&str>) -> Result<Option<String>, AuthorizationDenial> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
     if value.is_empty()
         || value.len() > MAX_CONTEXT_VALUE_BYTES
         || !value
@@ -377,40 +514,130 @@ async fn extract_authorized_header(
     action: Action,
     header: &'static str,
 ) -> Result<AuthorizedPrincipal, ApiError> {
-    state.authorizer.observe(AuthorizationObservation::Attempt);
-    let result = (|| {
-        let credential = bearer(&parts.headers, header)?;
-        let now_ms = current_time_millis();
-        match RequestSecurityContext::from_headers(action, &parts.headers) {
-            Ok(context) => state.authorizer.authorize(credential, &context, now_ms),
-            Err(context_denial) => {
-                let neutral_context = RequestSecurityContext {
-                    action,
-                    purpose: None,
-                    workspace: None,
-                    resource_domain: action.resource_domain(),
-                };
-                match state
-                    .authorizer
-                    .authorize(credential, &neutral_context, now_ms)
+    extract_authorized_request(
+        parts,
+        &state.authorizer,
+        state.transport.as_ref(),
+        action,
+        header,
+    )
+}
+
+pub(super) fn extract_authorized_request(
+    parts: &mut Parts,
+    authorizer: &SharedAuthorizer,
+    transport: Option<&Arc<ReloadableTls>>,
+    action: Action,
+    header: &'static str,
+) -> Result<AuthorizedPrincipal, ApiError> {
+    authorizer.observe(AuthorizationObservation::Attempt);
+    let result = authorize_request(parts, authorizer, transport, action, header);
+    observe_authorization_result(authorizer, action, result)
+}
+
+fn authorize_request(
+    parts: &Parts,
+    authorizer: &SharedAuthorizer,
+    transport: Option<&Arc<ReloadableTls>>,
+    action: Action,
+    header: &'static str,
+) -> Result<AuthorizedPrincipal, AuthorizationDenial> {
+    let credential = bearer(&parts.headers, header)?;
+    let now_ms = current_time_millis();
+    match RequestSecurityContext::from_headers(action, &parts.headers) {
+        Ok(context) => authorizer
+            .authorize(credential, &context, now_ms)
+            .and_then(|principal| {
+                if matches!(action, Action::RetentionRead | Action::RetentionManage)
+                    && principal.tenant() != "system"
                 {
-                    Err(denial) if denial.reason != DenialReason::ConstraintDenied => Err(denial),
-                    Ok(_) | Err(_) => Err(context_denial),
+                    Err(AuthorizationDenial::new(DenialReason::ConstraintDenied))
+                } else {
+                    bind_transport(parts, transport, action, principal)
                 }
+            }),
+        Err(context_denial) => {
+            let neutral_context = RequestSecurityContext {
+                action,
+                purpose: None,
+                workspace: None,
+                resource_domain: action.resource_domain(),
+            };
+            match authorizer.authorize(credential, &neutral_context, now_ms) {
+                Err(denial) if denial.reason != DenialReason::ConstraintDenied => Err(denial),
+                Ok(_) | Err(_) => Err(context_denial),
             }
         }
-    })();
+    }
+}
+
+async fn extract_authorized_header_guarded<F>(
+    parts: &mut Parts,
+    state: &AppState,
+    action: Action,
+    header: &'static str,
+    guard: F,
+) -> Result<AuthorizedPrincipal, ApiError>
+where
+    F: FnOnce(&AuthorizedPrincipal, &AppState) -> Result<(), AuthorizationDenial>,
+{
+    state.authorizer.observe(AuthorizationObservation::Attempt);
+    let result = authorize_request(
+        parts,
+        &state.authorizer,
+        state.transport.as_ref(),
+        action,
+        header,
+    )
+    .and_then(|principal| {
+        guard(&principal, state)?;
+        Ok(principal)
+    });
+    observe_authorization_result(&state.authorizer, action, result)
+}
+
+fn bind_transport(
+    parts: &Parts,
+    transport: Option<&Arc<ReloadableTls>>,
+    action: Action,
+    principal: AuthorizedPrincipal,
+) -> Result<AuthorizedPrincipal, AuthorizationDenial> {
+    let Some(transport) = transport else {
+        return Ok(principal);
+    };
+    let session = parts.extensions.get::<TransportSession>();
+    transport
+        .authorize(
+            session,
+            principal.tenant(),
+            principal.subject(),
+            action.as_str(),
+        )
+        .map_err(|denial| {
+            AuthorizationDenial::new(match denial {
+                TransportPolicyDenial::Unavailable | TransportPolicyDenial::StaleSession => {
+                    DenialReason::ProviderUnavailable
+                }
+                _ => DenialReason::ConstraintDenied,
+            })
+        })?;
+    let session =
+        session.ok_or_else(|| AuthorizationDenial::new(DenialReason::ConstraintDenied))?;
+    Ok(principal.bind_transport(session))
+}
+
+fn observe_authorization_result(
+    authorizer: &SharedAuthorizer,
+    action: Action,
+    result: Result<AuthorizedPrincipal, AuthorizationDenial>,
+) -> Result<AuthorizedPrincipal, ApiError> {
     match result {
         Ok(principal) => {
-            state
-                .authorizer
-                .observe(AuthorizationObservation::Authorized);
+            authorizer.observe(AuthorizationObservation::Authorized);
             Ok(principal)
         }
         Err(denial) => {
-            state
-                .authorizer
-                .observe(AuthorizationObservation::Denied(denial.reason));
+            authorizer.observe(AuthorizationObservation::Denied(denial.reason));
             tracing::warn!(
                 action = action.as_str(),
                 reason = denial.reason.as_str(),
@@ -456,7 +683,6 @@ action_extractor!(SchemaManage, SchemaManage);
 action_extractor!(SemanticRead, SemanticRead);
 action_extractor!(SemanticWrite, SemanticWrite);
 action_extractor!(ResourceRead, ResourceRead);
-action_extractor!(ResourceWrite, ResourceWrite);
 action_extractor!(ResourceManage, ResourceManage);
 action_extractor!(MemoryRead, MemoryRead);
 action_extractor!(MemoryWrite, MemoryWrite);
@@ -467,12 +693,240 @@ action_extractor!(ReceiptRead, ReceiptRead);
 action_extractor!(ReceiptWrite, ReceiptWrite);
 action_extractor!(EventRead, EventRead);
 action_extractor!(EventAck, EventAck);
-action_extractor!(QueryExecute, QueryExecute);
 action_extractor!(RetrievalExecute, RetrievalExecute);
 action_extractor!(IndexRead, IndexRead);
 action_extractor!(IndexManage, IndexManage);
 action_extractor!(AuditRead, AuditRead);
 action_extractor!(ReplicationRead, ReplicationRead);
+action_extractor!(RetentionRead, RetentionRead);
+action_extractor!(RetentionManage, RetentionManage);
+
+#[derive(Debug, Clone)]
+pub(crate) struct SecurityPolicyManage {
+    principal: AuthorizedPrincipal,
+    purpose: Option<String>,
+    workspace: Option<String>,
+}
+
+impl SecurityPolicyManage {
+    pub(crate) fn object_policy_principal(
+        &self,
+    ) -> Result<crate::engine::ObjectPolicyPrincipal, Error> {
+        crate::engine::ObjectPolicyPrincipal::authenticated(
+            self.principal.tenant(),
+            self.principal.subject(),
+            self.principal.policy_generation(),
+            *self.principal.context_digest(),
+            crate::engine::ObjectPolicyRequestScope {
+                agent: None,
+                purpose: self.purpose.as_deref(),
+                workspace: self.workspace.as_deref(),
+            },
+        )
+    }
+}
+
+impl FromRequestParts<AppState> for SecurityPolicyManage {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        let principal = extract_authorized(parts, state, Action::SecurityPolicyManage).await?;
+        let context =
+            RequestSecurityContext::from_headers(Action::SecurityPolicyManage, &parts.headers)
+                .map_err(AuthorizationDenial::into_api_error)?;
+        Ok(Self {
+            principal,
+            purpose: context.purpose,
+            workspace: context.workspace,
+        })
+    }
+}
+
+pub(crate) struct QueryExecute {
+    authorization: PointAuthorization,
+    deadline: cognivium_common::Deadline,
+    origin: std::time::Instant,
+}
+
+impl QueryExecute {
+    pub(crate) fn into_authorization(
+        self,
+    ) -> (
+        PointAuthorization,
+        cognivium_common::Deadline,
+        std::time::Instant,
+    ) {
+        (self.authorization, self.deadline, self.origin)
+    }
+}
+impl fmt::Debug for QueryExecute {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("QueryExecute([REDACTED])")
+    }
+}
+
+impl FromRequestParts<AppState> for QueryExecute {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        use cognivium_common::Deadline;
+        use std::time::{Duration, Instant};
+        let deadline = Deadline::after(Duration::from_secs(30));
+        let origin = Instant::now();
+        let now_ms = current_time_millis();
+        let epoch = state.authorizer.query_identity_epoch();
+        let tls = state
+            .transport
+            .as_ref()
+            .map(|tls| tls.data_identity_receipt());
+        let principal = extract_authorized_header_guarded(
+            parts,
+            state,
+            Action::QueryExecute,
+            "authorization",
+            |principal, state| {
+                if state.object_security.is_some() && !principal.permits(Action::ResourceRead) {
+                    Err(AuthorizationDenial::new(DenialReason::ConstraintDenied))
+                } else {
+                    Ok(())
+                }
+            },
+        )
+        .await?;
+        if state.object_security.is_none() {
+            return Ok(Self {
+                authorization: PointAuthorization::Legacy(principal),
+                deadline,
+                origin,
+            });
+        }
+        let unavailable =
+            || AuthorizationDenial::new(DenialReason::ProviderUnavailable).into_api_error();
+        let epoch = epoch.ok_or_else(unavailable)?;
+        let tls_receipt = match tls {
+            None => None,
+            Some(Some(receipt)) => Some(receipt),
+            Some(None) => return Err(unavailable()),
+        };
+        let transport = state
+            .transport
+            .as_ref()
+            .map(|controller| {
+                let session = parts
+                    .extensions
+                    .get::<TransportSession>()
+                    .cloned()
+                    .ok_or_else(unavailable)?;
+                Ok::<_, ApiError>(DataQueryTransport::new(controller.clone(), session))
+            })
+            .transpose()?;
+        let context = RequestSecurityContext::from_headers(Action::QueryExecute, &parts.headers)
+            .map_err(AuthorizationDenial::into_api_error)?;
+        let credential =
+            bearer(&parts.headers, "authorization").map_err(AuthorizationDenial::into_api_error)?;
+        let expected = data_query::ExpectedAuthentication {
+            principal,
+            epoch,
+            transport: tls_receipt,
+            origin,
+            now_ms,
+        };
+        let principal = data_query::authorize_expected_data_query(
+            &state.db,
+            state.authorizer.clone(),
+            credential,
+            context,
+            deadline,
+            transport,
+            expected,
+        )?;
+        Ok(Self {
+            authorization: PointAuthorization::Secured(principal),
+            deadline,
+            origin,
+        })
+    }
+}
+
+pub(crate) struct QueryPageExecute(QueryExecute);
+impl QueryPageExecute {
+    pub(crate) fn into_authorization(
+        self,
+    ) -> (
+        PointAuthorization,
+        cognivium_common::Deadline,
+        std::time::Instant,
+    ) {
+        self.0.into_authorization()
+    }
+}
+impl FromRequestParts<AppState> for QueryPageExecute {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        QueryExecute::from_request_parts(parts, state)
+            .await
+            .map(Self)
+    }
+}
+
+impl RetentionManage {
+    pub(crate) fn scope(&self) -> Result<crate::RetentionManageScope, Error> {
+        crate::RetentionManageScope::new(
+            self.0.subject(),
+            self.0.policy_generation(),
+            *self.0.context_digest(),
+        )
+    }
+}
+
+impl RetentionRead {
+    pub(crate) fn scope(&self) -> Result<crate::engine::RetentionReadScope, Error> {
+        crate::engine::RetentionReadScope::new(
+            self.0.subject(),
+            self.0.policy_generation(),
+            *self.0.context_digest(),
+        )
+    }
+}
+
+impl AuthorizedPrincipal {
+    pub(crate) fn schema_read_scope(&self) -> Result<crate::engine::SchemaReadScope, Error> {
+        crate::engine::SchemaReadScope::new(
+            self.subject(),
+            self.policy_generation(),
+            *self.context_digest(),
+        )
+    }
+
+    pub(crate) fn semantic_read_scope(&self) -> Result<crate::engine::SemanticReadScope, Error> {
+        crate::engine::SemanticReadScope::new(
+            self.subject(),
+            self.policy_generation(),
+            *self.context_digest(),
+        )
+    }
+}
+
+impl SchemaRead {
+    pub(crate) fn scope(&self) -> Result<crate::engine::SchemaReadScope, Error> {
+        self.0.schema_read_scope()
+    }
+}
+impl SemanticRead {
+    pub(crate) fn scope(&self) -> Result<crate::engine::SemanticReadScope, Error> {
+        self.0.semantic_read_scope()
+    }
+}
 
 impl MemoryWrite {
     pub(crate) fn feedback_principal(&self) -> Result<MemoryFeedbackPrincipal, Error> {
@@ -517,14 +971,8 @@ impl FromRequestParts<AppState> for DeletionGovern {
         parts: &mut Parts,
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
-        let initiator = extract_authorized(parts, state, Action::DeletionGovern).await?;
-        let approver = extract_authorized_header(
-            parts,
-            state,
-            Action::DeletionGovern,
-            APPROVAL_AUTHORIZATION_HEADER,
-        )
-        .await?;
+        let (initiator, approver) =
+            extract_authorized_pair(parts, state, Action::DeletionGovern).await?;
         if initiator.tenant() != approver.tenant()
             || initiator.subject() == approver.subject()
             || initiator.policy_generation() != approver.policy_generation()
@@ -535,6 +983,64 @@ impl FromRequestParts<AppState> for DeletionGovern {
             initiator,
             approver,
         })
+    }
+}
+
+async fn extract_authorized_pair(
+    parts: &mut Parts,
+    state: &AppState,
+    action: Action,
+) -> Result<(AuthorizedPrincipal, AuthorizedPrincipal), ApiError> {
+    state.authorizer.observe(AuthorizationObservation::Attempt);
+    let result = (|| {
+        let initiator = bearer(&parts.headers, "authorization")?;
+        let approver = bearer(&parts.headers, APPROVAL_AUTHORIZATION_HEADER)?;
+        let now_ms = current_time_millis();
+        match RequestSecurityContext::from_headers(action, &parts.headers) {
+            Ok(context) => state
+                .authorizer
+                .authorize_pair(initiator, approver, &context, now_ms)
+                .and_then(|(initiator, approver)| {
+                    Ok((
+                        bind_transport(parts, state.transport.as_ref(), action, initiator)?,
+                        bind_transport(parts, state.transport.as_ref(), action, approver)?,
+                    ))
+                }),
+            Err(context_denial) => {
+                let neutral_context = RequestSecurityContext {
+                    action,
+                    purpose: None,
+                    workspace: None,
+                    resource_domain: action.resource_domain(),
+                };
+                match state
+                    .authorizer
+                    .authorize_pair(initiator, approver, &neutral_context, now_ms)
+                {
+                    Err(denial) if denial.reason != DenialReason::ConstraintDenied => Err(denial),
+                    Ok(_) | Err(_) => Err(context_denial),
+                }
+            }
+        }
+    })();
+    match result {
+        Ok(principals) => {
+            state
+                .authorizer
+                .observe(AuthorizationObservation::Authorized);
+            Ok(principals)
+        }
+        Err(denial) => {
+            state
+                .authorizer
+                .observe(AuthorizationObservation::Denied(denial.reason));
+            tracing::warn!(
+                action = action.as_str(),
+                reason = denial.reason.as_str(),
+                "paired request authorization denied"
+            );
+            Err(denial.into_api_error())
+        }
     }
 }
 
@@ -562,5 +1068,72 @@ pub(super) fn governance_approval(
             algorithm: "blake3".into(),
             value: hasher.finalize().to_hex().to_string(),
         },
+    }
+}
+
+#[cfg(test)]
+mod bearer_contract_tests {
+    use axum::http::{HeaderMap, HeaderValue};
+
+    use super::{APPROVAL_AUTHORIZATION_HEADER, DenialReason, bearer};
+
+    fn header(token: &str) -> HeaderValue {
+        HeaderValue::from_str(&format!("Bearer {token}")).unwrap()
+    }
+
+    #[test]
+    fn primary_and_approval_bearers_share_exact_boundary() {
+        for name in ["authorization", APPROVAL_AUTHORIZATION_HEADER] {
+            let mut headers = HeaderMap::new();
+            let minimum = "a".repeat(cognivium_credentials::MIN_BEARER_BYTES);
+            headers.insert(name, header(&minimum));
+            assert_eq!(bearer(&headers, name).unwrap(), minimum.as_bytes());
+
+            let maximum = "b".repeat(cognivium_credentials::MAX_BEARER_BYTES);
+            headers.insert(name, header(&maximum));
+            assert_eq!(bearer(&headers, name).unwrap(), maximum.as_bytes());
+        }
+    }
+
+    #[test]
+    fn bearer_framing_duplicates_and_invalid_lexemes_fail_closed() {
+        for token in [
+            "a".repeat(cognivium_credentials::MIN_BEARER_BYTES - 1),
+            "a".repeat(cognivium_credentials::MAX_BEARER_BYTES + 1),
+            "token=padding".to_owned(),
+            "token:colon".to_owned(),
+            "token\u{5bc6}\u{94a5}".to_owned(),
+        ] {
+            let mut headers = HeaderMap::new();
+            headers.insert("authorization", header(&token));
+            assert_eq!(
+                bearer(&headers, "authorization").unwrap_err().reason,
+                DenialReason::InvalidCredential
+            );
+        }
+
+        let mut wrong_scheme = HeaderMap::new();
+        wrong_scheme.insert(
+            "authorization",
+            HeaderValue::from_static("bearer secret-token"),
+        );
+        assert_eq!(
+            bearer(&wrong_scheme, "authorization").unwrap_err().reason,
+            DenialReason::InvalidCredential
+        );
+
+        let mut duplicate = HeaderMap::new();
+        duplicate.append(
+            "authorization",
+            HeaderValue::from_static("Bearer token-one"),
+        );
+        duplicate.append(
+            "authorization",
+            HeaderValue::from_static("Bearer token-two"),
+        );
+        assert_eq!(
+            bearer(&duplicate, "authorization").unwrap_err().reason,
+            DenialReason::InvalidCredential
+        );
     }
 }

@@ -45,10 +45,50 @@ pub enum FaultPoint {
     RetentionDirectorySynced,
     RetentionBeforeInstall,
     RetentionInstalled,
+    V4SlotFileSynced,
+    V4SlotReplaced,
+    V4SlotDirectorySynced,
+    V4HeadFileSynced,
+    V4HeadReplaced,
+    V4HeadDirectorySynced,
+    V4BeforeMemoryInstall,
+    V4SegmentCreated,
+    V4SegmentFileSynced,
+    V4SegmentDirectorySynced,
+    V4WitnessCreated,
+    V4WitnessFileSynced,
+    V4WitnessDirectorySynced,
+    V4RecordWritten,
+    V4RecordFileSynced,
+    V4WitnessFrameWritten,
+    V4WitnessFrameSynced,
+    V4RecordBeforeInstall,
+    V4TailBeforeTruncate,
+    V4TailTruncated,
+    V4TailFileSynced,
+    V4RestartSegmentSynced,
+    V4RestartWitnessSynced,
+    V4RestartDirectorySynced,
+    V4WitnessTailBeforeTruncate,
+    V4WitnessTailTruncated,
+    V4WitnessTailFileSynced,
+    V4ReclaimBeforeDelete,
+    V4ReclaimDeleted,
+    V4ExactReclaimBeforeDirectorySync,
+    V4ReclaimDirectorySynced,
 }
 
 #[cfg(any(test, feature = "fault-injection"))]
 impl FaultPoint {
+    pub const V4_MANIFEST: [Self; 7] = [
+        Self::V4SlotFileSynced,
+        Self::V4SlotReplaced,
+        Self::V4SlotDirectorySynced,
+        Self::V4HeadFileSynced,
+        Self::V4HeadReplaced,
+        Self::V4HeadDirectorySynced,
+        Self::V4BeforeMemoryInstall,
+    ];
     pub const RETENTION: [Self; 14] = [
         Self::RetentionBegin,
         Self::RetentionCurrentSynced,
@@ -123,6 +163,15 @@ pub type FaultController = cognivium_testkit::fault::FaultController<FaultPoint>
 pub(crate) struct Hooks {
     #[cfg(any(test, feature = "fault-injection"))]
     pub controller: FaultController,
+}
+
+impl Clone for Hooks {
+    fn clone(&self) -> Self {
+        Self {
+            #[cfg(any(test, feature = "fault-injection"))]
+            controller: self.controller.clone(),
+        }
+    }
 }
 
 impl Hooks {

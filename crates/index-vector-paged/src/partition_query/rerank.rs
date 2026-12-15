@@ -3,7 +3,7 @@ use std::sync::Arc;
 use cognivium_common::{ResourceBudget, Result};
 use cognivium_index_api::{ArtifactByteSource, VectorMetricSpec};
 use cognivium_page_codec::{PageCodecDecoderPool, PageCodecRuntime};
-use cognivium_types::{ScoredId, TenantId};
+use cognivium_types::{ResourceId, ScoredId, TenantId};
 
 use crate::distance;
 use crate::partition_data::{
@@ -24,8 +24,53 @@ pub(super) struct RerankResult {
 
 #[derive(Debug)]
 struct LocatedCandidate {
-    id: cognivium_types::ResourceId,
+    id: ResourceId,
     locator: PointLocator,
+}
+
+impl LocatedCandidate {
+    fn order_key(&self) -> (u64, u32, &ResourceId) {
+        (
+            self.locator.fp32_page_offset,
+            self.locator.record_ordinal,
+            &self.id,
+        )
+    }
+}
+
+fn order_candidates(candidates: &mut [LocatedCandidate]) {
+    candidates.sort_unstable_by(|a, b| a.order_key().cmp(&b.order_key()));
+}
+
+fn page_group(first: PointLocator, rest: &[LocatedCandidate], final_bytes: u64) -> Result<usize> {
+    let locator = first.validate(PARTITION_DATA_FILE_HEADER_BYTES as u64, final_bytes)?;
+    let mut count = 1;
+    for candidate in rest {
+        if candidate.locator.fp32_page_offset != locator.fp32_page_offset {
+            break;
+        }
+        if candidate.locator.fp32_page_bytes != locator.fp32_page_bytes
+            || candidate.locator.page_header_crc32 != locator.page_header_crc32
+        {
+            return Err(corrupt("candidate locators disagree about one FP32 page"));
+        }
+        count += 1;
+    }
+    Ok(count)
+}
+
+fn prepare_page(page: &mut Vec<u8>, bytes: usize) -> Result<()> {
+    // Release smaller storage before growing. A source must see a fresh,
+    // zeroed destination of the requested length on every call.
+    if page.capacity() < bytes {
+        *page = Vec::new();
+        page.try_reserve_exact(bytes)
+            .map_err(|_| limit("candidate FP32 page allocation failed"))?;
+    } else {
+        page.clear();
+    }
+    page.resize(bytes, 0);
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -37,13 +82,13 @@ pub(super) fn rerank(
     metric: VectorMetricSpec,
     tenant: &TenantId,
     query: &[f32],
-    candidates: &[ScoredId],
+    candidates: impl IntoIterator<Item = ResourceId>,
     result_limit: usize,
     budget: &mut ResourceBudget,
 ) -> Result<RerankResult> {
     let mut keys = candidates
-        .iter()
-        .map(|candidate| candidate_key(tenant, candidate.id.clone()))
+        .into_iter()
+        .map(|id| candidate_key(tenant, id))
         .collect::<Vec<_>>();
     keys.sort_unstable();
     let input_count = keys.len();
@@ -66,46 +111,26 @@ pub(super) fn rerank(
                 })
         })
         .collect::<Result<Vec<_>>>()?;
-    candidates.sort_unstable_by_key(|candidate| {
-        (
-            candidate.locator.fp32_page_offset,
-            candidate.locator.record_ordinal,
-            candidate.id.clone(),
-        )
-    });
+    order_candidates(&mut candidates);
     let planned_io = unique_page_bytes(&candidates)?;
     budget.ensure_io(planned_io)?;
 
     let mut top = StableTopK::new(result_limit);
     let mut decoders = PageCodecDecoderPool::with_runtime(codecs.clone());
-    let mut start = 0_usize;
+    let mut candidates = candidates.into_iter();
+    let mut page = Vec::new();
     let mut page_reads = 0_u32;
     let mut page_bytes_total = 0_u64;
-    while start < candidates.len() {
-        let offset = candidates[start].locator.fp32_page_offset;
-        let mut end = start + 1;
-        while end < candidates.len() && candidates[end].locator.fp32_page_offset == offset {
-            end += 1;
-        }
-        let locator = candidates[start]
-            .locator
-            .validate(PARTITION_DATA_FILE_HEADER_BYTES as u64, fp32.final_bytes)?;
-        if candidates[start + 1..end].iter().any(|candidate| {
-            candidate.locator.fp32_page_bytes != locator.fp32_page_bytes
-                || candidate.locator.page_header_crc32 != locator.page_header_crc32
-        }) {
-            return Err(corrupt("candidate locators disagree about one FP32 page"));
-        }
+    while let Some((first, rest)) = candidates.as_slice().split_first() {
+        let locator = first.locator;
+        let count = page_group(locator, rest, fp32.final_bytes)?;
         let page_bytes = locator.fp32_page_bytes as usize;
         if page_bytes < PARTITION_DATA_PAGE_FIXED_HEADER_BYTES
             || page_bytes > fp32.identity.page.maximum_page_bytes as usize
         {
             return Err(corrupt("candidate FP32 page length is invalid"));
         }
-        let mut page = Vec::new();
-        page.try_reserve_exact(page_bytes)
-            .map_err(|_| limit("candidate FP32 page allocation failed"))?;
-        page.resize(page_bytes, 0);
+        prepare_page(&mut page, page_bytes)?;
         budget.consume_io(locator.fp32_page_bytes as u64)?;
         source
             .read_exact_at(locator.fp32_page_offset, &mut page)
@@ -134,7 +159,7 @@ pub(super) fn rerank(
         {
             return Err(corrupt("candidate locator disagrees with its FP32 page"));
         }
-        for candidate in &candidates[start..end] {
+        for candidate in candidates.by_ref().take(count) {
             let record = decoded
                 .records
                 .get(candidate.locator.record_ordinal as usize)
@@ -146,7 +171,7 @@ pub(super) fn rerank(
                 return Err(corrupt("candidate locator identifies another FP32 record"));
             }
             top.insert(
-                candidate.id.clone(),
+                candidate.id,
                 distance::score_bytes(metric, query, &record.representation)?,
             );
         }
@@ -156,7 +181,6 @@ pub(super) fn rerank(
         page_bytes_total = page_bytes_total
             .checked_add(locator.fp32_page_bytes as u64)
             .ok_or_else(|| limit("candidate FP32 page bytes overflow"))?;
-        start = end;
     }
     if page_bytes_total != planned_io {
         return Err(corrupt("candidate FP32 read plan changed during rerank"));
@@ -181,3 +205,6 @@ fn unique_page_bytes(candidates: &[LocatedCandidate]) -> Result<u64> {
     }
     Ok(total)
 }
+
+#[cfg(test)]
+mod tests;

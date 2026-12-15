@@ -8,6 +8,9 @@ pub mod memory;
 pub mod partitioning;
 pub mod quantization;
 mod quarantine_preparation;
+mod quarantine_sweep;
+mod reclamation_claim;
+mod reclamation_recovery;
 pub mod segmented_quantization;
 pub mod sparse;
 mod tracked_workspace;
@@ -20,7 +23,7 @@ pub use artifact_build::{
 pub use artifact_scrub::{ArtifactScrubReport, scrub_range_artifact};
 pub use artifact_source::{
     ArtifactBufferedCursor, ArtifactByteSource, ArtifactOpenMode, ArtifactRangeFile,
-    ArtifactRangeSnapshot, ArtifactSourceCursor, ArtifactSourceUsage,
+    ArtifactRangeReuse, ArtifactRangeSnapshot, ArtifactSourceCursor, ArtifactSourceUsage,
 };
 pub use external_build::{
     ArtifactBuildWorkspace, ExternalBuildPlan, ExternalBuildProfiler, ExternalBuildProjection,
@@ -29,6 +32,9 @@ pub use external_build::{
     ScratchArtifact, ScratchId,
 };
 pub use quarantine_preparation::ArtifactQuarantinePreparation;
+pub use quarantine_sweep::{ArtifactQuarantineSweep, ArtifactSweepProgress};
+pub use reclamation_claim::{ArtifactReclamationAvailability, ArtifactReclamationClaim};
+pub use reclamation_recovery::{ArtifactReclamationOutcome, ArtifactReclamationRecovery};
 pub use tracked_workspace::{ArtifactWorkspaceUsage, TrackedArtifactBuildWorkspace};
 pub use workspace_publish::{
     ArtifactWorkspaceBuildOutput, ArtifactWorkspacePlan, ArtifactWorkspaceProducer,
@@ -806,6 +812,36 @@ pub trait ArtifactStore: Send + Sync + std::fmt::Debug {
         ))
     }
 
+    /// Plans the additional, simultaneously retained memory for explicitly
+    /// batched final-file durability. Callers must add it to their frozen
+    /// build peak and use the same parent account when executing publication.
+    fn workspace_sync_memory_bytes(
+        &self,
+        _plan: ArtifactWorkspacePlan,
+        _participants: usize,
+    ) -> Result<usize> {
+        Err(StableError::new(
+            "ARTIFACT_WORKSPACE_SYNC_UNSUPPORTED",
+            "artifact store does not support bounded workspace durability",
+        ))
+    }
+
+    /// Opt-in publication: every final file must complete durability before
+    /// Manifest/install. Uses the caller's original memory and write-I/O
+    /// account/absolute deadline; never silently falls back to another policy.
+    fn publish_workspace_with_sync(
+        &self,
+        _seed: ArtifactManifestSeed,
+        _producer: Box<dyn ArtifactWorkspaceProducer>,
+        _memory: &cognivium_common::SharedMemoryBudget,
+        _participants: usize,
+    ) -> Result<ArtifactWorkspacePublishedArtifacts> {
+        Err(StableError::new(
+            "ARTIFACT_WORKSPACE_SYNC_UNSUPPORTED",
+            "artifact store does not support bounded workspace durability",
+        ))
+    }
+
     fn open(&self, key: &ArtifactKey, expected_manifest: &Digest) -> Result<ArtifactSnapshot>;
 
     fn open_range(
@@ -821,6 +857,19 @@ pub trait ArtifactStore: Send + Sync + std::fmt::Debug {
 
     fn contains(&self, key: &ArtifactKey) -> Result<bool>;
 
+    /// Metadata-only presence under the caller's original cumulative budget.
+    /// Unknown stores must not silently fall back to an ungoverned check.
+    fn contains_with_budget(
+        &self,
+        _key: &ArtifactKey,
+        _budget: &mut ResourceBudget,
+    ) -> Result<bool> {
+        Err(StableError::new(
+            "ARTIFACT_PRESENCE_UNSUPPORTED",
+            "artifact store does not support budgeted presence checks",
+        ))
+    }
+
     fn quarantine(&self, key: &ArtifactKey, reason: &str) -> Result<ArtifactQuarantineReceipt>;
 
     /// Reserves cleanup ownership before publication, without filesystem I/O.
@@ -834,7 +883,105 @@ pub trait ArtifactStore: Send + Sync + std::fmt::Debug {
         ))
     }
 
+    /// Acquires exclusive physical protection and validates the exact bound
+    /// Manifest identity under the caller's cumulative budget and deadline.
+    fn claim_reclamation(
+        &self,
+        _key: &ArtifactKey,
+        _expected_manifest: &Digest,
+        _budget: &mut ResourceBudget,
+    ) -> Result<Box<dyn ArtifactReclamationClaim + '_>> {
+        Err(StableError::new(
+            "ARTIFACT_RECLAMATION_UNSUPPORTED",
+            "artifact store does not support bound exclusive reclamation claims",
+        ))
+    }
+
+    /// Read-only, nonblocking observation of exact bound identity and physical
+    /// protection. It reserves no future right; mutation must acquire a claim.
+    fn probe_reclamation(
+        &self,
+        _key: &ArtifactKey,
+        _expected_manifest: &Digest,
+        _budget: &mut ResourceBudget,
+    ) -> Result<ArtifactReclamationAvailability> {
+        Err(StableError::new(
+            "ARTIFACT_RECLAMATION_PROBE_UNSUPPORTED",
+            "artifact store does not support readonly reclamation observation",
+        ))
+    }
+
+    /// Protects one interrupted publication by its complete frozen seed.
+    /// The caller must separately prove it has no durable Catalog reference.
+    /// This certifies physical identity only, never Ready or publication proof.
+    fn claim_interrupted_publication(
+        &self,
+        _seed: &ArtifactManifestSeed,
+        _budget: &mut ResourceBudget,
+    ) -> Result<Box<dyn ArtifactReclamationClaim + '_>> {
+        Err(StableError::new(
+            "ARTIFACT_PUBLICATION_RECOVERY_UNSUPPORTED",
+            "artifact store does not support exact interrupted publication claims",
+        ))
+    }
+
     fn sweep_quarantine(&self, before_unix_millis: u64, limit: u32) -> Result<ArtifactSweepReport>;
+
+    /// Creates a charged lifecycle owner. Unsupported adapters must not fall
+    /// back to ungoverned traversal or pretend a partial sweep is complete.
+    fn begin_quarantine_sweep<'a>(
+        &'a self,
+        _before_unix_millis: u64,
+        _limit: u32,
+        _budget: &mut ResourceBudget,
+    ) -> Result<Box<dyn ArtifactQuarantineSweep + 'a>> {
+        Err(StableError::new(
+            "ARTIFACT_QUARANTINE_SWEEP_UNSUPPORTED",
+            "artifact store does not support bounded quarantine sweeps",
+        ))
+    }
+
+    /// Creates an independently owned cursor with the same bounded sweep
+    /// semantics. Retained handles must share the original resource domains;
+    /// ownership never extends or replaces a captured operation account.
+    fn begin_owned_quarantine_sweep(
+        &self,
+        _before_unix_millis: u64,
+        _limit: u32,
+        _budget: &mut ResourceBudget,
+    ) -> Result<Box<dyn ArtifactQuarantineSweep + 'static>> {
+        Err(StableError::new(
+            "ARTIFACT_OWNED_QUARANTINE_SWEEP_UNSUPPORTED",
+            "artifact store does not support owned bounded quarantine sweeps",
+        ))
+    }
+
+    /// Single root traversal with bounded batches and busy deferral before
+    /// mutation. Ordering is within batches, not globally oldest-first. A late
+    /// root error may leave a valid durable prefix, observable via progress.
+    fn begin_background_quarantine_sweep(
+        &self,
+        _before_unix_millis: u64,
+        _batch_limit: u32,
+        _budget: &mut ResourceBudget,
+    ) -> Result<Box<dyn ArtifactQuarantineSweep + 'static>> {
+        Err(StableError::new(
+            "ARTIFACT_BACKGROUND_QUARANTINE_SWEEP_UNSUPPORTED",
+            "artifact store does not support background quarantine cycles",
+        ))
+    }
+
+    /// Establishes protected two-parent durability before classifying absent
+    /// sources. The budget remains exclusively borrowed until the owner drops.
+    fn begin_reclamation_recovery<'a>(
+        &'a self,
+        _budget: &'a mut ResourceBudget,
+    ) -> Result<Box<dyn ArtifactReclamationRecovery + 'a>> {
+        Err(StableError::new(
+            "ARTIFACT_RECLAMATION_RECOVERY_UNSUPPORTED",
+            "artifact store does not support protected reclamation recovery",
+        ))
+    }
 }
 
 pub trait Index: Send + Sync + std::fmt::Debug {
@@ -988,6 +1135,16 @@ pub trait IndexProvider: Send + Sync {
         ArtifactOpenMode::Eager
     }
     fn validate(&self, config: &[u8]) -> Result<Digest>;
+    /// Temporary memory needed to calculate the buffered build plan.
+    /// The runtime reserves this from its existing parent before planning.
+    fn build_planning_memory(
+        &self,
+        _descriptor: &IndexDescriptor,
+        _normalized_config: &[u8],
+        _deltas: &[IndexDelta],
+    ) -> Result<Option<memory::IndexMemoryEstimate>> {
+        Ok(None)
+    }
     fn build_memory(
         &self,
         _descriptor: &IndexDescriptor,

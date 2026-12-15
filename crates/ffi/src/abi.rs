@@ -2,6 +2,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
 use std::slice;
 
+use crate::arrow_stream::{self, ArrowArrayStream};
 use crate::budget::OwnedInput;
 use crate::dispatch;
 use crate::failure::Failure;
@@ -123,6 +124,85 @@ pub unsafe extern "C" fn cognivium_v1_execute_json(
         Err(_) => {
             // SAFETY: Non-null writable output is checked above.
             unsafe { install_panic(output) }
+        }
+    }
+}
+
+/// # Safety
+///
+/// `output` must point to writable storage and must not alias internal database state.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cognivium_v1_refresh_security(
+    handle: CogniviumHandle,
+    output: *mut CogniviumBuffer,
+) -> u32 {
+    if output.is_null() {
+        return Status::InvalidArgument.code();
+    }
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        let database = registry::database(handle)?;
+        dispatch::refresh_security(&database)
+    }));
+    match result {
+        Ok(Ok(bytes)) => {
+            // SAFETY: Non-null writable output is checked above.
+            unsafe { install_bytes(output, bytes, Status::Ok) }
+        }
+        Ok(Err(failure)) => {
+            // SAFETY: Non-null writable output is checked above.
+            unsafe { install_failure(output, failure) }
+        }
+        Err(_) => {
+            // SAFETY: Non-null writable output is checked above.
+            unsafe { install_panic(output) }
+        }
+    }
+}
+
+/// # Safety
+///
+/// Non-null `input` must reference `input_len` readable bytes for this call.
+/// `stream_out` and `error_out` must be distinct writable, uninitialized
+/// storage. A successful stream must be released through its C Stream callback.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cognivium_v1_query_arrow(
+    handle: CogniviumHandle,
+    input: *const u8,
+    input_len: usize,
+    stream_out: *mut ArrowArrayStream,
+    error_out: *mut CogniviumBuffer,
+) -> u32 {
+    if stream_out.is_null() || error_out.is_null() {
+        return Status::InvalidArgument.code();
+    }
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: The caller promises a bounded readable input range.
+        let input = unsafe { copy_input(input, input_len, MAX_EXECUTE_BYTES) }?;
+        let database = registry::database(handle)?;
+        arrow_stream::open(database, input)
+    }));
+    match result {
+        Ok(Ok(stream)) => {
+            // SAFETY: Both non-null outputs are distinct writable storage.
+            unsafe {
+                ptr::write(stream_out, stream);
+                ptr::write(error_out, CogniviumBuffer::empty());
+            }
+            Status::Ok.code()
+        }
+        Ok(Err(failure)) => {
+            // SAFETY: Both non-null outputs are distinct writable storage.
+            unsafe {
+                ptr::write(stream_out, ArrowArrayStream::empty());
+                install_failure(error_out, failure)
+            }
+        }
+        Err(_) => {
+            // SAFETY: Both non-null outputs are distinct writable storage.
+            unsafe {
+                ptr::write(stream_out, ArrowArrayStream::empty());
+                install_panic(error_out)
+            }
         }
     }
 }

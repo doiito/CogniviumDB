@@ -4,7 +4,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
-use axum::http::header::{CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE, WWW_AUTHENTICATE};
+#[cfg(test)]
+use axum::http::header::WWW_AUTHENTICATE;
+use axum::http::header::{CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -15,28 +17,73 @@ use tower_http::catch_panic::CatchPanicLayer;
 use tower_http::trace::TraceLayer;
 use uuid::Uuid;
 
-use crate::engine::{Database, QueryFailure, now_millis};
+use cognivium_transport_tls::{ReloadableTls, TransportMetricSnapshot};
+
+use crate::engine::{Database, now_millis};
 use crate::error::Error;
 use crate::model::*;
 
 mod authorization;
+mod authorized_point_body;
+mod database_bound_authorizer;
+mod encrypted_http;
+mod encrypted_index;
+mod encrypted_knowledge;
+mod encrypted_memory;
+mod encrypted_observability;
+mod error_response;
+mod grpc_query;
+mod hook_trust;
+mod observation_point;
+mod query_audit_read;
+mod query_body;
+mod query_page_body;
+mod query_route;
+mod resource_point;
+mod response_body;
+pub use error_response::ApiError;
+use error_response::ErrorEnvelope;
 mod hot_router;
+mod memory_feedback;
+mod reloadable_authorizer;
 mod replication;
+mod retention;
+mod runtime_security;
+mod schema_page;
+mod semantic_page;
+mod signed_tokens;
+pub use runtime_security::RouterRuntimeSecurity;
 mod static_keys;
 
 pub use authorization::{
-    APPROVAL_AUTHORIZATION_HEADER, Action, AuthorizationDenial, AuthorizationMetrics,
-    AuthorizationObservation, AuthorizationProvider, AuthorizedPrincipal, DenialReason,
-    PURPOSE_HEADER, RequestSecurityContext, SharedAuthorizer, WORKSPACE_HEADER,
+    APPROVAL_AUTHORIZATION_HEADER, Action, AuthenticatedResourceWrite, AuthorizationDenial,
+    AuthorizationMetrics, AuthorizationObservation, AuthorizationProvider, AuthorizedPrincipal,
+    DataQueryTransport, DenialReason, PURPOSE_HEADER, RequestSecurityContext, SharedAuthorizer,
+    WORKSPACE_HEADER, authorize_data_query, authorize_data_query_with_transport,
 };
 use authorization::{
     AuditRead, DeletionGovern, EventAck, EventRead, IndexManage, IndexRead, KnowledgeManage,
     KnowledgeRead, KnowledgeWrite, MemoryManage, MemoryRead, MemoryWrite, MetricsRead,
-    ProvenanceRead, ProvenanceWrite, QueryExecute, ReceiptRead, ReceiptWrite, ResourceManage,
-    ResourceRead, ResourceWrite, RetrievalExecute, SchemaManage, SchemaRead, SemanticRead,
-    SemanticWrite,
+    ProvenanceRead, ProvenanceWrite, QueryExecute, QueryPageExecute, ReceiptRead, ReceiptWrite,
+    ResourceManage, ResourceRead, ResourceWrite, RetrievalExecute, SchemaManage, SchemaRead,
+    SecurityPolicyManage, SemanticRead, SemanticWrite,
+};
+pub use database_bound_authorizer::DatabaseBoundAuthorizer;
+pub use encrypted_index::{
+    encrypted_database_router, encrypted_database_router_with_authorizer,
+    encrypted_database_router_with_runtime,
+};
+pub use encrypted_knowledge::{
+    encrypted_knowledge_router, encrypted_knowledge_router_with_authorizer,
+    encrypted_knowledge_router_with_runtime,
+};
+pub use encrypted_observability::{
+    EncryptedObservabilityRuntime, encrypted_observability_router,
+    encrypted_observability_router_with_authorizer, encrypted_observability_router_with_runtime,
 };
 pub use hot_router::HotRouter;
+pub use reloadable_authorizer::ReloadableAuthorizer;
+pub use signed_tokens::{SignedTokenMetricSink, SignedTokenOptions, SignedTokenProvider};
 pub use static_keys::ApiKeys;
 
 pub const PROTOCOL_VERSION: &str = "1";
@@ -46,9 +93,13 @@ const QUERY_FAILURE_DETAIL_KEY: &str = "query_receipt_v1";
 
 #[derive(Debug, Clone)]
 pub(crate) struct AppState {
+    retention_sessions: retention::catch_up::SessionManager,
     pub(crate) db: Arc<Database>,
     pub(crate) authorizer: SharedAuthorizer,
+    pub(crate) transport: Option<Arc<ReloadableTls>>,
     readiness: Option<Arc<AtomicBool>>,
+    object_security: Option<Arc<crate::ObjectSecurityAnchorControl>>,
+    pub(crate) max_body_bytes: usize,
 }
 
 pub fn router(db: Arc<Database>, keys: ApiKeys, max_body_bytes: usize) -> Router {
@@ -60,7 +111,7 @@ pub fn router_with_authorizer(
     authorizer: SharedAuthorizer,
     max_body_bytes: usize,
 ) -> Router {
-    router_with_authorizer_and_readiness(db, authorizer, max_body_bytes, None)
+    router_with_optional_security(db, authorizer, max_body_bytes, None, None)
 }
 
 pub fn router_with_readiness(
@@ -69,25 +120,75 @@ pub fn router_with_readiness(
     max_body_bytes: usize,
     readiness: Arc<AtomicBool>,
 ) -> Router {
-    router_with_authorizer_and_readiness(db, keys.authorizer(), max_body_bytes, Some(readiness))
+    router_with_authorizer_and_readiness(db, keys.authorizer(), max_body_bytes, readiness)
 }
 
-fn router_with_authorizer_and_readiness(
+pub fn router_with_authorizer_and_readiness(
+    db: Arc<Database>,
+    authorizer: SharedAuthorizer,
+    max_body_bytes: usize,
+    readiness: Arc<AtomicBool>,
+) -> Router {
+    router_with_optional_security(db, authorizer, max_body_bytes, Some(readiness), None)
+}
+
+pub fn router_with_authorizer_readiness_and_transport(
+    db: Arc<Database>,
+    authorizer: SharedAuthorizer,
+    max_body_bytes: usize,
+    readiness: Arc<AtomicBool>,
+    transport: Arc<ReloadableTls>,
+) -> Router {
+    router_with_optional_security(
+        db,
+        authorizer,
+        max_body_bytes,
+        Some(readiness),
+        Some(transport),
+    )
+}
+
+fn router_with_optional_security(
     db: Arc<Database>,
     authorizer: SharedAuthorizer,
     max_body_bytes: usize,
     readiness: Option<Arc<AtomicBool>>,
+    transport: Option<Arc<ReloadableTls>>,
 ) -> Router {
-    let state = AppState {
+    router_with_runtime_security(
         db,
         authorizer,
-        readiness,
+        max_body_bytes,
+        RouterRuntimeSecurity {
+            readiness,
+            transport,
+            object_security: None,
+        },
+    )
+}
+
+pub fn router_with_runtime_security(
+    db: Arc<Database>,
+    authorizer: SharedAuthorizer,
+    max_body_bytes: usize,
+    security: RouterRuntimeSecurity,
+) -> Router {
+    let state = AppState {
+        retention_sessions: Default::default(),
+        db,
+        authorizer,
+        transport: security.transport,
+        readiness: security.readiness,
+        object_security: security.object_security,
+        max_body_bytes,
     };
     Router::new()
         .route("/health/live", get(live))
         .route("/health/ready", get(ready))
+        .route("/health/security", get(runtime_security::security_ready))
         .route("/metrics", get(metrics))
         .route("/v1/knowledge/external-observations", post(ingest))
+        .merge(observation_point::routes())
         .route(
             "/v1/knowledge/observations/maintenance/reap-expired",
             post(reap_expired_observations),
@@ -173,7 +274,7 @@ fn router_with_authorizer_and_readiness(
         )
         .route(
             "/v1/resources/{id}",
-            get(get_resource).delete(delete_resource),
+            get(resource_point::get_resource).delete(delete_resource),
         )
         .route("/v1/memories", post(upsert_memory).get(memories))
         .route("/v1/memories/search", post(search_memories))
@@ -182,17 +283,41 @@ fn router_with_authorizer_and_readiness(
             post(reap_expired_memories),
         )
         .route("/v1/memories/{id}", delete(delete_memory))
-        .route("/v1/memory-feedback", post(record_memory_feedback))
+        .route(
+            "/v1/memory-feedback",
+            post(memory_feedback::record_memory_feedback),
+        )
         .route(
             "/v1/memory-feedback/reviewed",
-            post(record_reviewed_memory_feedback),
+            post(memory_feedback::record_reviewed_memory_feedback),
         )
-        .route("/v1/memory-feedback/search", post(search_memory_feedback))
-        .route("/v1/memory-feedback/{id}", get(get_memory_feedback))
-        .route("/v1/memory-consolidations", post(consolidate_memory))
+        .route(
+            "/v1/memory-feedback/search",
+            post(memory_feedback::search_memory_feedback),
+        )
+        .route(
+            "/v1/memory-feedback/{id}/adjudications",
+            post(memory_feedback::adjudicate_memory_feedback),
+        )
+        .route(
+            "/v1/memory-feedback/{id}/adjudication",
+            get(memory_feedback::get_memory_feedback_adjudication),
+        )
+        .route(
+            "/v1/memory-feedback/{id}/adjudications/search",
+            post(memory_feedback::search_memory_feedback_adjudications),
+        )
+        .route(
+            "/v1/memory-feedback/{id}",
+            get(memory_feedback::get_memory_feedback),
+        )
+        .route(
+            "/v1/memory-consolidations",
+            post(memory_feedback::consolidate_memory),
+        )
         .route(
             "/v1/memory-consolidations/{id}",
-            get(get_memory_consolidation),
+            get(memory_feedback::get_memory_consolidation),
         )
         .route("/v1/provenance/refs", post(register_provenance))
         .route("/v1/provenance/refs/{id}", get(get_provenance))
@@ -200,8 +325,18 @@ fn router_with_authorizer_and_readiness(
         .route("/v1/execution-receipts/{id}", get(get_execution))
         .route("/v1/events/outbox", get(outbox))
         .route("/v1/events/outbox/ack", post(ack_outbox))
-        .route("/v1/query", post(query_language))
-        .route("/v1/query/pages", post(query_language_page))
+        .route(
+            "/v1/security/hook-trust/rotate",
+            post(hook_trust::rotate).layer(DefaultBodyLimit::max(
+                crate::security_wire::MAXIMUM_HOOK_TRUST_BYTES,
+            )),
+        )
+        .route("/v1/query", post(query_route::query_language))
+        .route("/v1/query/pages", post(query_route::query_language_page))
+        .route(
+            "/cognivium.query.v1.QueryService/StreamPages",
+            post(grpc_query::stream_pages),
+        )
         .route("/v1/graph/analytics", post(graph_analytics))
         .route("/v1/indexes/generations", post(build_index_generation))
         .route("/v1/indexes/health", get(index_health))
@@ -220,8 +355,12 @@ fn router_with_authorizer_and_readiness(
             post(reclaim_index_generations),
         )
         .route("/v1/audit", get(audit))
+        .route("/v1/audit/query-pages", get(query_audit_read::history))
         .route("/v1/retrieval/graph-rag", post(graph_rag))
+        .merge(schema_page::routes())
+        .merge(semantic_page::routes())
         .merge(replication::routes())
+        .merge(retention::routes())
         .layer(DefaultBodyLimit::max(max_body_bytes))
         .layer(CatchPanicLayer::new())
         .layer(TraceLayer::new_for_http())
@@ -233,6 +372,8 @@ async fn protocol_version(request: Request, next: Next) -> Response {
     let requested = request.headers().get(PROTOCOL_VERSION_HEADER);
     let mut response = if requested.is_none_or(|value| value == PROTOCOL_VERSION) {
         next.run(request).await
+    } else if request.uri().path() == "/cognivium.query.v1.QueryService/StreamPages" {
+        grpc_query::reject(grpc_query::Code::Unimplemented)
     } else {
         let trace_id = Uuid::now_v7().to_string();
         (
@@ -270,14 +411,34 @@ async fn ready(State(state): State<AppState>) -> Response {
         .as_ref()
         .is_none_or(|ready| ready.load(Ordering::Acquire));
     match metrics {
-        Ok(metrics) if state.db.is_ready() && generation_ready => (
-            StatusCode::OK,
-            Json(Health {
-                status: "ready",
-                commit_seq: Some(metrics.commit_seq),
-            }),
-        )
-            .into_response(),
+        Ok(metrics)
+            if state.db.is_ready()
+                && generation_ready
+                && state.authorizer.is_available()
+                && state.object_security.as_ref().is_none_or(|control| {
+                    control
+                        .check_all_data_tenants(
+                            &state.db,
+                            cognivium_common::Deadline::after(std::time::Duration::from_millis(
+                                100,
+                            )),
+                        )
+                        .is_ok()
+                })
+                && state
+                    .transport
+                    .as_ref()
+                    .is_none_or(|transport| transport.is_available()) =>
+        {
+            (
+                StatusCode::OK,
+                Json(Health {
+                    status: "ready",
+                    commit_seq: Some(metrics.commit_seq),
+                }),
+            )
+                .into_response()
+        }
         _ => (
             StatusCode::SERVICE_UNAVAILABLE,
             Json(Health {
@@ -297,6 +458,7 @@ async fn metrics(
     Ok(Json(MetricsResponse {
         database: state.db.metrics()?,
         authorization: state.authorizer.metrics(),
+        transport: state.transport.as_ref().map(|value| value.metrics()),
     }))
 }
 
@@ -511,21 +673,22 @@ async fn register_context(
     ))
 }
 
-async fn contexts(
-    State(state): State<AppState>,
-    auth: SchemaRead,
-) -> Result<Json<Vec<ContextRecord>>, ApiError> {
+async fn contexts(State(state): State<AppState>, auth: SchemaRead) -> Result<Response, ApiError> {
     let tenant = auth.tenant();
-    Ok(Json(state.db.contexts(tenant)?))
+    schema_list_response(state.db.encode_contexts_response(tenant)?)
 }
 
 async fn process_semantic_document(
     State(state): State<AppState>,
     auth: SemanticWrite,
     Json(request): Json<SemanticProcessRequest>,
-) -> Result<Json<ProcessedDocument>, ApiError> {
+) -> Result<Response, ApiError> {
     let tenant = auth.tenant();
-    Ok(Json(state.db.process_semantic_document(tenant, &request)?))
+    response_body::private_json(
+        state
+            .db
+            .encode_semantic_process_response(tenant, &request)?,
+    )
 }
 
 async fn register_shape_set(
@@ -559,12 +722,9 @@ async fn activate_shape_set(
     )?))
 }
 
-async fn shape_sets(
-    State(state): State<AppState>,
-    auth: SchemaRead,
-) -> Result<Json<Vec<ShapeSetRecord>>, ApiError> {
+async fn shape_sets(State(state): State<AppState>, auth: SchemaRead) -> Result<Response, ApiError> {
     let tenant = auth.tenant();
-    Ok(Json(state.db.shape_sets(tenant)?))
+    schema_list_response(state.db.encode_shape_sets_response(tenant)?)
 }
 
 async fn register_ontology(
@@ -598,12 +758,9 @@ async fn activate_ontology(
     )?))
 }
 
-async fn ontologies(
-    State(state): State<AppState>,
-    auth: SchemaRead,
-) -> Result<Json<Vec<OntologyRecord>>, ApiError> {
+async fn ontologies(State(state): State<AppState>, auth: SchemaRead) -> Result<Response, ApiError> {
     let tenant = auth.tenant();
-    Ok(Json(state.db.ontologies(tenant)?))
+    schema_list_response(state.db.encode_ontologies_response(tenant)?)
 }
 
 async fn register_projection_set(
@@ -623,9 +780,23 @@ async fn register_projection_set(
 async fn projection_sets(
     State(state): State<AppState>,
     auth: SchemaRead,
-) -> Result<Json<Vec<ProjectionSetRecord>>, ApiError> {
+) -> Result<Response, ApiError> {
     let tenant = auth.tenant();
-    Ok(Json(state.db.projection_sets(tenant)?))
+    schema_list_response(state.db.encode_projection_sets_response(tenant)?)
+}
+
+fn schema_list_response(bytes: bytes::Bytes) -> Result<Response, ApiError> {
+    let length =
+        HeaderValue::from_str(&bytes.len().to_string()).map_err(|error| Error::Corruption {
+            offset: 0,
+            reason: format!("schema list wire content length is invalid: {error}"),
+        })?;
+    let mut response = Response::new(Body::from(bytes));
+    response
+        .headers_mut()
+        .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    response.headers_mut().insert(CONTENT_LENGTH, length);
+    Ok(response)
 }
 
 async fn build_projection_set(
@@ -699,6 +870,12 @@ async fn export_semantic_document(
     let export = state
         .db
         .export_semantic_document(auth.tenant(), &id, &request)?;
+    semantic_export_response(export)
+}
+
+fn semantic_export_response<T: Into<Body>>(
+    export: SemanticDocumentExport<T>,
+) -> Result<Response, ApiError> {
     let content_type =
         HeaderValue::from_str(&export.media_type).map_err(|error| Error::Corruption {
             offset: 0,
@@ -718,7 +895,7 @@ async fn export_semantic_document(
     let document_version = semantic_export_header(&export.semantic_document_version.to_string())?;
     let snapshot_seq = semantic_export_header(&export.snapshot_seq.to_string())?;
     let context_generation = semantic_export_header(&export.context_generation.to_string())?;
-    let mut response = Response::new(Body::from(export.content));
+    let mut response = Response::new(export.content.into());
     let headers = response.headers_mut();
     headers.insert(CONTENT_TYPE, content_type);
     headers.insert(CONTENT_LENGTH, content_length);
@@ -747,13 +924,13 @@ async fn semantic_derived(
     Path(id): Path<String>,
     auth: SemanticRead,
     Query(query): Query<ResourceQuery>,
-) -> Result<Json<Vec<DerivedSemanticRecord>>, ApiError> {
+) -> Result<Response, ApiError> {
     let tenant = auth.tenant();
-    Ok(Json(state.db.semantic_derived(
+    response_body::private_json(state.db.encode_semantic_derived_response(
         tenant,
         &id,
         query.snapshot_seq,
-    )?))
+    )?)
 }
 
 #[derive(Debug, Deserialize)]
@@ -766,13 +943,13 @@ async fn projection_rows(
     Path(projection_set_id): Path<String>,
     auth: SchemaRead,
     Query(query): Query<ProjectionRowsQuery>,
-) -> Result<Json<Vec<TypedProjectionRecord>>, ApiError> {
+) -> Result<Response, ApiError> {
     let tenant = auth.tenant();
-    Ok(Json(state.db.projection_rows(
+    response_body::private_json(state.db.encode_projection_rows_response(
         tenant,
         &projection_set_id,
         query.generation,
-    )?))
+    )?)
 }
 
 #[derive(Debug, Deserialize)]
@@ -805,14 +982,18 @@ async fn verify_answer(
 }
 
 fn idempotency_key(headers: &HeaderMap) -> Result<&str, ApiError> {
-    headers
-        .get("idempotency-key")
-        .and_then(|value| value.to_str().ok())
-        .ok_or_else(|| {
-            ApiError::new(Error::InvalidInput(
-                "Idempotency-Key header is required".into(),
-            ))
-        })
+    let mut values = headers.get_all("idempotency-key").iter();
+    let value = values.next();
+    if value.is_none() || values.next().is_some() {
+        return Err(ApiError::new(Error::InvalidInput(
+            "exactly one Idempotency-Key header is required".into(),
+        )));
+    }
+    value.and_then(|value| value.to_str().ok()).ok_or_else(|| {
+        ApiError::new(Error::InvalidInput(
+            "exactly one valid Idempotency-Key header is required".into(),
+        ))
+    })
 }
 
 async fn upsert_resource(
@@ -821,11 +1002,10 @@ async fn upsert_resource(
     headers: HeaderMap,
     Json(request): Json<ResourceWriteRequest>,
 ) -> Result<(StatusCode, Json<ManagedWriteResponse>), ApiError> {
-    let tenant = auth.tenant();
     let key = idempotency_key(&headers)?;
     Ok((
         StatusCode::CREATED,
-        Json(state.db.upsert_resource(tenant, key, &request)?),
+        Json(auth.upsert(&state.db, key, &request)?),
     ))
 }
 
@@ -836,16 +1016,6 @@ async fn search_resources(
 ) -> Result<Json<Vec<ResourceObject>>, ApiError> {
     let tenant = auth.tenant();
     Ok(Json(state.db.search_resources(tenant, &request)?))
-}
-
-async fn get_resource(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-    auth: ResourceRead,
-    Query(query): Query<ResourceQuery>,
-) -> Result<Json<ResourceObject>, ApiError> {
-    let tenant = auth.tenant();
-    Ok(Json(state.db.resource(tenant, &id, query.snapshot_seq)?))
 }
 
 #[derive(Debug, Deserialize)]
@@ -860,9 +1030,8 @@ async fn delete_resource(
     headers: HeaderMap,
     Json(request): Json<DeleteRequest>,
 ) -> Result<Json<ManagedWriteResponse>, ApiError> {
-    let tenant = auth.tenant();
     let key = idempotency_key(&headers)?;
-    Ok(Json(state.db.delete_resource(tenant, &id, key, &request)?))
+    Ok(Json(auth.delete(&state.db, &id, key, &request)?))
 }
 
 async fn reap_retained_artifacts(
@@ -975,86 +1144,6 @@ async fn delete_memory(
     Ok(Json(state.db.delete_memory(tenant, &id, key, &request)?))
 }
 
-async fn record_memory_feedback(
-    State(state): State<AppState>,
-    auth: MemoryWrite,
-    headers: HeaderMap,
-    Json(request): Json<MemoryFeedbackWriteRequest>,
-) -> Result<(StatusCode, Json<ManagedWriteResponse>), ApiError> {
-    let key = idempotency_key(&headers)?;
-    let principal = auth.feedback_principal()?;
-    Ok((
-        StatusCode::CREATED,
-        Json(
-            state
-                .db
-                .record_memory_feedback(auth.tenant(), key, &request, &principal)?,
-        ),
-    ))
-}
-
-async fn record_reviewed_memory_feedback(
-    State(state): State<AppState>,
-    auth: MemoryManage,
-    headers: HeaderMap,
-    Json(request): Json<MemoryFeedbackWriteRequest>,
-) -> Result<(StatusCode, Json<ManagedWriteResponse>), ApiError> {
-    let key = idempotency_key(&headers)?;
-    let principal = auth.reviewed_feedback_principal()?;
-    Ok((
-        StatusCode::CREATED,
-        Json(
-            state
-                .db
-                .record_memory_feedback(auth.tenant(), key, &request, &principal)?,
-        ),
-    ))
-}
-
-async fn get_memory_feedback(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-    auth: MemoryRead,
-) -> Result<Json<MemoryFeedbackRecord>, ApiError> {
-    Ok(Json(state.db.memory_feedback(auth.tenant(), &id)?))
-}
-
-async fn search_memory_feedback(
-    State(state): State<AppState>,
-    auth: MemoryRead,
-    Json(request): Json<MemoryFeedbackSearchRequest>,
-) -> Result<Json<MemoryFeedbackSearchResponse>, ApiError> {
-    Ok(Json(
-        state.db.search_memory_feedback(auth.tenant(), &request)?,
-    ))
-}
-
-async fn consolidate_memory(
-    State(state): State<AppState>,
-    auth: MemoryManage,
-    headers: HeaderMap,
-    Json(request): Json<MemoryConsolidationRequest>,
-) -> Result<(StatusCode, Json<ManagedWriteResponse>), ApiError> {
-    let key = idempotency_key(&headers)?;
-    let principal = auth.reviewed_feedback_principal()?;
-    Ok((
-        StatusCode::CREATED,
-        Json(
-            state
-                .db
-                .consolidate_memory(auth.tenant(), key, &request, &principal)?,
-        ),
-    ))
-}
-
-async fn get_memory_consolidation(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-    auth: MemoryRead,
-) -> Result<Json<MemoryConsolidationRecord>, ApiError> {
-    Ok(Json(state.db.memory_consolidation(auth.tenant(), &id)?))
-}
-
 async fn register_provenance(
     State(state): State<AppState>,
     auth: ProvenanceWrite,
@@ -1138,61 +1227,6 @@ async fn ack_outbox(
     let tenant = auth.tenant();
     let key = idempotency_key(&headers)?;
     Ok(Json(state.db.ack_outbox(tenant, key, &request)?))
-}
-
-async fn query_language(
-    State(state): State<AppState>,
-    auth: QueryExecute,
-    Json(request): Json<QueryRequest>,
-) -> Result<Response, ApiError> {
-    let tenant = auth.tenant();
-    let bytes = state.db.encode_query_response(
-        state
-            .db
-            .query_with_receipt(tenant, &request)
-            .map_err(ApiError::from)?,
-    )?;
-    let length =
-        HeaderValue::from_str(&bytes.len().to_string()).map_err(|error| Error::Corruption {
-            offset: 0,
-            reason: format!("query wire content length is invalid: {error}"),
-        })?;
-    let mut response = Response::new(Body::from(bytes));
-    response
-        .headers_mut()
-        .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-    response.headers_mut().insert(CONTENT_LENGTH, length);
-    Ok(response)
-}
-
-async fn query_language_page(
-    State(state): State<AppState>,
-    auth: QueryExecute,
-    Json(request): Json<QueryPageRequest>,
-) -> Result<Response, ApiError> {
-    let tenant = auth.tenant();
-    let response = state
-        .db
-        .query_page_with_receipt(tenant, &request)
-        .map_err(ApiError::from)?;
-    let bytes = match state.db.encode_query_page_response(&response) {
-        Ok(bytes) => bytes,
-        Err(error) => {
-            state.db.rollback_query_page_response(&response);
-            return Err(error.into());
-        }
-    };
-    let length =
-        HeaderValue::from_str(&bytes.len().to_string()).map_err(|error| Error::Corruption {
-            offset: 0,
-            reason: format!("query page wire content length is invalid: {error}"),
-        })?;
-    let mut response = Response::new(Body::from(bytes));
-    response
-        .headers_mut()
-        .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-    response.headers_mut().insert(CONTENT_LENGTH, length);
-    Ok(response)
 }
 
 async fn graph_analytics(
@@ -1301,6 +1335,8 @@ struct MetricsResponse {
     #[serde(flatten)]
     database: crate::engine::MetricsSnapshot,
     authorization: AuthorizationMetrics,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    transport: Option<TransportMetricSnapshot>,
 }
 
 #[derive(Debug, Serialize)]
@@ -1308,98 +1344,6 @@ struct Health {
     status: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     commit_seq: Option<u64>,
-}
-
-#[derive(Debug)]
-pub struct ApiError {
-    error: Error,
-    trace_id: String,
-    query_receipt: Option<String>,
-}
-impl ApiError {
-    fn new(error: Error) -> Self {
-        Self {
-            error,
-            trace_id: Uuid::now_v7().to_string(),
-            query_receipt: None,
-        }
-    }
-}
-impl From<Error> for ApiError {
-    fn from(error: Error) -> Self {
-        Self::new(error)
-    }
-}
-
-impl From<QueryFailure> for ApiError {
-    fn from(failure: QueryFailure) -> Self {
-        let mut api = Self::new(failure.error);
-        if let Some(receipt) = failure.receipt
-            && let Ok(encoded) = serde_json::to_string(&receipt)
-            && encoded.len() <= MAX_QUERY_FAILURE_DETAIL_BYTES
-        {
-            api.query_receipt = Some(encoded);
-        }
-        api
-    }
-}
-
-#[derive(Debug, Serialize)]
-struct ErrorEnvelope {
-    code: String,
-    retryable: bool,
-    message: String,
-    trace_id: String,
-    details: HashMap<String, String>,
-}
-impl IntoResponse for ApiError {
-    fn into_response(self) -> Response {
-        let (status, code) = match &self.error {
-            Error::Unauthorized => (StatusCode::UNAUTHORIZED, "UNAUTHORIZED"),
-            Error::Forbidden => (StatusCode::FORBIDDEN, "FORBIDDEN"),
-            Error::NotFound => (StatusCode::NOT_FOUND, "NOT_FOUND"),
-            Error::InvalidInput(_) | Error::Serialization(_) => {
-                (StatusCode::BAD_REQUEST, "INVALID_REQUEST")
-            }
-            Error::Conflict(_) | Error::AlreadyOpen(_) => (StatusCode::CONFLICT, "CONFLICT"),
-            Error::CodedConflict { code, .. } => (StatusCode::CONFLICT, code.as_str()),
-            Error::DeadlineExceeded => (StatusCode::REQUEST_TIMEOUT, "DEADLINE_EXCEEDED"),
-            Error::Backpressure { code, .. } => (StatusCode::SERVICE_UNAVAILABLE, code.as_str()),
-            Error::RecoveryRequired { code, .. } => {
-                (StatusCode::SERVICE_UNAVAILABLE, code.as_str())
-            }
-            Error::Io(_) | Error::Corruption { .. } | Error::IncompatibleFormat(_) => {
-                (StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR")
-            }
-        };
-        let retryable = matches!(&self.error, Error::Backpressure { .. });
-        let message = self.error.to_string();
-        let details = self.query_receipt.map_or_else(HashMap::new, |receipt| {
-            HashMap::from([(QUERY_FAILURE_DETAIL_KEY.to_owned(), receipt)])
-        });
-        let mut response = (
-            status,
-            Json(ErrorEnvelope {
-                code: code.to_owned(),
-                retryable,
-                message,
-                trace_id: self.trace_id,
-                details,
-            }),
-        )
-            .into_response();
-        if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
-            response
-                .headers_mut()
-                .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
-        }
-        if status == StatusCode::UNAUTHORIZED {
-            response
-                .headers_mut()
-                .insert(WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
-        }
-        response
-    }
 }
 
 #[cfg(test)]
@@ -1412,8 +1356,14 @@ mod tests {
     use axum::http::Request;
     use tower::ServiceExt;
 
+    mod authorization_reload_tests;
     mod index_idempotency_tests;
+    mod resource_write_identity_tests;
     mod retrieval_budget_tests;
+    mod schema_list_wire_tests;
+    mod semantic_derived_tests;
+    mod semantic_process_tests;
+    mod transport_tests;
     mod ttl_authorization_tests;
 
     const EXPLAIN_QUERY: &str =
@@ -2378,12 +2328,78 @@ mod tests {
             .header("authorization", "Bearer reader-key")
             .body(Body::empty())
             .unwrap();
-        let response = app.oneshot(get).await.unwrap();
+        let response = app.clone().oneshot(get).await.unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         let bytes = to_bytes(response.into_body(), 32 * 1024).await.unwrap();
         let proof: MemoryConsolidationRecord = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(proof.target_memory_id, "memory-feedback-http-lesson");
         assert_eq!(proof.feedback_ids.len(), 2);
+        assert!(proof.feedback_adjudication_ids.is_empty());
+
+        let denied = Request::builder()
+            .method("POST")
+            .uri(format!("/v1/memory-feedback/{}/adjudications", created.id))
+            .header("content-type", "application/json")
+            .header("authorization", "Bearer reader-key")
+            .header("idempotency-key", "feedback-http-adjudication-denied")
+            .body(Body::from("invalid body that must not be parsed"))
+            .unwrap();
+        assert_eq!(
+            app.clone().oneshot(denied).await.unwrap().status(),
+            StatusCode::FORBIDDEN
+        );
+        let adjudication_body = serde_json::json!({
+            "disposition": "invalidated",
+            "expected_revision": 0,
+            "expected_revision_commit_seq": created.commit_seq,
+            "reason": "independent review found superseding evidence"
+        });
+        let adjudicate = Request::builder()
+            .method("POST")
+            .uri(format!("/v1/memory-feedback/{}/adjudications", created.id))
+            .header("content-type", "application/json")
+            .header("authorization", "Bearer manager-key")
+            .header("idempotency-key", "feedback-http-adjudication")
+            .body(Body::from(serde_json::to_vec(&adjudication_body).unwrap()))
+            .unwrap();
+        let response = app.clone().oneshot(adjudicate).await.unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let bytes = to_bytes(response.into_body(), 4_096).await.unwrap();
+        let adjudicated: ManagedWriteResponse = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(adjudicated.version, 1);
+
+        let current = Request::builder()
+            .uri(format!("/v1/memory-feedback/{}/adjudication", created.id))
+            .header("authorization", "Bearer reader-key")
+            .body(Body::empty())
+            .unwrap();
+        let response = app.clone().oneshot(current).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = to_bytes(response.into_body(), 4_096).await.unwrap();
+        let current: MemoryFeedbackAdjudicationState = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(current.disposition, MemoryFeedbackDisposition::Invalidated);
+        assert_eq!(
+            current.adjudication_id.as_deref(),
+            Some(adjudicated.id.as_str())
+        );
+
+        let history = Request::builder()
+            .method("POST")
+            .uri(format!(
+                "/v1/memory-feedback/{}/adjudications/search",
+                created.id
+            ))
+            .header("content-type", "application/json")
+            .header("authorization", "Bearer reader-key")
+            .body(Body::from(r#"{"limit":1}"#))
+            .unwrap();
+        let response = app.oneshot(history).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = to_bytes(response.into_body(), 32 * 1024).await.unwrap();
+        let history: MemoryFeedbackAdjudicationSearchResponse =
+            serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(history.records.len(), 1);
+        assert_eq!(history.records[0].id, adjudicated.id);
     }
 
     #[tokio::test]
@@ -2720,6 +2736,9 @@ mod tests {
         assert_eq!(value["authorization"]["forbidden"], 1);
         assert_eq!(value["authorization"]["constraintDenied"], 1);
         assert_eq!(value["authorization"]["configurationGeneration"], 1);
+        assert_eq!(value["query_egress_handoffs_total"], 0);
+        assert_eq!(value["query_egress_handoff_bytes_total"], 0);
+        assert_eq!(value["query_egress_continuations_total"], 0);
         assert!(value["learned_sparse_inference"].is_null());
     }
 
@@ -2737,6 +2756,7 @@ mod tests {
                         "label": {"@id": "urn:label", "@language": "en"}
                     }}),
                     actor: "schema-admin".into(),
+                    deadline_ms: 1_000,
                 },
             )
             .unwrap();
@@ -2931,6 +2951,12 @@ mod tests {
             ("POST", "/v1/memory-feedback"),
             ("POST", "/v1/memory-feedback/reviewed"),
             ("POST", "/v1/memory-feedback/search"),
+            ("POST", "/v1/memory-feedback/feedback-1/adjudications"),
+            ("GET", "/v1/memory-feedback/feedback-1/adjudication"),
+            (
+                "POST",
+                "/v1/memory-feedback/feedback-1/adjudications/search",
+            ),
             ("GET", "/v1/memory-feedback/feedback-1"),
             ("POST", "/v1/memory-consolidations"),
             ("GET", "/v1/memory-consolidations/consolidation-1"),
@@ -2950,6 +2976,7 @@ mod tests {
             ("POST", "/v1/indexes/claim-vector/rollback"),
             ("POST", "/v1/indexes/claim-vector/reclaim"),
             ("GET", "/v1/audit"),
+            ("GET", "/v1/audit/query-pages"),
             ("POST", "/v1/retrieval/graph-rag"),
         ];
         for (method, path) in routes {

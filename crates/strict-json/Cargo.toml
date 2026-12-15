@@ -1,0 +1,14 @@
+[package]
+name = "cognivium-strict-json"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98.1"
+license = "Apache-2.0"
+description = "Duplicate-safe structurally bounded JSON decoding for CogniviumDB"
+
+[dependencies]
+serde = "1.0.229"
+serde_json.workspace = true
+
+[lints]
+workspace = true

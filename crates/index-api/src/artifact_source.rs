@@ -3,7 +3,7 @@ use std::fmt::Debug;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::Arc;
 
-use cognivium_common::{Result, StableError};
+use cognivium_common::{Deadline, Result, StableError};
 use serde::{Deserialize, Serialize};
 
 use crate::{ArtifactFile, ArtifactManifest};
@@ -21,10 +21,35 @@ pub struct ArtifactSourceUsage {
     pub backend_short_progress: u64,
 }
 
+/// Optional replay for a pinned, verified immutable generation. The consumer
+/// must keep entries private to this source and exact logical range, publish
+/// only after format validation, and repeat that validation on replay.
+/// Encrypted sources may retain only sealed bytes and must authenticate again.
+pub trait ArtifactRangeReuse: Send + Sync {
+    /// Maximum storage required for any offset, or None for unsupported sizes.
+    fn entry_capacity(&self, maximum_range: usize) -> Option<usize>;
+
+    /// Read from the source and return the used prefix of the prepaid entry.
+    fn capture(&self, offset: u64, output: &mut [u8], entry: &mut [u8]) -> io::Result<usize>;
+
+    /// Revalidate access and reconstruct the range. Errors must be propagated.
+    fn replay(
+        &self,
+        offset: u64,
+        output: &mut [u8],
+        entry: &[u8],
+        deadline: Deadline,
+    ) -> io::Result<()>;
+}
+
 pub trait ArtifactByteSource: Debug + Send + Sync {
     fn len(&self) -> u64;
 
     fn read_exact_at(&self, offset: u64, output: &mut [u8]) -> io::Result<()>;
+
+    fn range_reuse(&self) -> Option<&dyn ArtifactRangeReuse> {
+        None
+    }
 
     fn backend_name(&self) -> &'static str {
         "custom"
@@ -464,6 +489,7 @@ mod tests {
             reads: reads.clone(),
         });
         let mut cursor = ArtifactSourceCursor::new(source);
+        assert!(cursor.source().range_reuse().is_none());
         assert_eq!(cursor.read(&mut []).unwrap(), 0);
         cursor.seek(SeekFrom::End(0)).unwrap();
         assert_eq!(cursor.read(&mut [0_u8; 1]).unwrap(), 0);

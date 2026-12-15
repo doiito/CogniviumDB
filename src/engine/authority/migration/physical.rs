@@ -14,6 +14,8 @@ enum Current {
     Evidence(Evidence),
     Claim(Claim),
     Contradiction(ContradictionRelation),
+    Memory(MemoryRecord),
+    Identity(identity::IdentityEvent),
 }
 
 impl Current {
@@ -24,6 +26,8 @@ impl Current {
             Self::Evidence(value) => (&value.tenant_id, &value.id),
             Self::Claim(value) => (&value.tenant_id, &value.id),
             Self::Contradiction(value) => (&value.tenant_id, &value.id),
+            Self::Memory(value) => (&value.tenant_id, &value.id),
+            Self::Identity(value) => (&value.tenant, &value.id),
         }
     }
 }
@@ -88,7 +92,21 @@ impl PhysicalProjector {
         emit(
             HistoryMutation {
                 commit_seq: CommitSeq(self.head),
+                mutation: identity::coverage_mutation(self.head, self.source_digest)?,
+            },
+            sink,
+        )?;
+        emit(
+            HistoryMutation {
+                commit_seq: CommitSeq(self.head),
                 mutation: coverage_v2_mutation(self.head, self.source_digest)?,
+            },
+            sink,
+        )?;
+        emit(
+            HistoryMutation {
+                commit_seq: CommitSeq(self.head),
+                mutation: coverage_v3_mutation(self.head, self.source_digest)?,
             },
             sink,
         )
@@ -101,6 +119,53 @@ impl PhysicalProjector {
         sink: &mut dyn FnMut(SortRecord) -> Result<()>,
     ) -> Result<()> {
         let next = match (&self.current, event) {
+            (previous, MigrationEvent::IdentityAssertion(assertion)) => {
+                let Some(Current::Identity(previous)) = previous else {
+                    return Err(corrupt_message(
+                        "label migration target has no identity predecessor",
+                    ));
+                };
+                let target = &assertion.target;
+                if assertion.label_commit != seq
+                    || target.tenant != previous.tenant
+                    || target.id != previous.id
+                    || target.identity.kind != previous.identity.kind
+                    || target.identity.version != previous.identity.version
+                    || target.identity.commit_seq != previous.identity.commit_seq
+                    || seq <= previous.identity.commit_seq
+                {
+                    return Err(corrupt_message(
+                        "label migration target differs from latest kind identity",
+                    ));
+                }
+                Current::Identity(previous.clone())
+            }
+            (previous, MigrationEvent::Identity(value)) => {
+                if value.identity.commit_seq != seq || value.identity.version == 0 {
+                    return Err(corrupt_message("identity migration version is invalid"));
+                }
+                if let Some(previous) = previous {
+                    let Current::Identity(previous) = previous else {
+                        return Err(corrupt_message("identity migration domain mismatch"));
+                    };
+                    if previous.tenant != value.tenant
+                        || previous.id != value.id
+                        || previous.identity.kind != value.identity.kind
+                        || previous.identity.commit_seq >= seq
+                        || previous.identity.version >= value.identity.version
+                    {
+                        return Err(corrupt_message("identity migration predecessor is invalid"));
+                    }
+                }
+                emit(
+                    HistoryMutation {
+                        commit_seq: CommitSeq(seq),
+                        mutation: value.mutation()?,
+                    },
+                    sink,
+                )?;
+                Current::Identity(value)
+            }
             (None, MigrationEvent::Resource(value)) => {
                 if value.version != 1 || value.system_from != seq || value.system_to.is_some() {
                     return Err(corrupt_message(
@@ -126,6 +191,67 @@ impl PhysicalProjector {
                 emit_closure(previous, seq, sink)?;
                 emit_object(&value, seq, sink)?;
                 Current::Resource(value)
+            }
+            (None, MigrationEvent::Memory(value)) => {
+                if value.version != 1
+                    || value.system_from != seq
+                    || value.system_to.is_some()
+                    || value.deleted
+                {
+                    return Err(corrupt_message("first Memory migration version is invalid"));
+                }
+                emit_object(&value, seq, sink)?;
+                Current::Memory(value)
+            }
+            (Some(Current::Memory(previous)), MigrationEvent::Memory(value)) => {
+                same_identity(previous, &value)?;
+                let expected_version = previous
+                    .version
+                    .checked_add(1)
+                    .ok_or_else(|| corrupt_message("Memory migration version exhausted"))?;
+                if previous.deleted
+                    || previous.system_to.is_some()
+                    || value.version != expected_version
+                    || value.system_from != seq
+                    || value.system_to.is_some()
+                    || seq <= previous.system_from
+                {
+                    return Err(corrupt_message("Memory migration predecessor is invalid"));
+                }
+                if value.deleted {
+                    let expected = MemoryRecord {
+                        version: expected_version,
+                        system_from: seq,
+                        system_to: None,
+                        deleted: true,
+                        ..previous.clone()
+                    };
+                    if expected != value {
+                        return Err(corrupt_message(
+                            "Memory migration tombstone differs from its predecessor",
+                        ));
+                    }
+                }
+                emit_closure(previous, seq, sink)?;
+                emit_object(&value, seq, sink)?;
+                Current::Memory(value)
+            }
+            (Some(Current::Memory(previous)), MigrationEvent::MemoryExpiration(expiration)) => {
+                let value = memory_ttl::project_expiration(
+                    previous,
+                    &expiration.tenant_id,
+                    seq,
+                    &expiration.transition,
+                    expiration.cutoff,
+                )?;
+                emit_closure(previous, seq, sink)?;
+                emit_object(&value, seq, sink)?;
+                Current::Memory(value)
+            }
+            (None, MigrationEvent::MemoryExpiration(_)) => {
+                return Err(corrupt_message(
+                    "Memory expiration migration has no predecessor",
+                ));
             }
             (None, MigrationEvent::Observation(value)) => {
                 if value.commit_seq != seq {
@@ -291,7 +417,7 @@ impl PhysicalProjector {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(super) struct PhysicalShape {
+pub(in crate::engine::authority) struct PhysicalShape {
     records: u64,
     key_bytes: u64,
     value_bytes: u64,
@@ -300,7 +426,7 @@ pub(super) struct PhysicalShape {
 }
 
 impl PhysicalShape {
-    pub(super) fn observe(&mut self, record: &SortRecord) -> Result<()> {
+    pub(in crate::engine::authority) fn observe(&mut self, record: &SortRecord) -> Result<()> {
         self.records = self
             .records
             .checked_add(1)
@@ -324,7 +450,7 @@ impl PhysicalShape {
         Ok(())
     }
 
-    pub(super) fn source_shape(self) -> SourceShape {
+    pub(in crate::engine::authority) fn source_shape(self) -> SourceShape {
         SourceShape {
             records: self.records,
             key_bytes: self.key_bytes,
@@ -335,7 +461,9 @@ impl PhysicalShape {
     }
 }
 
-pub(super) fn decode_physical(record: SortRecord) -> cognivium_common::Result<HistoryMutation> {
+pub(in crate::engine::authority) fn decode_physical(
+    record: SortRecord,
+) -> cognivium_common::Result<HistoryMutation> {
     let (key, value) = record.into_parts();
     if key.len() <= PHYSICAL_KEY_SUFFIX_BYTES || key[key.len() - PHYSICAL_KEY_SUFFIX_BYTES] != 0 {
         return Err(stable("physical migration key is invalid"));
@@ -427,7 +555,10 @@ fn emit_contradiction(
     Ok(())
 }
 
-fn emit(row: HistoryMutation, sink: &mut dyn FnMut(SortRecord) -> Result<()>) -> Result<()> {
+pub(in crate::engine::authority) fn emit(
+    row: HistoryMutation,
+    sink: &mut dyn FnMut(SortRecord) -> Result<()>,
+) -> Result<()> {
     let mut key = Vec::new();
     key.try_reserve_exact(
         row.mutation
@@ -463,6 +594,10 @@ fn event_identity(event: &MigrationEvent) -> (&str, &str) {
         MigrationEvent::Claim(value) => (&value.tenant_id, &value.id),
         MigrationEvent::ClaimTransition(value) => (&value.tenant_id, &value.claim_id),
         MigrationEvent::Contradiction(value) => (&value.tenant_id, &value.id),
+        MigrationEvent::Memory(value) => (&value.tenant_id, &value.id),
+        MigrationEvent::MemoryExpiration(value) => (&value.tenant_id, &value.transition.memory_id),
+        MigrationEvent::Identity(value) => (&value.tenant, &value.id),
+        MigrationEvent::IdentityAssertion(value) => (&value.target.tenant, &value.target.id),
     }
 }
 
@@ -473,6 +608,26 @@ fn stable(message: impl Into<String>) -> cognivium_common::StableError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn working_memory() -> MemoryRecord {
+        MemoryRecord {
+            id: "memory-1".into(),
+            tenant_id: "tenant-a".into(),
+            kind: MemoryKind::Working,
+            agent_id: "agent-a".into(),
+            content: serde_json::json!({"text": "expires"}),
+            text: "expires".into(),
+            source_digest: None,
+            provenance_ids: Vec::new(),
+            event_time: Some(9),
+            expires_at: Some(10),
+            version: 1,
+            system_from: 1,
+            system_to: None,
+            deleted: false,
+            derivation: None,
+        }
+    }
 
     fn claim() -> Claim {
         Claim {
@@ -579,6 +734,41 @@ mod tests {
     }
 
     #[test]
+    fn invalid_memory_expiration_emits_neither_closure_nor_tombstone() {
+        let create = event::encode(MigrationEvent::Memory(working_memory()), 1).unwrap();
+        let invalid = event::encode(
+            MigrationEvent::MemoryExpiration(super::super::event::MemoryExpirationEvent {
+                tenant_id: "tenant-a".into(),
+                cutoff: 10,
+                transition: MemoryExpiryTransition {
+                    memory_id: "memory-1".into(),
+                    expected_version: 2,
+                    expected_expires_at: 10,
+                },
+            }),
+            2,
+        )
+        .unwrap();
+        let mut projector = PhysicalProjector::new(2, [0x5a; 32]).unwrap();
+        let mut output = Vec::new();
+        projector
+            .map(&create, &mut |record| {
+                output.push(record);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(output.len(), 1);
+        assert!(matches!(
+            projector.map(&invalid, &mut |record| {
+                output.push(record);
+                Ok(())
+            }),
+            Err(Error::Corruption { .. })
+        ));
+        assert_eq!(output.len(), 1);
+    }
+
+    #[test]
     fn coverage_physical_event_has_an_architecture_stable_golden() {
         let mut projector = PhysicalProjector::new(19, [0x5a; 32]).unwrap();
         let mut output = Vec::new();
@@ -588,8 +778,8 @@ mod tests {
                 Ok(())
             })
             .unwrap();
-        assert_eq!(output.len(), 1);
-        let record = &output[0];
+        assert_eq!(output.len(), 3);
+        let record = &output[1];
         assert_eq!(
             &record.key()[..record.key().len() - PHYSICAL_KEY_SUFFIX_BYTES],
             coverage_v2_key(19).as_str().as_bytes()
@@ -607,6 +797,13 @@ mod tests {
                 145, 132, 245, 97, 97, 190, 171, 82, 231, 230, 59, 198, 58, 242, 67, 60, 79, 152,
                 126, 39, 234, 112, 104, 50, 200, 244, 124, 194, 232, 239, 68, 230,
             ]
+        );
+        let decoded = decode_physical(record.clone()).unwrap();
+        assert_eq!(decoded.commit_seq, CommitSeq(19));
+        let record = &output[2];
+        assert_eq!(
+            &record.key()[..record.key().len() - PHYSICAL_KEY_SUFFIX_BYTES],
+            coverage_v3_key(19).as_str().as_bytes()
         );
         let decoded = decode_physical(record.clone()).unwrap();
         assert_eq!(decoded.commit_seq, CommitSeq(19));

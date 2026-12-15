@@ -47,13 +47,14 @@ impl Database {
         let backup_governor = self
             .device_io_runtime
             .acquire_existing_directory(&request.backup_directory, &self.config.resources.io)?;
-        let (_, verification) = cognivium_backup_local::verify_with_manifest_and_governor(
+        let (manifest, verification) = cognivium_backup_local::verify_with_manifest_and_governor(
             &request.backup_directory,
             &cognivium_backup_local::BackupLimits::default(),
             &backup_governor,
             IoContext::bulk(),
         )
         .map_err(replication_error)?;
+        backup::validate_hook_trust_snapshot(&manifest, &self.config)?;
         let seed = ReplicationSeed {
             lineage_id: request.lineage_id,
             source_id: request.source_id,

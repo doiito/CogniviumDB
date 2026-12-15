@@ -1,7 +1,7 @@
 use std::io::Write;
 use std::sync::Arc;
 
-use cognivium_common::{Result, StableError, checksum};
+use cognivium_common::{Result, checksum};
 use cognivium_index_api::ArtifactFileEmitter;
 use cognivium_page_codec::{PageCodecEncoderPool, PageCodecKey, PageCodecRuntime};
 use serde::{Deserialize, Serialize};
@@ -35,6 +35,12 @@ pub struct DataConfig {
 }
 
 impl DataConfig {
+    pub(crate) fn file_bound_for_pages(self, pages: u64) -> u64 {
+        (HEADER_BYTES as u64)
+            .saturating_add(pages.saturating_mul(self.page_limits.maximum_wire_bytes()))
+            .min(self.maximum_file_bytes)
+    }
+
     pub fn validate(self) -> Result<()> {
         self.page_limits.validate()?;
         if self.generation == 0
@@ -250,9 +256,10 @@ fn stream_data(
             return Err(limit("one retention record exceeds the maximum page"));
         }
         if !page.is_empty()
-            && page_bytes
-                .checked_add(wire_bytes)
-                .is_none_or(|bytes| bytes > config.target_decoded_page_bytes)
+            && (page.len() == config.page_limits.maximum_records
+                || page_bytes
+                    .checked_add(wire_bytes)
+                    .is_none_or(|bytes| bytes > config.target_decoded_page_bytes))
         {
             flush_page(
                 &mut state,
@@ -435,7 +442,17 @@ fn validate_plan(plan: &DataPlan, config: DataConfig) -> Result<()> {
 }
 
 fn write_all(output: &mut dyn Write, bytes: &[u8]) -> Result<()> {
-    output
-        .write_all(bytes)
-        .map_err(|error| StableError::new("PAGED_RETENTION_STREAM_IO", error.to_string()))
+    output.write_all(bytes).map_err(|error| {
+        cognivium_common::io_errors::stable_io_error("PAGED_RETENTION_STREAM_IO", error)
+    })
+}
+
+#[cfg(test)]
+mod io_error_tests {
+    #[test]
+    fn preserves_typed_io_errors() {
+        crate::test_io_errors::assert_write_failures("PAGED_RETENTION_STREAM_IO", |output| {
+            super::write_all(output, b"abcd")
+        });
+    }
 }

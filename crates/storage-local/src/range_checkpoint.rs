@@ -19,6 +19,7 @@ impl LocalStorage {
         requested: &CheckpointRange,
         target: CommitSeq,
     ) -> Result<RangeCheckpoint> {
+        self.require_plaintext_maintenance()?;
         let started = Instant::now();
         for key in requested.start.iter().chain(&requested.end) {
             if key.as_str().len() > self.config.columnar.max_resource_id_bytes {

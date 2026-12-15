@@ -621,7 +621,7 @@ fn decode_leaf(
         return Err(corrupt("document leaf header is invalid"));
     }
     let payload = &bytes[LEAF_HEADER_BYTES..];
-    if checksum::hash(payload) != encoded_crc || checksum::hash(payload) != decoded_crc {
+    if !crate::raw_crc::matches(payload, encoded_crc, decoded_crc) {
         return Err(corrupt("document leaf payload CRC mismatch"));
     }
     let mut cursor = Cursor::new(payload);
@@ -958,6 +958,30 @@ mod tests {
 
     fn budget(io: u64) -> ResourceBudget {
         ResourceBudget::new(10, io, Deadline::after(Duration::from_secs(2)))
+    }
+
+    #[test]
+    fn single_pass_crc_preserves_both_document_leaf_fields() {
+        let source = Arc::new(BytesSource {
+            bytes: build_document_directory(&fixture(), limits()).unwrap(),
+            calls: AtomicU64::new(0),
+        });
+        let mut caller = budget(1024 * 1024);
+        let mut request = PagedSparseReadBudget::new(&mut caller, 1024 * 1024).unwrap();
+        let directory = DocumentDirectory::open(source.clone(), limits(), &mut request).unwrap();
+        for root in &directory.roots {
+            let start = root.offset as usize;
+            let leaf = &source.bytes[start..start + root.length as usize];
+            assert_eq!(checksum::hash(leaf), root.leaf_crc);
+            crate::raw_crc::tests::check_fields(
+                leaf,
+                LEAF_HEADER_BYTES,
+                LEAF_HEADER_CRC_OFFSET,
+                "document leaf payload CRC mismatch",
+                |bytes| decode_leaf(bytes, root, limits()).map(|_| ()),
+            );
+        }
+        assert!(directory.roots.len() > 1);
     }
 
     #[test]

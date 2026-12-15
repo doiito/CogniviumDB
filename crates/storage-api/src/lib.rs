@@ -8,6 +8,14 @@ mod checkpoint;
 pub use checkpoint::{CheckpointRange, RangeCheckpoint, RangeCheckpointStats};
 mod type_scan;
 pub use type_scan::TypeScanOptions;
+mod governed_range;
+mod point_budget;
+pub use governed_range::{
+    GovernedIdRangeCursor, GovernedIdRangePage, GovernedIdRangePageBuilder, GovernedIdRangeRequest,
+};
+pub use point_budget::{
+    read_point_with_budget, read_point_with_budget_at, read_point_with_budget_options,
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Mutation {
@@ -174,6 +182,35 @@ pub struct IdRangePage {
 
 pub trait SnapshotReader: Send + Sync {
     fn get_row(&self, id: &ResourceId) -> Result<Option<SnapshotRow>>;
+    /// Enforce the caller's winning-row payload limit before owned payload
+    /// materialization/copy. Older providers cannot emulate this via get_row.
+    fn get_row_with_payload_limit(
+        &self,
+        _id: &ResourceId,
+        _maximum_payload_bytes: usize,
+        _options: PointBatchOptions,
+    ) -> Result<Option<SnapshotRow>> {
+        Err(StableError::new(
+            "UNSUPPORTED_STORAGE_OPERATION",
+            "provider does not implement payload-bounded points",
+        ))
+    }
+    /// Enforces both a per-winning-row payload limit and a cumulative
+    /// materialization peak before any owned payload is produced. Providers
+    /// that cannot make this guarantee must remain unsupported rather than
+    /// looping ordinary point reads.
+    fn get_rows_with_payload_limits(
+        &self,
+        _ids: &[ResourceId],
+        _maximum_payload_bytes: usize,
+        _maximum_materialized_bytes: usize,
+        _options: PointBatchOptions,
+    ) -> Result<Vec<Option<SnapshotRow>>> {
+        Err(StableError::new(
+            "UNSUPPORTED_STORAGE_OPERATION",
+            "provider does not implement payload-bounded point batches",
+        ))
+    }
     fn get(&self, id: &ResourceId) -> Result<Option<Vec<u8>>> {
         Ok(self.get_row(id)?.map(|row| row.payload))
     }
@@ -240,6 +277,18 @@ pub trait SnapshotReader: Send + Sync {
         Err(StableError::new(
             "UNSUPPORTED_STORAGE_OPERATION",
             "provider does not implement bounded ID range pages",
+        ))
+    }
+
+    /// Captures this snapshot and the original cumulative account once. Older
+    /// providers cannot emulate source admission with materializing scan/get.
+    fn open_governed_id_range(
+        &self,
+        _request: &GovernedIdRangeRequest,
+    ) -> Result<Box<dyn GovernedIdRangeCursor>> {
+        Err(StableError::new(
+            "UNSUPPORTED_STORAGE_OPERATION",
+            "provider does not implement owned governed ID range cursors",
         ))
     }
 }
@@ -330,6 +379,33 @@ mod tests {
         assert_eq!(reader.calls.load(Ordering::Relaxed), 0);
         drop(options);
         assert_eq!(memory.usage().used, 0);
+    }
+
+    #[test]
+    fn bounded_point_default_refuses_without_materializing_an_ordinary_point() {
+        let reader = FallbackReader::default();
+        let id = ResourceId::parse("bounded").unwrap();
+        assert_eq!(
+            reader
+                .get_row_with_payload_limit(&id, 1024, PointBatchOptions::default())
+                .unwrap_err()
+                .code,
+            "UNSUPPORTED_STORAGE_OPERATION"
+        );
+        assert_eq!(reader.calls.load(Ordering::Relaxed), 0);
+        assert_eq!(
+            reader
+                .get_rows_with_payload_limits(
+                    std::slice::from_ref(&id),
+                    1024,
+                    4096,
+                    PointBatchOptions::default(),
+                )
+                .unwrap_err()
+                .code,
+            "UNSUPPORTED_STORAGE_OPERATION"
+        );
+        assert_eq!(reader.calls.load(Ordering::Relaxed), 0);
     }
 
     #[test]

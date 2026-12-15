@@ -1,4 +1,7 @@
-use crate::{BackupLimits, BackupManifest, MANIFEST, corrupt, io_error, limit, paths};
+use crate::{
+    BackupLimits, BackupManifest, EncryptedReplicationBackup, MANIFEST, corrupt, io_error, limit,
+    paths,
+};
 use cognivium_common::{Digest, Result, stream_io::blake3_read_exact};
 use cognivium_resource_governor::{DeviceIoGovernor, IoContext, stream_io::GovernedReader};
 use serde::Serialize;
@@ -12,6 +15,10 @@ pub struct BackupVerification {
     pub files: usize,
     pub bytes: u64,
     pub manifest_digest: Digest,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hook_trust_snapshot_digest: Option<Digest>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub encrypted_replication: Option<EncryptedReplicationBackup>,
 }
 
 /// File integrity only; never opens, repairs, syncs or writes the database.
@@ -57,6 +64,43 @@ pub fn verify_with_manifest_and_governor(
     }
     let manifest_digest = Digest::blake3(&bytes);
     let (manifest, total) = BackupManifest::parse_metadata(&bytes, limits)?;
+    verify_files(directory, &manifest, limits, governor, context, true)?;
+    let verification = BackupVerification {
+        valid: true,
+        scope: "file-integrity",
+        commit_seq: manifest.commit_seq,
+        files: manifest.files.len(),
+        bytes: total,
+        manifest_digest,
+        hook_trust_snapshot_digest: manifest.hook_trust_snapshot_digest.clone(),
+        encrypted_replication: manifest.encrypted_replication.clone(),
+    };
+    Ok((manifest, verification))
+}
+
+/// Verify an unpublished database staging tree against a separately trusted
+/// backup manifest. Rejects both a backup manifest and any lock file in the
+/// staging tree; no file is created or modified.
+pub fn verify_files_without_manifest_with_governor(
+    directory: &Path,
+    manifest: &BackupManifest,
+    limits: &BackupLimits,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+) -> Result<()> {
+    manifest.validate(limits)?;
+    paths::directory_chain(directory)?;
+    verify_files(directory, manifest, limits, governor, context, false)
+}
+
+fn verify_files(
+    directory: &Path,
+    manifest: &BackupManifest,
+    limits: &BackupLimits,
+    governor: &DeviceIoGovernor,
+    context: IoContext,
+    on_disk_manifest: bool,
+) -> Result<()> {
     let mut pending = vec![(directory.to_path_buf(), 0_usize)];
     let mut actual = BTreeSet::new();
     let mut entries = 0_usize;
@@ -85,9 +129,12 @@ pub fn verify_with_manifest_and_governor(
                 pending.push((path, depth + 1));
             } else if metadata.is_file() {
                 if relative == MANIFEST {
-                    continue;
+                    if on_disk_manifest {
+                        continue;
+                    }
+                    return Err(corrupt("backup manifest in unpublished staging"));
                 }
-                if relative == "LOCK" && metadata.len() <= 32 {
+                if on_disk_manifest && relative == "LOCK" && metadata.len() <= 32 {
                     let mut lock = Vec::new();
                     GovernedReader::new(paths::regular(&path)?, governor.clone(), context)
                         .take(33)
@@ -123,13 +170,5 @@ pub fn verify_with_manifest_and_governor(
             return Err(corrupt("backup file digest mismatch"));
         }
     }
-    let verification = BackupVerification {
-        valid: true,
-        scope: "file-integrity",
-        commit_seq: manifest.commit_seq,
-        files: manifest.files.len(),
-        bytes: total,
-        manifest_digest,
-    };
-    Ok((manifest, verification))
+    Ok(())
 }

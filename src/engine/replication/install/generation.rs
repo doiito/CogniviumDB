@@ -15,6 +15,54 @@ use cognivium_resource_governor::{
 
 use super::super::*;
 
+const GENERATION_VALIDATION_CONTEXT_DOMAIN: &[u8] =
+    b"cognivium-replica-generation-validation-context-v1\0";
+const GENERATION_VALIDATION_CONTEXT_FORMAT: u16 = 1;
+
+pub(in crate::engine::replication) fn generation_validation_context_digest(
+    config: &DatabaseConfig,
+) -> Result<Option<Digest>> {
+    let Some(snapshot_digest) = backup::hook_trust_snapshot_digest(config)? else {
+        return Ok(None);
+    };
+    if snapshot_digest.algorithm != "blake3"
+        || snapshot_digest.value.len() != 64
+        || snapshot_digest
+            .value
+            .bytes()
+            .any(|byte| !byte.is_ascii_hexdigit() || byte.is_ascii_uppercase())
+    {
+        return Err(Error::InvalidInput(
+            "Hook trust snapshot identity is not canonical BLAKE3".into(),
+        ));
+    }
+    let snapshot_hash = blake3::Hash::from_hex(&snapshot_digest.value).map_err(|_| {
+        Error::InvalidInput("Hook trust snapshot identity is not canonical BLAKE3".into())
+    })?;
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(GENERATION_VALIDATION_CONTEXT_DOMAIN);
+    hasher.update(&GENERATION_VALIDATION_CONTEXT_FORMAT.to_be_bytes());
+    hasher.update(&[1]);
+    hasher.update(snapshot_hash.as_bytes());
+    Ok(Some(Digest::from_blake3_bytes(
+        *hasher.finalize().as_bytes(),
+    )))
+}
+
+pub(in crate::engine::replication) fn validate_generation_context_mode(
+    config: &DatabaseConfig,
+    manifest: &ReplicaGenerationManifest,
+) -> Result<Option<Digest>> {
+    let current = generation_validation_context_digest(config)?;
+    if manifest.validation_context_digest.is_some() && current.is_none() {
+        return Err(Error::CodedConflict {
+            code: "HOOK_TRUST_GENERATION_CONTEXT_REQUIRED".into(),
+            message: "managed replica generation requires a v2 Hook trust snapshot".into(),
+        });
+    }
+    Ok(current)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReplicationGenerationFormat {
     V1,
@@ -38,6 +86,29 @@ pub struct ManagedGenerationBuildSummary {
     pub maximum_resident_bytes: usize,
     pub maximum_scratch_bytes: u64,
     pub reserved_capacity_bytes: u64,
+}
+
+pub(super) struct ManagedGenerationPublication {
+    parent_generation_digest: Option<Digest>,
+    receiver: ReplicationReceiverState,
+    validation_context_digest: Option<Digest>,
+    files: Vec<GenerationBuildFile>,
+}
+
+impl ManagedGenerationPublication {
+    pub(super) fn new(
+        parent_generation_digest: Option<Digest>,
+        receiver: ReplicationReceiverState,
+        validation_context_digest: Option<Digest>,
+        files: Vec<GenerationBuildFile>,
+    ) -> Self {
+        Self {
+            parent_generation_digest,
+            receiver,
+            validation_context_digest,
+            files,
+        }
+    }
 }
 
 impl Default for ReplicationGenerationConfig {
@@ -75,6 +146,8 @@ impl ReplicationGenerationConfig {
 pub(in crate::engine::replication) struct ManagedGenerationRuntime {
     format: ReplicationGenerationFormat,
     integrity: Option<GenerationIntegrityRuntime>,
+    #[cfg(feature = "fault-injection")]
+    faults: Option<cognivium_replication_local::FaultController>,
 }
 
 impl ManagedGenerationRuntime {
@@ -102,7 +175,18 @@ impl ManagedGenerationRuntime {
         Ok(Self {
             format: config.format.clone(),
             integrity,
+            #[cfg(feature = "fault-injection")]
+            faults: None,
         })
+    }
+
+    #[cfg(feature = "fault-injection")]
+    pub(super) fn with_faults(
+        mut self,
+        faults: Option<cognivium_replication_local::FaultController>,
+    ) -> Self {
+        self.faults = faults;
+        self
     }
 
     pub(super) fn initialize_store(
@@ -111,6 +195,25 @@ impl ManagedGenerationRuntime {
         governor: DeviceIoGovernor,
         config: LocalReplicationConfig,
     ) -> Result<LocalGenerationStore> {
+        #[cfg(feature = "fault-injection")]
+        if let Some(faults) = &self.faults {
+            return match &self.integrity {
+                Some(runtime) => LocalGenerationStore::initialize_with_integrity_and_faults(
+                    root,
+                    governor,
+                    config,
+                    runtime.clone(),
+                    faults.clone(),
+                ),
+                None => LocalGenerationStore::initialize_with_faults(
+                    root,
+                    governor,
+                    config,
+                    faults.clone(),
+                ),
+            }
+            .map_err(replication_error);
+        }
         match &self.integrity {
             Some(runtime) => LocalGenerationStore::initialize_with_integrity(
                 root,
@@ -129,6 +232,22 @@ impl ManagedGenerationRuntime {
         governor: DeviceIoGovernor,
         config: LocalReplicationConfig,
     ) -> Result<LocalGenerationStore> {
+        #[cfg(feature = "fault-injection")]
+        if let Some(faults) = &self.faults {
+            return match &self.integrity {
+                Some(runtime) => LocalGenerationStore::open_with_integrity_and_faults(
+                    root,
+                    governor,
+                    config,
+                    runtime.clone(),
+                    faults.clone(),
+                ),
+                None => {
+                    LocalGenerationStore::open_with_faults(root, governor, config, faults.clone())
+                }
+            }
+            .map_err(replication_error);
+        }
         match &self.integrity {
             Some(runtime) => {
                 LocalGenerationStore::open_with_integrity(root, governor, config, runtime.clone())
@@ -175,31 +294,52 @@ impl ManagedGenerationRuntime {
         &self,
         store: &mut LocalGenerationStore,
         mut staging: GenerationStaging,
-        parent_generation_digest: Option<Digest>,
-        receiver: ReplicationReceiverState,
-        mut files: Vec<GenerationBuildFile>,
+        publication: ManagedGenerationPublication,
         governor: &DeviceIoGovernor,
     ) -> Result<(InstalledGeneration, ManagedGenerationBuildSummary)> {
+        let ManagedGenerationPublication {
+            parent_generation_digest,
+            receiver,
+            validation_context_digest,
+            mut files,
+        } = publication;
         files.sort_by(|left, right| left.relative_path().cmp(right.relative_path()));
         let (manifest, build) = match &self.format {
             ReplicationGenerationFormat::V1 => {
                 let files = materialize_v1_files(staging.path(), files, governor)?;
-                (
-                    ReplicaGenerationManifest::new(parent_generation_digest, receiver, files)
-                        .map_err(replication_error)?,
-                    None,
-                )
+                let manifest = match validation_context_digest {
+                    Some(context) => ReplicaGenerationManifest::new_v3(
+                        parent_generation_digest,
+                        receiver,
+                        files,
+                        context,
+                    ),
+                    None => {
+                        ReplicaGenerationManifest::new(parent_generation_digest, receiver, files)
+                    }
+                }
+                .map_err(replication_error)?;
+                (manifest, None)
             }
             ReplicationGenerationFormat::V2(policy) => {
-                let (manifest, receipt) = store
-                    .prepare_v2_manifest(
+                let result = match validation_context_digest {
+                    Some(context) => store.prepare_v4_manifest(
+                        &mut staging,
+                        parent_generation_digest,
+                        receiver,
+                        files,
+                        context,
+                        policy.clone(),
+                    ),
+                    None => store.prepare_v2_manifest(
                         &mut staging,
                         parent_generation_digest,
                         receiver,
                         files,
                         policy.clone(),
-                    )
-                    .map_err(replication_error)?;
+                    ),
+                };
+                let (manifest, receipt) = result.map_err(replication_error)?;
                 (manifest, Some(receipt))
             }
         };

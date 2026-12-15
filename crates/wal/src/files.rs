@@ -24,6 +24,45 @@ pub(crate) fn parse_segment(name: &str) -> Result<Option<u64>> {
     }
 }
 
+/// V4 encrypted segment names never overlap the plaintext `.log` namespace.
+pub(crate) fn parse_encrypted_segment(name: &str) -> Result<Option<u64>> {
+    if !name.starts_with("WAL-") {
+        return Ok(None);
+    }
+    let id = name
+        .strip_prefix("WAL-")
+        .and_then(|value| value.strip_suffix(".enc"))
+        .and_then(|value| value.parse::<u64>().ok())
+        .filter(|id| *id > 0);
+    match id {
+        Some(id) if name == format!("WAL-{id:06}.enc") => Ok(Some(id)),
+        _ => Err(corrupt("invalid reserved encrypted WAL segment filename")),
+    }
+}
+
+pub(crate) fn encrypted_segment_path(directory: &Path, id: u64) -> PathBuf {
+    directory.join(format!("WAL-{id:06}.enc"))
+}
+
+pub(crate) fn parse_encrypted_witness(name: &str) -> Result<Option<u64>> {
+    if !name.starts_with("WITNESS-") {
+        return Ok(None);
+    }
+    let id = name
+        .strip_prefix("WITNESS-")
+        .and_then(|value| value.strip_suffix(".enc"))
+        .and_then(|value| value.parse::<u64>().ok())
+        .filter(|id| *id > 0);
+    match id {
+        Some(id) if name == format!("WITNESS-{id:06}.enc") => Ok(Some(id)),
+        _ => Err(corrupt("invalid reserved encrypted WAL witness filename")),
+    }
+}
+
+pub(crate) fn encrypted_witness_path(directory: &Path, id: u64) -> PathBuf {
+    directory.join(format!("WITNESS-{id:06}.enc"))
+}
+
 pub(crate) fn is_manifest_temporary(name: &str) -> bool {
     name == "MANIFEST.json.tmp"
         || name

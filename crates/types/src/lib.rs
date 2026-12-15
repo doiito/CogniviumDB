@@ -39,6 +39,20 @@ string_id!(ResourceId);
 string_id!(IndexId);
 string_id!(ProviderId);
 
+impl ResourceId {
+    /// Returns the existing owned string without allocating another copy.
+    pub fn into_string(self) -> String {
+        self.0
+    }
+}
+
+impl IndexId {
+    /// Returns the existing owned string without allocating another copy.
+    pub fn into_string(self) -> String {
+        self.0
+    }
+}
+
 #[derive(
     Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash, Default,
 )]
@@ -129,5 +143,24 @@ impl CandidateSet {
             ));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod ownership_tests {
+    use super::ResourceId;
+
+    #[test]
+    fn resource_id_into_string_retains_validated_bytes_pointer_and_spare_capacity() {
+        let mut text = String::with_capacity(4096);
+        text.push_str("资源/界");
+        let pointer = text.as_ptr();
+        let capacity = text.capacity();
+        let id = ResourceId::parse(text).unwrap();
+        assert_eq!(id.allocation_bytes(), capacity);
+        let owned = id.into_string();
+        assert_eq!(owned, "资源/界");
+        assert_eq!(owned.as_ptr(), pointer);
+        assert_eq!(owned.capacity(), capacity);
     }
 }

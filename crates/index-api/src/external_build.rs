@@ -135,6 +135,16 @@ impl ExternalBuildSourceShape {
         }
         Ok(self)
     }
+
+    pub fn validate_watermark(self, watermark: IndexWatermark) -> Result<IndexWatermark> {
+        self.validate()?;
+        if watermark.base_seq != self.snapshot || watermark.delta_seq != self.snapshot {
+            return Err(contract(
+                "external build watermark does not match the frozen source snapshot",
+            ));
+        }
+        Ok(watermark)
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
@@ -402,8 +412,12 @@ pub struct ExternalPublishedArtifacts {
 }
 
 pub trait ExternalIndexBuilder: Debug + Send {
+    /// Builds against the complete publication watermark frozen by the store.
+    /// Providers must preserve it in `ExternalIndexBuildOutput` rather than
+    /// synthesizing schema or policy generations from the source snapshot.
     fn build(
         self: Box<Self>,
+        watermark: IndexWatermark,
         source: &mut dyn IndexDeltaSource,
         workspace: &mut dyn ArtifactBuildWorkspace,
     ) -> Result<ExternalIndexBuildOutput>;
@@ -418,7 +432,7 @@ mod tests {
     use std::collections::BTreeMap;
     use std::io::{self, Write};
 
-    use cognivium_types::{ResourceId, TenantId};
+    use cognivium_types::{Generation, ResourceId, TenantId};
 
     use super::*;
     use crate::DeltaOperation;
@@ -604,6 +618,23 @@ mod tests {
     #[test]
     fn source_plan_and_receipt_contracts_accept_only_bounded_shapes() {
         let source = source(100, 100_000);
+        let watermark = IndexWatermark {
+            base_seq: source.snapshot,
+            delta_seq: source.snapshot,
+            schema_generation: Generation(7),
+            policy_generation: Generation(9),
+        };
+        assert_eq!(source.validate_watermark(watermark).unwrap(), watermark);
+        assert_eq!(
+            source
+                .validate_watermark(IndexWatermark {
+                    delta_seq: CommitSeq(source.snapshot.0 + 1),
+                    ..watermark
+                })
+                .unwrap_err()
+                .code,
+            "INDEX_EXTERNAL_BUILD_CONTRACT"
+        );
         let plan = plan().validate(source).unwrap();
         receipt().validate(source, plan).unwrap();
 

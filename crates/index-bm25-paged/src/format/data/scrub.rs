@@ -256,7 +256,7 @@ fn scan_term_page(
     let mut page_first = None::<String>;
     let mut page_last = None::<String>;
     for _ in 0..header.record_count {
-        let posting = decode_posting(&mut reader, true)?;
+        let posting = decode_posting(&mut reader, false)?;
         if posting.source_commit > base_watermark
             || ResourceId::parse(posting.document_id.clone()).is_err()
             || group
@@ -273,11 +273,11 @@ fn scan_term_page(
             &group.key.value,
             &posting.document_id,
             posting.source_commit.0,
-            posting.document_length,
+            posting.hit.document_length,
         )?;
         group.positions = checked_add(
             group.positions,
-            posting.positions.len() as u64,
+            posting.hit.frequency as u64,
             "position count",
         )?;
         group.records = checked_add(group.records, 1, "posting count")?;

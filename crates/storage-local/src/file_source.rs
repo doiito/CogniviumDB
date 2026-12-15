@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use cognivium_common::positioned_io::{PositionedReadReceipt, read_exact_at};
 use cognivium_common::read_observer::ReadOperationObserver;
 use cognivium_common::{Digest, Result, StableError};
+use cognivium_envelope_immutable::PhysicalReadAt;
 use cognivium_resource_governor::{DeviceIoGovernor, IoOutcome, IoRequest, current_io_context};
 use cognivium_storage_columnar::{ByteSource, ByteSourceUsage};
 
@@ -28,6 +29,27 @@ pub(crate) struct FileByteSource {
 }
 
 impl FileByteSource {
+    #[cfg(feature = "metadata-read-scope")]
+    pub(crate) fn check_read_operation(&self) -> std::io::Result<()> {
+        self.device_io
+            .check_operation_available()
+            .map_err(governor_error)
+    }
+
+    pub(crate) fn physical_backup_input(
+        &self,
+    ) -> cognivium_storage_columnar::PhysicalBackupInput<'_> {
+        cognivium_storage_columnar::PhysicalBackupInput {
+            input: &self.file,
+            bytes: self.length,
+        }
+    }
+
+    /// Transfers the exact verified-open descriptor without reopening its name.
+    pub(crate) fn into_file(self) -> (File, u64) {
+        (self.file, self.length)
+    }
+
     pub(crate) fn open(path: &Path, device_io: DeviceIoGovernor) -> Result<Self> {
         let context = current_io_context();
         let path_metadata = metadata_io::symlink_metadata(path, &device_io, context)?;
@@ -150,6 +172,16 @@ impl ByteSource for FileByteSource {
         self.length
     }
 
+    fn contiguous_scan_limit(&self) -> usize {
+        usize::try_from(self.device_io.config().max_request_bytes).unwrap_or(usize::MAX)
+    }
+
+    fn check_buffered_scan_group(&self) -> std::io::Result<()> {
+        self.device_io
+            .check_operation_available()
+            .map_err(governor_error)
+    }
+
     fn read_exact_at(&self, offset: u64, buffer: &mut [u8]) -> std::io::Result<()> {
         self.read_exact_at_inner(offset, buffer, None)
     }
@@ -176,6 +208,16 @@ impl ByteSource for FileByteSource {
             backend_interrupts: self.backend_interrupts.load(Ordering::Relaxed),
             backend_short_progress: self.backend_short_progress.load(Ordering::Relaxed),
         }
+    }
+}
+
+impl PhysicalReadAt for FileByteSource {
+    fn physical_len(&self) -> std::io::Result<u64> {
+        Ok(self.length)
+    }
+
+    fn read_exact_at(&self, offset: u64, buffer: &mut [u8]) -> std::io::Result<()> {
+        ByteSource::read_exact_at(self, offset, buffer)
     }
 }
 
@@ -298,11 +340,13 @@ fn governor_error(error: StableError) -> Error {
         _ if error.retryable => ErrorKind::WouldBlock,
         _ => ErrorKind::Other,
     };
-    Error::new(kind, format!("{}: {}", error.code, error.message))
+    Error::new(kind, error)
 }
 
 #[cfg(test)]
 mod performance;
+#[cfg(test)]
+mod scan_tests;
 
 #[cfg(test)]
 mod tests {

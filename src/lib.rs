@@ -9,10 +9,41 @@ pub mod error;
 pub mod hdd_benchmark;
 pub mod model;
 pub mod retrieval;
+mod security_wire;
 pub(crate) mod statistics;
 pub mod wal;
+pub(crate) mod wire_json;
+
+pub use cognivium_retention_catalog::{
+    DEFAULT_MAX_RETENTION_BUILDING_GENERATIONS, DEFAULT_MAX_RETENTION_CONFIG_BYTES,
+    DEFAULT_MAX_RETENTION_HISTORY_GENERATIONS, DEFAULT_MAX_RETENTION_LIVE_GENERATIONS,
+    RetentionCatalogLimits,
+};
+pub use cognivium_retention_control_api::{
+    RetentionBuildIoProgress, RetentionBuildProgressResponse, RetentionBuildRequest,
+    RetentionCatchUpRequest, RetentionCatchUpResponse, RetentionDiscardFailedRequest,
+    RetentionFailRequest, RetentionGenerationMetadata, RetentionGenerationsRequest,
+    RetentionGenerationsResponse, RetentionHealthResponse, RetentionInspectionLimits,
+    RetentionLifecycleState, RetentionReadRequest, RetentionReadRuntimePhase,
+    RetentionReclaimRequest, RetentionReclamationContinuation, RetentionReclamationDisposition,
+    RetentionReclamationPlanRequest, RetentionReclamationPlanResponse, RetentionReclamationPlanRow,
+    RetentionRegisterRequest, RetentionScrubRequest, RetentionScrubResponse, RetentionScrubScope,
+    RetentionSwitchBody, RetentionSwitchLimits, RetentionSwitchRequest,
+    RetentionTerminalHttpResponse, RetentionTerminalKind, RetentionTerminalResponse,
+    RetentionWriteResponse,
+};
+pub use engine::{
+    EncryptedRetentionCaughtUpGeneration, RetentionBuildFailure, RetentionBuildProgress,
+    RetentionBuildReceipt, RetentionCatchUpReceipt, RetentionCaughtUpGeneration,
+    RetentionGenerationsPage, RetentionManageScope, RetentionReadScope,
+    RetentionReclamationPlanPage, RetentionScrubReceipt, RetentionTerminalProgress,
+    RetentionTerminalReceipt, RetentionWriteReceipt,
+};
 
 pub use cognivium_common::{Deadline, SharedMemoryBudget};
+pub use cognivium_envelope_crypto::{
+    GeneratedDataKey, KMS_CONTEXT_BYTES, KeyProvider, KeyProviderError,
+};
 pub use cognivium_index_ordered::{
     BUILTIN_ORDERED_IDENTITY_PROVIDER, OrderedIdentityProvider, OrderedIdentityProviderKey,
     OrderedIdentityProviderRegistry, PersistentAvlOrderedIdentityProvider,
@@ -35,6 +66,7 @@ pub use cognivium_resource_governor::{
     DeviceIoRegistrySnapshot, IoClass, IoDirection, IoGovernorConfig, IoWeights,
     OPERATION_OBSERVER_MEMORY_BYTES, ResourceGovernorConfig,
 };
+pub use cognivium_retention_runtime::RetentionBuildPhysicalObservation;
 pub use cognivium_storage_api::{CheckpointRange, RangeCheckpoint, RangeCheckpointStats};
 pub use cognivium_storage_columnar::PayloadCompression;
 pub use cognivium_storage_local::LocalStorageConfig;
@@ -43,27 +75,62 @@ pub use device_io::{
     DEVICE_IDENTITY_RESOLUTION_RECEIPT_VERSION, DatabaseRuntime, DeviceIdentityResolutionContext,
     DeviceIdentityResolutionReceipt, DeviceIdentityResolver, FilesystemDeviceIdentityResolver,
 };
+pub use engine::DatabaseName;
 pub use engine::QUERY_FAILURE_RECEIPT_VERSION;
 pub use engine::database_root_format_digest;
 pub use engine::{
-    Database, DatabaseAccessMode, DatabaseConfig, DeletionGovernanceApproval,
+    ArtifactPurgeConfig, AuthorizedQueryBatch, AuthorizedQueryPageResponse, BackupFile,
+    BackupManifest, DEFAULT_ENCRYPTED_REPLICATION_BACKUP_MEMORY_HARD_BYTES, Database,
+    DatabaseAccessMode, DatabaseConfig, DatabaseEncryptionConfig, DeletionGovernanceApproval,
     DeletionHoldReleaseRequest, DeletionHoldRequest, DeletionReconcileReceipt,
     DeletionReconcileRequest, DeletionScheduleCandidate, DeletionScheduleCursor,
     DeletionSchedulePage, DeletionSchedulePageRequest, DeletionSweepReceipt, DeletionSweepRequest,
-    EngineRepairSemanticConfig, EngineRepairSemanticVerifier, GenerationReclamationReceipt,
-    ManagedGenerationBuildSummary, ManagedReplicaInstallReceipt, ManagedReplicaInstallRequest,
-    ManagedReplicaQueryLease, ManagedReplicaRefreshReceipt, ManagedReplicaRepairConfig,
-    ManagedReplicaRepairPublishedReceipt, ManagedReplicaRepairReceipt, ManagedReplicaRepairRequest,
-    ManagedReplicaRepairResourceReceipt, ManagedReplicaRepairSemanticCertificationReceipt,
+    EncryptedCheckpointDisposition, EncryptedCheckpointInterruption, EncryptedCheckpointMode,
+    EncryptedCheckpointOptions, EncryptedCheckpointRetirementReport,
+    EncryptedCheckpointRetirementState, EncryptedClaimGovernanceSnapshot, EncryptedDatabase,
+    EncryptedDatabaseMetricsSnapshot, EncryptedDatabaseRegistration, EncryptedDatabaseRegistry,
+    EncryptedDeviceIoMetricsSnapshot, EncryptedHistoryCheckpointReport,
+    EncryptedHookRuleCommitReceipt, EncryptedIndexGenerationSnapshot,
+    EncryptedKeyDependencySnapshot, EncryptedMaintenanceProgress,
+    EncryptedManagedReplicaInstallReceipt, EncryptedManagedReplicaInstallRequest,
+    EncryptedManagedReplicaQueryLease, EncryptedManagedReplicaSeedReceipt,
+    EncryptedManagedReplicaService, EncryptedPackageSource, EncryptedReplicationRuntimeConfig,
+    EncryptedResourceCommitReceipt, EncryptedStorageMetricsSnapshot, EngineRepairSemanticConfig,
+    EngineRepairSemanticVerifier, GenerationReclamationReceipt, GovernedQueryBatchCursor,
+    IndexReencryptionConfig, IndexReencryptionPhase, MAX_DATABASE_HISTORICAL_KEY_IDS,
+    MAX_ENCRYPTED_DATABASE_REGISTRY_ENTRIES,
+    MINIMUM_ENCRYPTED_REPLICATION_EXPORT_MEMORY_HARD_BYTES, ManagedGenerationBuildSummary,
+    ManagedReplicaInstallReceipt, ManagedReplicaInstallRequest, ManagedReplicaQueryLease,
+    ManagedReplicaRefreshReceipt, ManagedReplicaRepairConfig, ManagedReplicaRepairPublishedReceipt,
+    ManagedReplicaRepairReceipt, ManagedReplicaRepairRequest, ManagedReplicaRepairResourceReceipt,
+    ManagedReplicaRepairSemanticCertificationReceipt,
     ManagedReplicaRepairSemanticCertificationRequest,
     ManagedReplicaRepairSemanticCertificationResourceReceipt, ManagedReplicaRepairSourceReceipt,
     ManagedReplicaScrubReceipt, ManagedReplicaScrubStatus, ManagedReplicaSeedReceipt,
     ManagedReplicaSeedRequest, ManagedReplicaService, MemoryFeedbackPrincipal,
-    ObservationQuarantineConfig, PackageSource, QueryFailure, QueryPageConfig, RecoveryConfig,
-    RecoveryStats, ReplicationExportRequest, ReplicationGenerationConfig,
+    ObservationQuarantineConfig, PackageSource, QueryBatchSchema, QueryFailure, QueryPageConfig,
+    RecoveryConfig, RecoveryStats, ReplicationExportRequest, ReplicationGenerationConfig,
     ReplicationGenerationFormat, ReplicationInstallConfig, ReplicationInstallPlanSummary,
     ReplicationRetentionStatus, ReplicationScrubConfig, ReplicationSourceEnableRequest,
     ReplicationSourceStatus, RetentionRuntimeConfig, RetentionRuntimePhase,
-    RetentionRuntimeSnapshot,
+    RetentionRuntimeSnapshot, SchemaReadScope, SemanticReadScope, StorageReencryptionConfig,
+    minimum_encrypted_replication_backup_memory_hard_bytes,
+    minimum_encrypted_replication_control_memory_hard_bytes,
+};
+pub use engine::{
+    AuthorizedContradictionRelation, AuthorizedObservation, AuthorizedQueryObject,
+    AuthorizedQueryRelationship, AuthorizedQueryResponse, AuthorizedResource,
+    QueryIdentityAuthority, QueryIdentityGrant, QueryIdentityVerifier,
+    QueryObjectAuthorizationDecision, QueryRelationshipAuthorizationDecision,
+    QueryRelationshipDecision, SecurityQueryContext, SecurityQueryOptions, SecurityQueryPrincipal,
+};
+#[cfg(feature = "fault-injection")]
+pub use engine::{
+    EncryptedIndexReencryptionFaults, EncryptedKeyDependencyAuditFaultController,
+    EncryptedKeyDependencyAuditFaultPoint, EncryptedKeyDependencyAuditPause,
+    IndexReencryptionCommitFaultController, IndexReencryptionCommitFaultPoint,
+};
+pub use engine::{
+    ObjectPolicyFilePublishOptions, ObjectSecurityAnchorControl, ObjectSecurityAnchorControlReport,
 };
 pub use error::{Error, Result};

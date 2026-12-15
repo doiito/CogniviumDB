@@ -1,0 +1,32 @@
+[package]
+name = "cognivium-replication-encrypted-local"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98.1"
+license = "Apache-2.0"
+description = "Authenticated ciphertext-only local replication packages for CogniviumDB"
+
+[features]
+default = []
+fault-injection = ["cognivium-replication-local/fault-injection"]
+
+[dependencies]
+blake3 = "1.8.5"
+cognivium-common = { path = "../common" }
+cognivium-envelope-crypto = { path = "../envelope-crypto" }
+cognivium-file-lock = { path = "../file-lock" }
+cognivium-replication-api = { path = "../replication-api" }
+cognivium-replication-local = { path = "../replication-local" }
+cognivium-resource-governor = { path = "../resource-governor" }
+getrandom = "0.3.4"
+rustix = { version = "1.1.4", features = ["fs", "process"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json.workspace = true
+zeroize = "=1.9.0"
+
+[dev-dependencies]
+cognivium-backup-local = { path = "../backup-local" }
+tempfile = "3.27.0"
+
+[lints]
+workspace = true

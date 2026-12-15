@@ -31,6 +31,16 @@ pub trait RetentionExternalRecordSource: Debug + Send + Sync {
 pub trait RetentionGenerationSource: Debug + Send + Sync {
     fn authority(&self) -> &RetentionAuthorityBinding;
     fn shares_parent_memory(&self, memory: &SharedMemoryBudget) -> bool;
+
+    /// Optional read-only check of known necessary replay conditions.
+    /// No source scan, I/O, budget consumption or deadline renewal. Successful
+    /// resident checks must not allocate; refusal may own a bounded error.
+    /// Success is not a reservation or health proof: every actual scan must
+    /// still perform its original admission, charging and validation.
+    fn preflight_replay(&self, deadline: Deadline) -> Result<()> {
+        deadline.check()
+    }
+
     fn scan_table(
         &self,
         table: RetentionTable,

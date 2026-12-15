@@ -11,7 +11,10 @@ fault-injection = ["dep:cognivium-testkit"]
 
 [dependencies]
 cognivium-common = { path = "../common" }
+cognivium-envelope-crypto = { path = "../envelope-crypto" }
+cognivium-envelope-immutable = { path = "../envelope-immutable" }
 cognivium-page-codec = { path = "../page-codec" }
+getrandom = "0.3.4"
 cognivium-resource-governor = { path = "../resource-governor" }
 serde = { version = "1.0.229", features = ["derive"] }
 cognivium-testkit = { path = "../testkit", optional = true }
@@ -19,7 +22,8 @@ cognivium-testkit = { path = "../testkit", optional = true }
 [dev-dependencies]
 tempfile = "3.27.0"
 cognivium-testkit = { path = "../testkit" }
-serde_json = "1.0.151"
+serde_json.workspace = true
+zeroize = "=1.9.0"
 
 [lints]
 workspace = true

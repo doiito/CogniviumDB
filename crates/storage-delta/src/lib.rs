@@ -2,6 +2,7 @@
 
 mod compact;
 mod cursor;
+mod governed_range;
 mod memtable;
 mod merge;
 mod point;
@@ -16,12 +17,15 @@ pub use compact::{
 pub use cursor::{
     PhysicalMergeCursor, merge_physical_rows, merge_physical_rows_through, rows_after,
 };
+pub use governed_range::{
+    GovernedRangeMergeCursor, GovernedRangeMergeOptions, GovernedRangeRow, GovernedRangeStep,
+};
 pub use memtable::{DeltaCursor, DeltaLimits, DeltaMemTable, DeltaSnapshot, SharedDeltaRow};
 pub use merge::{
-    RangeScanOptions, TypeScanBudget, visible_puts_of_type, visible_puts_of_type_sources,
-    visible_rows, visible_rows_readers, visible_rows_sources, visit_visible_puts_in_range_readers,
-    visit_visible_puts_of_type_readers, visit_visible_puts_of_type_readers_with_budget,
-    visit_visible_puts_of_type_sources,
+    RangeScanOptions, TypeScanBudget, drain_visible_puts_of_type_readers_with_budget,
+    visible_puts_of_type, visible_puts_of_type_sources, visible_rows, visible_rows_readers,
+    visible_rows_sources, visit_visible_puts_in_range_readers, visit_visible_puts_of_type_readers,
+    visit_visible_puts_of_type_readers_with_budget, visit_visible_puts_of_type_sources,
 };
 pub use point::{visible_row, visible_row_readers, visible_row_sources};
 pub use run::{
@@ -32,6 +36,7 @@ pub use selection::{PhysicalInput, RowSelection, SelectedSegmentCursor};
 #[cfg(test)]
 mod tests {
     mod source_work;
+    mod visible_key;
     use std::sync::Arc;
 
     use cognivium_storage_columnar::{

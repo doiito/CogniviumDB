@@ -104,6 +104,12 @@ pub(crate) enum MergeKind {
     Coalesce,
 }
 
+#[derive(Clone, Copy)]
+enum CoalesceMode {
+    SourcePressure,
+    HardLimitBelowTop,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct MergePlan {
     pub start: usize,
@@ -183,43 +189,20 @@ fn select_impl(
     if runs.len() < 2 {
         return Ok(search);
     }
-    let pressure = summary.peak > config.range_source_soft_limit;
-    let mut best: Option<((usize, usize, usize, usize), MergePlan)> = None;
-    if pressure {
-        for width in 2..=config.compaction_fan_in.min(runs.len()) {
-            for start in 0..=runs.len() - width {
-                if search.candidates == config.max_compaction_plan_candidates {
-                    search.plan = best.map(|(_, plan)| plan);
-                    search.exhausted = best.is_none();
-                    return Ok(search);
-                }
-                search.candidates += 1;
-                let end = start + width;
-                let Some(bytes) = input_bytes(&runs[start..end], config) else {
-                    continue;
-                };
-                let peak = projected_merge_peak(runs, start, end, coverage)?;
-                if peak > summary.peak || peak > config.range_source_hard_limit {
-                    continue;
-                }
-                let plan = MergePlan {
-                    start,
-                    end,
-                    kind: MergeKind::Coalesce,
-                };
-                let score = (
-                    peak.saturating_sub(config.range_source_soft_limit),
-                    bytes,
-                    width,
-                    start,
-                );
-                if best.as_ref().is_none_or(|(previous, _)| score < *previous) {
-                    best = Some((score, plan));
-                }
-            }
-        }
-        if best.is_some() {
-            search.plan = best.map(|(_, plan)| plan);
+    let source_pressure = summary.peak > config.range_source_soft_limit;
+    let l0_pressure = runs.iter().filter(|run| run.level() == 0).count() >= config.l0_hard_runs;
+    let run_pressure = runs.len() >= config.max_active_runs;
+    if source_pressure {
+        select_coalescing(
+            runs,
+            summary,
+            config,
+            coverage,
+            l0_pressure,
+            CoalesceMode::SourcePressure,
+            &mut search,
+        )?;
+        if search.plan.is_some() || search.exhausted {
             return Ok(search);
         }
     }
@@ -237,6 +220,7 @@ fn select_impl(
         let level = runs[start].level();
         if level >= config.max_run_level
             || runs[start..end].iter().any(|run| run.level() != level)
+            || (l0_pressure && level != 0)
             || input_bytes(&runs[start..end], config).is_none()
         {
             continue;
@@ -250,10 +234,86 @@ fn select_impl(
             return Ok(search);
         }
     }
+    // Keep ordinary promotion priority. A hard slot limit alone must still
+    // permit a bounded cross-level merge when no promotion can release it.
+    if !source_pressure && (run_pressure || l0_pressure) {
+        select_coalescing(
+            runs,
+            summary,
+            config,
+            coverage,
+            l0_pressure,
+            CoalesceMode::HardLimitBelowTop,
+            &mut search,
+        )?;
+    }
     Ok(search)
 }
 
-fn projected_merge_peak(
+fn select_coalescing(
+    runs: &[Arc<ImmutableRun>],
+    summary: SourceSummary,
+    config: &LocalStorageConfig,
+    coverage: Option<&crate::manifest::CoverageMap>,
+    l0_pressure: bool,
+    mode: CoalesceMode,
+    search: &mut PlanSearch,
+) -> Result<()> {
+    let mut best: Option<((usize, usize, usize, usize), MergePlan)> = None;
+    for width in 2..=config.compaction_fan_in.min(runs.len()) {
+        for start in 0..=runs.len() - width {
+            if search.candidates == config.max_compaction_plan_candidates {
+                search.plan = best.map(|(_, plan)| plan);
+                search.exhausted = best.is_none();
+                return Ok(());
+            }
+            search.candidates += 1;
+            let end = start + width;
+            let inputs = &runs[start..end];
+            // Preserve the configured top-level stop: lower-level runs must
+            // not grow a top-level run through the hard-slot fallback either.
+            if matches!(mode, CoalesceMode::HardLimitBelowTop)
+                && inputs.iter().any(|run| run.level() >= config.max_run_level)
+            {
+                continue;
+            }
+            let Some(bytes) = input_bytes(inputs, config) else {
+                continue;
+            };
+            if l0_pressure {
+                let removed = inputs.iter().filter(|run| run.level() == 0).count();
+                // Coalescing retains the highest input level. All-L0 inputs
+                // replace their selected L0s with one; mixed inputs add none.
+                let output_l0 = usize::from(removed == inputs.len());
+                if removed <= output_l0 {
+                    continue;
+                }
+            }
+            let peak = projected_merge_peak(runs, start, end, coverage)?;
+            if peak > summary.peak || peak > config.range_source_hard_limit {
+                continue;
+            }
+            let plan = MergePlan {
+                start,
+                end,
+                kind: MergeKind::Coalesce,
+            };
+            let score = (
+                peak.saturating_sub(config.range_source_soft_limit),
+                bytes,
+                width,
+                start,
+            );
+            if best.as_ref().is_none_or(|(previous, _)| score < *previous) {
+                best = Some((score, plan));
+            }
+        }
+    }
+    search.plan = best.map(|(_, plan)| plan);
+    Ok(())
+}
+
+pub(crate) fn projected_merge_peak(
     runs: &[Arc<ImmutableRun>],
     start: usize,
     end: usize,

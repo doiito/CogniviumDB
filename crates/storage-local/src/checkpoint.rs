@@ -12,6 +12,7 @@ use crate::{manifest, publisher, run_writer};
 
 impl LocalStorage {
     pub(crate) fn checkpoint_locked(&self, target: CommitSeq) -> Result<Checkpoint> {
+        self.require_plaintext_maintenance()?;
         let _io_context = cognivium_resource_governor::IoContext::maintenance().enter()?;
         let started = Instant::now();
         self.best_effort_reclaim_locked();

@@ -13,6 +13,8 @@ pub struct RetentionExternalTableBuildPlan {
     pub sort: SortPlan,
     pub admission: ExternalSortAdmissionPlan,
     pub table: RetentionTableBuildPlan,
+    /// Physical run bytes; the logical sort plan is unchanged by protection.
+    pub maximum_external_scratch_bytes: u64,
     pub maximum_combined_memory_bytes: u64,
     pub maximum_combined_device_bytes: u64,
 }
@@ -60,9 +62,43 @@ pub fn plan_external_retention_table(
         sort,
         admission,
         table,
+        maximum_external_scratch_bytes: sort.maximum_scratch_bytes,
         maximum_combined_memory_bytes,
         maximum_combined_device_bytes,
     })
+}
+
+/// Freezes the physical protection fees as well as the logical sort layout.
+pub fn plan_external_retention_table_with_resources(
+    source: RetentionExternalTableSourceShape,
+    policy: SortPolicy,
+    config: RetentionTableBuildConfig,
+    resources: &crate::build::RetentionBuildResources,
+) -> Result<RetentionExternalTableBuildPlan> {
+    let mut plan = plan_external_retention_table(source, policy, config, resources.codecs())?;
+    if let Some(encryption) = resources.scratch_encryption() {
+        if encryption.generation() != config.data.generation {
+            return Err(contract(
+                "retention scratch generation differs from the table",
+            ));
+        }
+        if !cognivium_external_sort::ResidentSorter::supports(plan.sort) {
+            let physical = encryption.maximum_scratch_bytes(plan.sort)?;
+            let memory = u64::try_from(encryption.maximum_memory_bytes(plan.sort)?)
+                .map_err(|_| limit("retention encrypted sort memory exceeds u64"))?;
+            plan.maximum_combined_device_bytes = plan
+                .maximum_combined_device_bytes
+                .checked_sub(plan.maximum_external_scratch_bytes)
+                .and_then(|bytes| bytes.checked_add(physical))
+                .ok_or_else(|| limit("retention encrypted sort device bound overflows"))?;
+            plan.maximum_combined_memory_bytes = plan
+                .maximum_combined_memory_bytes
+                .checked_add(memory)
+                .ok_or_else(|| limit("retention encrypted sort memory bound overflows"))?;
+            plan.maximum_external_scratch_bytes = physical;
+        }
+    }
+    Ok(plan)
 }
 
 fn contract(message: impl Into<String>) -> StableError {

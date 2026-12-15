@@ -1059,12 +1059,20 @@ fn validate_parent(
                 == Some(&current.manifest.generation_digest)
                 && next.receiver.installed_head > current.manifest.receiver.installed_head =>
         {
-            if current.manifest.format_version == crate::GENERATION_FORMAT_V2
-                && next.format_version == crate::GENERATION_FORMAT_V1
+            if crate::generation_manifest::format_has_merkle(current.manifest.format_version)
+                && !crate::generation_manifest::format_has_merkle(next.format_version)
             {
                 return Err(error(
                     "REPLICA_GENERATION_CONFLICT",
-                    "replica generation cannot downgrade from v2 to v1",
+                    "replica generation cannot downgrade from Merkle to flat integrity",
+                ));
+            }
+            if current.manifest.validation_context_digest.is_some()
+                && next.validation_context_digest.is_none()
+            {
+                return Err(error(
+                    "REPLICA_GENERATION_CONFLICT",
+                    "replica generation cannot remove its validation context",
                 ));
             }
             Ok(())

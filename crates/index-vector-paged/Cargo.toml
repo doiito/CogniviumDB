@@ -13,9 +13,10 @@ cognivium-index-api = { path = "../index-api" }
 cognivium-page-codec = { path = "../page-codec" }
 cognivium-types = { path = "../types" }
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.151"
+serde_json.workspace = true
 
 [dev-dependencies]
+cognivium-envelope-crypto = { path = "../envelope-crypto" }
 cognivium-index-artifact-local = { path = "../index-artifact-local" }
 cognivium-index-runtime = { path = "../index-runtime" }
 cognivium-index-testkit = { path = "../index-testkit" }
@@ -26,6 +27,7 @@ cognivium-vector-partition-centroid = { path = "../vector-partition-centroid" }
 cognivium-vector-partition-single = { path = "../vector-partition-single" }
 cognivium-vector-segmented-exact = { path = "../vector-segmented-exact" }
 tempfile = "3.27.0"
+zeroize = "1.9.0"
 
 [lints]
 workspace = true

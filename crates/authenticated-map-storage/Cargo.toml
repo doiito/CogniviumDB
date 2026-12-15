@@ -1,0 +1,20 @@
+[package]
+name = "cognivium-authenticated-map-storage"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98.1"
+license = "Apache-2.0"
+description = "Governed Storage API adapter for authenticated map nodes"
+
+[dependencies]
+cognivium-authenticated-map = { path = "../authenticated-map" }
+cognivium-common = { path = "../common" }
+cognivium-storage-api = { path = "../storage-api" }
+cognivium-types = { path = "../types" }
+
+[dev-dependencies]
+cognivium-storage-local = { path = "../storage-local" }
+tempfile = "3.27.0"
+
+[lints]
+workspace = true

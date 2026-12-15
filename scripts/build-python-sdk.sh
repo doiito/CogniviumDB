@@ -29,10 +29,17 @@ trap cleanup EXIT
 
 epoch="${SOURCE_DATE_EPOCH:-1700000000}"
 export SOURCE_DATE_EPOCH="${epoch}"
-mkdir -p "${workspace}/source/src/cogniviumdb" "${workspace}/source/tests"
+mkdir -p \
+  "${workspace}/source/src/cogniviumdb" \
+  "${workspace}/source/src/cognivium/query/v1" \
+  "${workspace}/source/tests"
 cp sdk/python/LICENSE sdk/python/README.md sdk/python/pyproject.toml "${workspace}/source/"
 cp sdk/python/src/cogniviumdb/*.py sdk/python/src/cogniviumdb/py.typed \
   "${workspace}/source/src/cogniviumdb/"
+cp sdk/python/src/cognivium/__init__.py "${workspace}/source/src/cognivium/"
+cp sdk/python/src/cognivium/query/__init__.py "${workspace}/source/src/cognivium/query/"
+cp sdk/python/src/cognivium/query/v1/*.py sdk/python/src/cognivium/query/v1/*.pyi \
+  "${workspace}/source/src/cognivium/query/v1/"
 cp sdk/python/tests/*.py "${workspace}/source/tests/"
 pushd "${workspace}/source" >/dev/null
 python3 -m pip wheel --no-deps --no-build-isolation --wheel-dir "${workspace}/raw" .
@@ -48,4 +55,4 @@ gzip -n -9 "${workspace}/cogniviumdb-0.1.0.tar"
 mv "${workspace}/raw/cogniviumdb-0.1.0-py3-none-any.whl" "${wheel}"
 mv "${workspace}/cogniviumdb-0.1.0.tar.gz" "${sdist}"
 
-python3 sdk/python/tests/validate_distribution.py "${wheel}" "${sdist}"
+python3 scripts/lib/python_distribution.py "${wheel}" "${sdist}"

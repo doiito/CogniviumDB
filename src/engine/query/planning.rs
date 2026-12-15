@@ -10,6 +10,17 @@ pub(super) struct PlannedQuery {
     pub(super) resource_index: Arc<dyn MutableIndex>,
 }
 
+pub(super) struct SecuredPlannedQuery {
+    pub(super) planned: PlannedQuery,
+    pub(super) authorization: cognivium_query::QueryAuthorizationPlan,
+}
+
+struct QueryIndexes {
+    claim: Arc<dyn MutableIndex>,
+    claim_vector: Arc<dyn MutableIndex>,
+    resource: Arc<dyn MutableIndex>,
+}
+
 pub(super) fn prepare(
     database: &Database,
     state: &State,
@@ -24,26 +35,114 @@ pub(super) fn prepare(
         request.max_rows,
     )
     .map_err(query_error)?;
-    let claim_index = database.claim_index.read().map_err(lock_error)?.clone();
-    let claim_vector_index = database
-        .claim_vector_index
-        .read()
-        .map_err(lock_error)?
-        .clone();
-    let resource_index = database.resource_index.read().map_err(lock_error)?.clone();
-    let index_watermark = claim_index
+    let indexes = indexes(database)?;
+    let index_watermark = indexes
+        .claim
         .watermark()
         .delta_seq
         .0
-        .min(resource_index.watermark().delta_seq.0);
+        .min(indexes.resource.watermark().delta_seq.0);
     let statistics = EngineQueryStatistics::new(
         state,
         tenant,
         index_watermark,
-        QueryAccessCapabilities::from_indexes(claim_index.as_ref(), resource_index.as_ref()),
+        QueryAccessCapabilities::from_indexes(indexes.claim.as_ref(), indexes.resource.as_ref()),
     )
     .statistics(&query)
     .map_err(query_error)?;
+    finish(query, logical_plan, statistics, indexes)
+}
+
+/// Plans a governed entity query without consulting business rows or derived
+/// cardinalities. The executor deliberately starts with the authority path;
+/// optimized paths are enabled only after they consume the same candidate gate.
+pub(super) fn prepare_secured(
+    database: &Database,
+    snapshot: u64,
+    request: &QueryRequest,
+    trusted_row_cap: usize,
+    primary_id_prefix: Option<&str>,
+) -> Result<SecuredPlannedQuery> {
+    let (query, logical_plan) = cognivium_query::compile_with_row_cap_and_primary_id_prefix(
+        &request.cypher,
+        &request.parameters,
+        snapshot,
+        request.valid_time.unwrap_or_else(now_millis),
+        request.max_rows,
+        trusted_row_cap,
+        primary_id_prefix,
+    )
+    .map_err(query_error)?;
+    if query.snapshot != snapshot {
+        return Err(Error::InvalidInput(
+            "governed query snapshot differs from its security context".into(),
+        ));
+    }
+    if query.explain == ExplainMode::Explain
+        || query.relationship.as_ref().is_some_and(|relationship| {
+            query.entity != EntityKind::Claim
+                || !matches!(
+                    (relationship.entity, relationship.kind),
+                    (
+                        EntityKind::Resource,
+                        RelationshipKind::Subject | RelationshipKind::Object
+                    ) | (EntityKind::Evidence, RelationshipKind::EvidencedBy)
+                        | (EntityKind::Claim, RelationshipKind::Related)
+                )
+                || relationship.min_hops != 1
+                || if relationship.kind == RelationshipKind::Related {
+                    !(1..=8).contains(&relationship.max_hops)
+                } else {
+                    relationship.max_hops != 1
+                }
+        })
+    {
+        return Err(Error::InvalidInput(
+            "governed query shape is not enabled".into(),
+        ));
+    }
+    let authorization = query.authorization_plan().map_err(query_error)?;
+    let statistics = QueryStatistics {
+        snapshot,
+        fresh: true,
+        source: StatisticsSource::AuthorityScan,
+        claim_rows: 0,
+        resource_rows: 0,
+        evidence_rows: 0,
+        left_filtered_rows: 0,
+        right_filtered_rows: 0,
+        average_degree_milli: 0,
+        index_watermark: 0,
+        access_paths: Vec::new(),
+        relationship_seeks: Vec::new(),
+    };
+    Ok(SecuredPlannedQuery {
+        planned: finish(query, logical_plan, statistics, indexes(database)?)?,
+        authorization,
+    })
+}
+
+fn indexes(database: &Database) -> Result<QueryIndexes> {
+    let claim = database.claim_index.read().map_err(lock_error)?.clone();
+    let claim_vector = database
+        .claim_vector_index
+        .read()
+        .map_err(lock_error)?
+        .clone();
+    let resource = database.resource_index.read().map_err(lock_error)?.clone();
+    Ok(QueryIndexes {
+        claim,
+        claim_vector,
+        resource,
+    })
+}
+
+fn finish(
+    query: BoundQuery,
+    logical_plan: cognivium_query::LogicalPlan,
+    statistics: QueryStatistics,
+    indexes: QueryIndexes,
+) -> Result<PlannedQuery> {
     let physical = BuiltinCostPlanner
         .plan(&query, &logical_plan, &statistics)
         .map_err(query_error)?;
@@ -77,18 +176,21 @@ pub(super) fn prepare(
         result_retained_bytes: None,
         storage_typed_scan: None,
         elapsed_micros: None,
-        claim_index_generation: claim_index.descriptor().generation.0,
-        claim_vector_index_generation: claim_vector_index.descriptor().generation.0,
-        resource_index_generation: resource_index.descriptor().generation.0,
+        claim_index_generation: indexes.claim.descriptor().generation.0,
+        claim_vector_index_generation: indexes.claim_vector.descriptor().generation.0,
+        resource_index_generation: indexes.resource.descriptor().generation.0,
         index_watermarks: BTreeMap::from([
-            ("claim-current".into(), claim_index.watermark().delta_seq.0),
+            (
+                "claim-current".into(),
+                indexes.claim.watermark().delta_seq.0,
+            ),
             (
                 "claim-vector".into(),
-                claim_vector_index.watermark().delta_seq.0,
+                indexes.claim_vector.watermark().delta_seq.0,
             ),
             (
                 "resource-current".into(),
-                resource_index.watermark().delta_seq.0,
+                indexes.resource.watermark().delta_seq.0,
             ),
         ]),
         degraded: false,
@@ -98,7 +200,7 @@ pub(super) fn prepare(
         query,
         physical,
         trace,
-        claim_index,
-        resource_index,
+        claim_index: indexes.claim,
+        resource_index: indexes.resource,
     })
 }

@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use cognivium_common::{Deadline, ResourceBudget};
@@ -11,6 +11,9 @@ use cognivium_types::{CommitSeq, TenantId};
 use super::*;
 
 const INTERNAL_RETENTION_IDEMPOTENCY_PREFIX: &str = "__cognivium_internal/artifact_retention/v1/";
+
+#[cfg(test)]
+mod points_tests;
 
 enum CandidateOutcome {
     Reaped {
@@ -208,6 +211,7 @@ impl Database {
         candidate: &ArtifactRetentionCandidate,
         remaining: Duration,
     ) -> Result<CandidateOutcome> {
+        let operation_deadline = Deadline::after(remaining);
         let _commit_guard = self.lock_commit()?;
         let state = self.state.read().map_err(lock_error)?;
         let head = CommitSeq(state.commit_seq);
@@ -243,6 +247,31 @@ impl Database {
                     .worker_operation_memory_hard_bytes,
             )
             .map_err(retention_error)?;
+        let memory = _memory.into_prepaid_budget();
+        let dependency_bytes = request
+            .max_dependencies_per_artifact
+            .checked_mul(
+                std::mem::size_of::<RetentionDependency>()
+                    + 3 * cognivium_retention_api::canonical::MAX_STRING_BYTES,
+            )
+            .and_then(|n| {
+                n.checked_add(
+                    retention_projection::delta::projection_scratch_bytes(
+                        self.config
+                            .retention_runtime
+                            .maximum_delta_mutations_per_commit,
+                    )
+                    .ok()?,
+                )
+            })
+            .ok_or_else(|| Error::InvalidInput("retention worker workspace overflows".into()))?;
+        let _workspace_owner =
+            memory
+                .reserve(dependency_bytes)
+                .map_err(|_| Error::Backpressure {
+                    code: "RETENTION_WORKER_MEMORY".into(),
+                    message: "retention workspace exceeds its original operation allowance".into(),
+                })?;
         let mut dependencies = Vec::new();
         dependencies
             .try_reserve_exact(request.max_dependencies_per_artifact)
@@ -253,7 +282,7 @@ impl Database {
         let mut budget = ResourceBudget::new(
             request.max_dependencies_per_artifact,
             self.config.retention_runtime.worker_io_budget_bytes,
-            Deadline::after(remaining),
+            operation_deadline,
         );
         let summary = match provider.dependencies(
             &candidate.tenant,
@@ -295,6 +324,8 @@ impl Database {
             candidate,
             &dependencies,
             authority.as_ref(),
+            &memory,
+            &mut budget,
         )? {
             Some(application) => application,
             None => return Ok(CandidateOutcome::Concurrent),
@@ -347,6 +378,7 @@ impl Database {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn plan_retention_application(
         &self,
         tenant: &str,
@@ -355,6 +387,8 @@ impl Database {
         candidate: &ArtifactRetentionCandidate,
         dependencies: &[RetentionDependency],
         authority: &dyn authority::AuthorityReadSnapshot,
+        memory: &cognivium_common::SharedMemoryBudget,
+        budget: &mut ResourceBudget,
     ) -> Result<Option<ArtifactRetentionApplication>> {
         let artifact = authority.resource_version(tenant, candidate.artifact_id.as_str())?;
         if !candidate_matches(&artifact, candidate, cutoff) {
@@ -378,7 +412,7 @@ impl Database {
         let artifact_tombstone = resource_tombstone(&artifact, seq)?;
         let mut chunks = Vec::new();
         let mut claims = Vec::new();
-        let mut verified_history = BTreeSet::new();
+        let mut verified_history = BTreeMap::new();
         for dependency in dependencies {
             match dependency {
                 RetentionDependency::Chunk(item) => {
@@ -410,39 +444,42 @@ impl Database {
                     {
                         return Ok(None);
                     }
-                    let evidence = authority.evidence(tenant, item.evidence_id.as_str())?;
-                    if evidence.commit_seq != item.evidence_system_from.0 {
-                        return Ok(None);
-                    }
-                    let Some(reference) = evidence.artifact_ref.as_ref().filter(|reference| {
-                        reference.artifact_id == candidate.artifact_id.as_str()
-                    }) else {
+                    let mut proof = None;
+                    let mut read = authority::EvidencePointRead {
+                        memory,
+                        maximum_payload_bytes: self
+                            .config
+                            .retention_runtime
+                            .worker_max_encoded_bytes,
+                        deadline: Some(budget.deadline()),
+                        work: budget,
+                    };
+                    read.require(authority, tenant, item.evidence_id.as_str(), &mut |evidence| {
+                        if evidence.commit_seq != item.evidence_system_from.0 { return Ok(false); }
+                        let Some(reference) = evidence.artifact_ref.as_ref().filter(|r| r.artifact_id == candidate.artifact_id.as_str()) else { return Ok(false); };
+                        let history_key = (reference.artifact_version, reference.artifact_system_from);
+                        let binding = match verified_history.get(&history_key) {
+                            Some(binding) => *binding,
+                            None => {
+                                let historical = authority::AuthorityRepository::capture_authority(&self.storage, head.0, reference.artifact_system_from)?.resource(tenant, &reference.artifact_id)?;
+                                if historical.version != reference.artifact_version || historical.system_from != reference.artifact_system_from {
+                                    return Err(corrupt_message("retention Evidence historical Artifact version is invalid"));
+                                }
+                                let ResourcePayload::Artifact { uri, content_digest, .. } = &historical.payload else { return Err(corrupt_message("retention Evidence historical object is not an Artifact")); };
+                                let binding = state::evidence_artifact_binding(uri, content_digest);
+                                verified_history.insert(history_key, binding);
+                                binding
+                            }
+                        };
+                        if binding != state::evidence_artifact_binding(&evidence.artifact_uri, &evidence.content_hash) {
+                            return Err(corrupt_message("retention Evidence historical Artifact proof is invalid"));
+                        }
+                        proof = Some((evidence.id.clone(), evidence.commit_seq));
+                        Ok(true)
+                    })?;
+                    let Some((evidence_id, evidence_commit_seq)) = proof else {
                         return Ok(None);
                     };
-                    let history_key = (reference.artifact_version, reference.artifact_system_from);
-                    if verified_history.insert(history_key) {
-                        let historical = authority::AuthorityRepository::capture_authority(
-                            &self.storage,
-                            head.0,
-                            reference.artifact_system_from,
-                        )?
-                        .resource(tenant, &reference.artifact_id)?;
-                        if historical.version != reference.artifact_version
-                            || historical.system_from != reference.artifact_system_from
-                            || !matches!(
-                                &historical.payload,
-                                ResourcePayload::Artifact { uri, content_digest, .. }
-                                    if uri == &evidence.artifact_uri
-                                        && content_digest == &evidence.content_hash
-                            )
-                        {
-                            return Err(Error::Corruption {
-                                offset: 0,
-                                reason: "retention Evidence historical Artifact proof is invalid"
-                                    .into(),
-                            });
-                        }
-                    }
                     deletion.push_claim(&claim).map_err(retention_error)?;
                     let mut expired = claim;
                     expired.status = ClaimStatus::Expired;
@@ -450,8 +487,8 @@ impl Database {
                     expired.system_to = None;
                     claims.push(ArtifactRetentionClaim {
                         claim: expired,
-                        evidence_id: evidence.id,
-                        evidence_commit_seq: evidence.commit_seq,
+                        evidence_id,
+                        evidence_commit_seq,
                     });
                 }
             }

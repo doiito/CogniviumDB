@@ -2,6 +2,22 @@
 members = [
     ".",
     "crates/common",
+    "crates/process-allocator",
+    "crates/paste-compat",
+    "crates/envelope-crypto",
+    "crates/envelope-immutable",
+    "crates/envelope-kms-aws",
+    "crates/credentials",
+    "crates/private-file",
+    "crates/strict-json",
+    "crates/policy",
+    "crates/hook-ir",
+    "crates/policy-floor",
+    "crates/authenticated-map",
+    "crates/authenticated-map-storage",
+    "crates/auth-token",
+    "crates/oidc-jwks",
+    "crates/transport-tls",
     "crates/file-lock",
     "crates/integrity-tree",
     "crates/external-sort",
@@ -55,6 +71,7 @@ members = [
     "crates/resource-api",
     "crates/deletion-api",
     "crates/retention-api",
+    "crates/retention-control-api",
     "crates/retention-runtime",
     "crates/retention-catalog",
     "crates/retention-paged",
@@ -70,13 +87,25 @@ members = [
     "crates/recovery-pack-local",
     "crates/replication-api",
     "crates/replication-local",
+    "crates/replication-encrypted-local",
     "crates/replication-http",
     "crates/replication-mirror",
     "crates/client",
+    "crates/audit-archive",
+    "crates/audit-archive-s3",
     "crates/mcp-server",
     "crates/ffi",
 ]
 resolver = "3"
+
+[workspace.dependencies]
+# Decimal JSON text must restore the same binary64 bits on ingress and WAL replay.
+serde_json = { version = "1.0.151", features = ["float_roundtrip"] }
+
+[patch.crates-io]
+# tokenizers 0.23.2 still names the archived `paste` crate. This audited,
+# workspace-owned bridge delegates the legacy dependency name to maintained pastey.
+paste = { path = "crates/paste-compat" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
@@ -207,26 +236,43 @@ required-features = ["hdd-benchmark"]
 
 [features]
 default = []
-fault-injection = ["cognivium-external-sort/fault-injection", "cognivium-storage-local/fault-injection", "cognivium-wal/fault-injection", "cognivium-backup-local/fault-injection", "cognivium-recovery-pack-local/fault-injection", "cognivium-replication-local/fault-injection", "cognivium-soak-certification/fault-injection", "dep:cognivium-testkit"]
+fault-injection = ["cognivium-policy-floor/fault-injection", "cognivium-external-sort/fault-injection", "cognivium-storage-local/fault-injection", "cognivium-index-artifact-local/fault-injection", "cognivium-wal/fault-injection", "cognivium-backup-local/fault-injection", "cognivium-recovery-pack-local/fault-injection", "cognivium-replication-local/fault-injection", "cognivium-replication-encrypted-local/fault-injection", "cognivium-soak-certification/fault-injection", "dep:cognivium-testkit"]
 hdd-benchmark = ["cognivium-replication-local/fault-injection", "dep:cognivium-testkit"]
+musl-mimalloc = ["cognivium-process-allocator/musl-mimalloc"]
 
 [dependencies]
+arrow-array = "=60.0.0"
+arrow-schema = "=60.0.0"
 axum = "0.8.9"
+aws-config = "=1.12.0"
+aws-sdk-kms = { version = "=1.120.0", default-features = false, features = ["behavior-version-latest", "default-https-client", "rt-tokio"] }
 blake3 = "1.8.5"
 bytes = "1.12.1"
+http-body = "1.0.1"
+prost = "0.14.4"
 futures-core = "0.3.34"
 clap = { version = "4.6.6", features = ["derive", "env"] }
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.151"
-rustix = { version = "1.1.4", features = ["fs", "process", "system"] }
+serde_json.workspace = true
+sha2 = "0.11.1"
+rustix = { version = "1.1.4", features = ["fs", "param", "process", "system"] }
 thiserror = "2.0.20"
-tokio = { version = "1.53.1", features = ["macros", "rt-multi-thread", "net", "signal", "sync", "time"] }
+tokio = { version = "1.53.1", features = ["io-util", "macros", "rt-multi-thread", "net", "signal", "sync", "time"] }
 tower = { version = "0.5.3", features = ["make", "util"] }
 tower-http = { version = "0.7.0", features = ["catch-panic", "request-id", "trace"] }
+tokio-rustls = "0.26.5"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "json"] }
 uuid = { version = "1.26.0", features = ["v4", "v7", "serde"] }
+zeroize = "1.9.0"
 cognivium-common = { path = "crates/common" }
+cognivium-process-allocator = { path = "crates/process-allocator" }
+cognivium-hook-ir = { path = "crates/hook-ir" }
+cognivium-credentials = { path = "crates/credentials" }
+cognivium-private-file = { path = "crates/private-file" }
+cognivium-auth-token = { path = "crates/auth-token" }
+cognivium-oidc-jwks = { path = "crates/oidc-jwks" }
+cognivium-transport-tls = { path = "crates/transport-tls" }
 cognivium-file-lock = { path = "crates/file-lock" }
 cognivium-integrity-tree = { path = "crates/integrity-tree" }
 cognivium-graph-analytics-api = { path = "crates/graph-analytics-api" }
@@ -265,8 +311,16 @@ cognivium-index-graph = { path = "crates/index-graph" }
 cognivium-index-graph-analytics = { path = "crates/index-graph-analytics" }
 cognivium-index-memory = { path = "crates/index-memory" }
 cognivium-resource-api = { path = "crates/resource-api" }
+cognivium-policy = { path = "crates/policy" }
+cognivium-policy-floor = { path = "crates/policy-floor" }
+cognivium-authenticated-map = { path = "crates/authenticated-map" }
+cognivium-authenticated-map-storage = { path = "crates/authenticated-map-storage" }
+base64 = "0.22.1"
+cognivium-strict-json = { path = "crates/strict-json" }
+cognivium-persistent-map = { path = "crates/persistent-map" }
 cognivium-deletion-api = { path = "crates/deletion-api" }
 cognivium-retention-api = { path = "crates/retention-api" }
+cognivium-retention-control-api = { path = "crates/retention-control-api" }
 cognivium-retention-runtime = { path = "crates/retention-runtime" }
 cognivium-retention-catalog = { path = "crates/retention-catalog" }
 cognivium-retention-paged = { path = "crates/retention-paged" }
@@ -280,18 +334,31 @@ cognivium-storage-api = { path = "crates/storage-api" }
 cognivium-storage-columnar = { path = "crates/storage-columnar" }
 cognivium-page-codec = { path = "crates/page-codec" }
 cognivium-storage-local = { path = "crates/storage-local" }
+cognivium-envelope-crypto = { path = "crates/envelope-crypto" }
+cognivium-envelope-kms-aws = { path = "crates/envelope-kms-aws" }
 cognivium-wal = { path = "crates/wal" }
 cognivium-recovery-pack-local = { path = "crates/recovery-pack-local" }
 cognivium-replication-api = { path = "crates/replication-api" }
 cognivium-replication-local = { path = "crates/replication-local" }
+cognivium-replication-encrypted-local = { path = "crates/replication-encrypted-local" }
 cognivium-replication-http = { path = "crates/replication-http" }
 cognivium-replication-mirror = { path = "crates/replication-mirror" }
 cognivium-testkit = { path = "crates/testkit", optional = true }
 
 [dev-dependencies]
+cognivium-storage-local = { path = "crates/storage-local", features = ["fault-injection"] }
+h2 = "0.4.20"
+http = "1.5.0"
+http-body-util = "0.1.3"
+tonic = { version = "0.14.6", features = ["tls-aws-lc"] }
+tonic-prost = "0.14.6"
+ring = "0.17.14"
+rcgen = "0.13.2"
 tempfile = "3.27.0"
+time = "0.3.55"
 reqwest = { version = "0.13.4", default-features = false, features = ["json", "rustls"] }
 cognivium-client = { path = "crates/client" }
+cognivium-audit-archive = { path = "crates/audit-archive" }
 cognivium-testkit = { path = "crates/testkit" }
 fastembed = { version = "=7.1.0", default-features = false, features = ["ort-load-dynamic"] }
 ort = { version = "=2.0.0-rc.13", default-features = false, features = ["ndarray", "std", "api-24", "load-dynamic"] }

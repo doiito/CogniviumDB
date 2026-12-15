@@ -154,6 +154,23 @@ impl DeviceIoOperationObserver {
         Ok(())
     }
 
+    pub(super) fn try_check_available(&self) -> Result<()> {
+        self.0.deadline.check().map_err(|_| deadline_error())?;
+        let state = self.0.counters.try_lock().map_err(|error| match error {
+            std::sync::TryLockError::WouldBlock => {
+                StableError::new("IO_OPERATION_BUSY", "operation I/O account is busy")
+            }
+            std::sync::TryLockError::Poisoned(_) => state_error(),
+        })?;
+        if state.invalid {
+            return Err(state_error());
+        }
+        if state.sealed {
+            return Err(sealed_error());
+        }
+        self.0.deadline.check().map_err(|_| deadline_error())
+    }
+
     pub(super) fn require_write_allowed(&self) -> Result<()> {
         self.0.deadline.check().map_err(|_| deadline_error())?;
         if self.0.read_only {
@@ -344,6 +361,96 @@ mod tests {
 
     fn request(bytes: u64) -> IoRequest {
         IoRequest::new(IoClass::Maintenance, WorkloadId(7), bytes)
+    }
+
+    #[test]
+    fn nonblocking_health_deadline_refuses_busy_sealed_invalid_and_poisoned_accounts() {
+        let memory = SharedMemoryBudget::new(OPERATION_OBSERVER_MEMORY_BYTES);
+        let governor = DeviceIoGovernor::new(IoGovernorConfig::default()).unwrap();
+        let deadline = Deadline::after(Duration::from_secs(30));
+        let (bound, observer) = governor
+            .observe_read_operation(&memory, limits(), deadline)
+            .unwrap();
+        let locked = observer.0.counters.lock().unwrap();
+        assert_eq!(
+            bound.try_operation_deadline(deadline).unwrap_err().code,
+            "IO_OPERATION_BUSY"
+        );
+        drop(locked);
+        assert_eq!(bound.try_operation_deadline(deadline).unwrap(), deadline);
+        observer.seal().unwrap();
+        assert_eq!(
+            bound.try_operation_deadline(deadline).unwrap_err().code,
+            "IO_OPERATION_SEALED"
+        );
+        observer.0.counters.lock().unwrap().invalid = true;
+        assert_eq!(
+            bound.try_operation_deadline(deadline).unwrap_err().code,
+            "IO_OPERATION_STATE"
+        );
+        let poisoned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _locked = observer.0.counters.lock().unwrap();
+            panic!("actual poisoned observer counter lock");
+        }));
+        assert!(poisoned.is_err());
+        assert_eq!(
+            bound.try_operation_deadline(deadline).unwrap_err().code,
+            "IO_OPERATION_STATE"
+        );
+        drop(bound);
+        drop(observer);
+        assert_eq!(memory.usage().used, 0);
+    }
+
+    #[test]
+    fn nonblocking_health_deadline_preserves_scoped_deadlines_and_budget_without_io() {
+        let memory = SharedMemoryBudget::new(2 * OPERATION_OBSERVER_MEMORY_BYTES);
+        let governor = DeviceIoGovernor::new(IoGovernorConfig::default()).unwrap();
+        let foreign = DeviceIoGovernor::new(IoGovernorConfig::default()).unwrap();
+        let original = Deadline::after(Duration::from_secs(10));
+        let scope = governor
+            .observe_scoped_read_operation(&memory, limits(), original)
+            .unwrap();
+        let before = memory.usage();
+        scope
+            .run(|| {
+                assert_eq!(
+                    governor.try_operation_deadline(Deadline::after(Duration::from_secs(30)))?,
+                    original
+                );
+                let earlier = Deadline::after(Duration::from_secs(1));
+                assert_eq!(governor.try_operation_deadline(earlier)?, earlier);
+                assert_eq!(
+                    foreign.try_operation_deadline(original).unwrap_err().code,
+                    "IO_OPERATION_DOMAIN"
+                );
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(
+            scope.receipt().unwrap(),
+            DeviceIoOperationReceipt::default()
+        );
+        assert_eq!(memory.usage(), before);
+        let (bound, _) = governor
+            .observe_read_operation(
+                &memory,
+                limits(),
+                Deadline::after(Duration::from_millis(10)),
+            )
+            .unwrap();
+        thread::sleep(Duration::from_millis(20));
+        assert_eq!(
+            bound.try_operation_deadline(original).unwrap_err().code,
+            "IO_OPERATION_DEADLINE"
+        );
+        assert_eq!(
+            governor
+                .try_operation_deadline(Deadline::after(Duration::ZERO))
+                .unwrap_err()
+                .code,
+            "DEADLINE_EXCEEDED"
+        );
     }
 
     #[test]

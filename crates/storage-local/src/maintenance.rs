@@ -4,7 +4,7 @@ use std::time::Instant;
 
 use cognivium_common::{Result, StableError};
 use cognivium_storage_delta::{
-    SortedRunEncoder, coalesce_run_into_with_codecs_and_memory,
+    CompactionBuildStats, SortedRunEncoder, coalesce_run_into_with_codecs_and_memory,
     compact_run_into_with_codecs_and_memory,
 };
 use cognivium_types::CommitSeq;
@@ -15,6 +15,9 @@ use crate::{manifest, publisher, run_writer};
 
 impl LocalStorage {
     pub(crate) fn freeze_locked(&self) -> Result<bool> {
+        if self.encrypted {
+            return self.freeze_encrypted_locked();
+        }
         let _io_context = cognivium_resource_governor::IoContext::maintenance().enter()?;
         self.ensure_freeze_source_budget_locked()?;
         self.best_effort_reclaim_locked();
@@ -149,6 +152,7 @@ impl LocalStorage {
     }
 
     pub(crate) fn compact_until_stable_locked(&self) -> Result<usize> {
+        self.require_plaintext_maintenance()?;
         let _io_context = cognivium_resource_governor::IoContext::maintenance().enter()?;
         self.best_effort_reclaim_locked();
         let mut compacted = 0usize;
@@ -286,6 +290,19 @@ impl LocalStorage {
         let publication = self.before_install(self.publish_manifest(&manifest_bytes)?)?;
         state.file_view = next_view;
         state.retired.extend(retired);
+        self.record_compaction_statistics(&mut state, kind, build, compactions_total, started);
+        self.complete_publication(publication)?;
+        Ok(true)
+    }
+
+    pub(crate) fn record_compaction_statistics(
+        &self,
+        state: &mut crate::State,
+        kind: MergeKind,
+        build: CompactionBuildStats,
+        compactions_total: u64,
+        started: Instant,
+    ) {
         state.compactions_total = compactions_total;
         if kind == MergeKind::Coalesce {
             self.source_policy.coalesces.fetch_add(1, Ordering::Relaxed);
@@ -317,11 +334,9 @@ impl LocalStorage {
             .compaction_max_buffered_bytes
             .max(build.maximum_buffered_estimated_bytes);
         state.last_error_code = None;
-        self.complete_publication(publication)?;
-        Ok(true)
     }
 
-    fn select_compaction(&self, state: &crate::State) -> Result<Option<MergePlan>> {
+    pub(crate) fn select_compaction(&self, state: &crate::State) -> Result<Option<MergePlan>> {
         let search = source_policy::select_scoped(
             &state.file_view.runs,
             state.file_view.range_sources,

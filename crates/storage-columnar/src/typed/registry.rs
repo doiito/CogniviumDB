@@ -1,3 +1,4 @@
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -18,6 +19,8 @@ const MAX_SCHEMAS: usize = 4_096;
 pub struct TypedProjectionRegistry {
     projectors: BTreeMap<TypedProjectorKey, Arc<dyn TypedColumnProjector>>,
     schemas: BTreeMap<(u32, u16), Arc<TypedProjectionSchema>>,
+    // Same immutable entries, ordered by source type and disjoint version ranges.
+    by_source: Vec<Arc<TypedProjectionSchema>>,
 }
 
 impl TypedProjectionRegistry {
@@ -54,18 +57,24 @@ impl TypedProjectionRegistry {
         if self.schemas.contains_key(&key) {
             return Err(invalid("typed schema identity is already registered"));
         }
-        if self.schemas.values().any(|current| {
-            current.type_url == schema.type_url
-                && ranges_overlap(
-                    current.source_schema_min,
-                    current.source_schema_max,
-                    schema.source_schema_min,
-                    schema.source_schema_max,
-                )
+        schema.validate_registration()?;
+        let position = match self.by_source.binary_search_by(|current| {
+            compare_source(
+                current,
+                &schema.type_url,
+                schema.source_schema_min,
+                schema.source_schema_max,
+            )
         }) {
-            return Err(invalid("typed schema source ranges overlap"));
-        }
-        self.schemas.insert(key, Arc::new(schema));
+            Ok(_) => return Err(invalid("typed schema source ranges overlap")),
+            Err(position) => position,
+        };
+        self.by_source
+            .try_reserve(1)
+            .map_err(|_| invalid("typed source directory allocation failed"))?;
+        let schema = Arc::new(schema);
+        self.by_source.insert(position, Arc::clone(&schema));
+        self.schemas.insert(key, schema);
         Ok(())
     }
 
@@ -74,9 +83,21 @@ impl TypedProjectionRegistry {
         type_url: &str,
         source_schema: u32,
     ) -> Option<&Arc<TypedProjectionSchema>> {
-        self.schemas
-            .values()
-            .find(|schema| schema.accepts(type_url, source_schema))
+        self.find_source(|schema| compare_source(schema, type_url, source_schema, source_schema))
+    }
+
+    fn find_source(
+        &self,
+        mut compare: impl FnMut(&TypedProjectionSchema) -> Ordering,
+    ) -> Option<&Arc<TypedProjectionSchema>> {
+        if self.by_source.len() <= 4 {
+            return self.by_source.iter().find(|schema| compare(schema).is_eq());
+        }
+        let index = self
+            .by_source
+            .binary_search_by(|schema| compare(schema))
+            .ok()?;
+        self.by_source.get(index)
     }
 
     pub fn schema(&self, id: u32, version: u16) -> Option<&Arc<TypedProjectionSchema>> {
@@ -322,12 +343,24 @@ fn validate_output(
     Ok(())
 }
 
-const fn ranges_overlap(left_min: u32, left_max: u32, right_min: u32, right_max: u32) -> bool {
-    left_min <= right_max && right_min <= left_max
+// Existing ranges are disjoint. Relative to a proposed interval, all
+// overlapping ranges form one contiguous run of Equal results.
+fn compare_source(current: &TypedProjectionSchema, type_url: &str, min: u32, max: u32) -> Ordering {
+    current.type_url.as_str().cmp(type_url).then_with(|| {
+        if current.source_schema_max < min {
+            Ordering::Less
+        } else if current.source_schema_min > max {
+            Ordering::Greater
+        } else {
+            Ordering::Equal
+        }
+    })
 }
 
 #[cfg(test)]
 mod tests {
+    mod source_lookup;
+
     use super::*;
     use crate::{TypedField, TypedValueKind};
     use cognivium_types::{CommitSeq, ResourceId};

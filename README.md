@@ -1,5 +1,9 @@
 # CogniviumDB
 
+> 本次源码交付基于开发版本 dd66054b。包含数据库、服务端、SDK、协议和构建依赖。完整测试套件、基准数据和设计档案保留在开发仓库。此前发布的文档和测试对应各自的历史版本。
+>
+> 使用 Rust 1.98.1 执行 `cargo check --locked --workspace --lib --bins` 检查当前源码。服务端构建命令为 `cargo build --locked --profile production --bin cogniviumd`。
+
 CogniviumDB 是面向 Agent 的证据优先知识数据库。它把实体、原子事实、证据、来源、双时态和检索轨迹放在同一提交序列中，为应用提供可恢复、可审计、可复现的知识读写服务。
 
 图分析格式 v2 已接通模块化生产 External 流水线：受治理 run/merge、全局 ordinal 双路 join、磁盘 PageRank/PPR/WCC/社区/中心性/相似度、逐 tenant 有界执行、score/membership 在线 compaction、六文件写后全量回读与 control 封印，以及连续 extent 的 verified range-open/query。[ADR-0206](docs/adr/0206-engine-graph-v2-lifecycle-integration.md)进一步将V2注册到正式Engine与OpenAPI，完成build/activate、stale维护重建、查询I/O硬预算、restart和backup/restore，同时保留V1代际兼容。CRC-32 通过同字节格式的 x86-64/ARM64/portable runtime dispatch，页压缩由版本化 Raw/LZ4/Zstandard registry 提供；`io_uring`、Direct I/O、额外 SIMD 或默认 codec 切换仍必须由目标物理 HDD 与双原生架构 A/B 证明，不使用 `/tmp`/tmpfs 或 warm 虚拟盘结果替代。实现边界和开放门禁见[图分析验证记录](docs/GRAPH_ANALYTICS_VERIFICATION.md)。

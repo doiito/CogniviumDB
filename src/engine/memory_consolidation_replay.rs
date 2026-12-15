@@ -33,18 +33,19 @@ pub(super) fn validate_with_memory(
         event_time: memory.event_time,
     };
     validate_input(input, &memory.id)?;
-    let evaluation = memory_consolidation_plan::evaluate(
+    let evaluation = memory_consolidation_plan::evaluate_version(
         state,
         tenant,
         input,
         consolidation.evaluated_at,
         None,
         replay_memory.map(|memory| {
-            (
+            memory_consolidation_plan::ConsolidationMemory::Budget(
                 memory,
                 memory_consolidation_plan::ConsolidationMemoryProfile::Replay,
             )
         }),
+        consolidation.policy_version,
     )
     .map_err(replay_validation_error)?;
     let proof_digest = memory_consolidation::consolidation_proof_digest(
@@ -66,13 +67,14 @@ pub(super) fn validate_with_memory(
 
     if consolidation.source_memories != evaluation.sources
         || consolidation.feedback_ids != evaluation.feedback_ids
+        || consolidation.feedback_adjudication_ids != evaluation.feedback_adjudication_ids
         || consolidation.execution_receipt_ids != evaluation.execution_receipt_ids
         || consolidation.evidence_ids != evaluation.evidence_ids
         || consolidation.target_memory_id != memory.id
         || consolidation.target_memory_version != 1
         || consolidation.authority_snapshot != state.commit_seq
         || consolidation.policy_id != evaluation.policy_id
-        || consolidation.policy_version != memory_consolidation::CONSOLIDATION_POLICY_VERSION
+        || consolidation.policy_version != evaluation.policy_version
         || consolidation.proof_digest != proof_digest
         || memory.kind != evaluation.target_kind
         || memory.source_digest.as_deref() != Some(expected_source_digest.as_str())
@@ -84,7 +86,7 @@ pub(super) fn validate_with_memory(
         || memory.deleted
         || derivation.consolidation_id != consolidation.id
         || derivation.policy_id != evaluation.policy_id
-        || derivation.policy_version != memory_consolidation::CONSOLIDATION_POLICY_VERSION
+        || derivation.policy_version != evaluation.policy_version
         || derivation.source_memories != evaluation.sources
         || derivation.proof_digest != proof_digest
     {

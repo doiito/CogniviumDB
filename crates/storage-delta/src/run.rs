@@ -282,6 +282,16 @@ pub struct ImmutableRun {
 }
 
 impl ImmutableRun {
+    /// A Run's embedded columnar region is not its complete physical object.
+    pub fn physical_backup_input(
+        &self,
+    ) -> Option<cognivium_storage_columnar::PhysicalBackupInput<'_>> {
+        if self.region_start != 0 || self.region_end != self.source.len() {
+            return None;
+        }
+        self.source.physical_backup_input()
+    }
+
     pub fn build(
         mut rows: Vec<PhysicalRow>,
         coverage_start: CommitSeq,

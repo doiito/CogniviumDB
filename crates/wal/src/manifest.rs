@@ -91,8 +91,16 @@ fn validate_anchor(manifest: &WalManifest) -> Result<u64> {
         }
         return Ok(0);
     };
-    if manifest.format_version != 3
-        || anchor.commit_seq == 0
+    if manifest.format_version != 3 {
+        return Err(corrupt("WAL retention anchor is invalid"));
+    }
+    validate_anchor_fields(anchor)?;
+    Ok(anchor.commit_seq)
+}
+
+/// Shared structural contract for plaintext v3 and authenticated v4 manifests.
+pub(crate) fn validate_anchor_fields(anchor: &crate::WalRetentionAnchor) -> Result<()> {
+    if anchor.commit_seq == 0
         || anchor.first_commit_seq != 1
         || anchor.last_commit_seq != anchor.commit_seq
         || anchor.record_count != anchor.commit_seq
@@ -116,7 +124,7 @@ fn validate_anchor(manifest: &WalManifest) -> Result<u64> {
     {
         return Err(corrupt("WAL retention anchor is invalid"));
     }
-    Ok(anchor.commit_seq)
+    Ok(())
 }
 
 fn valid_artifact_path(path: &str) -> bool {

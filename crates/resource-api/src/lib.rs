@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::{self, Write};
 
 use cognivium_common::{Result, StableError};
 use serde::{Deserialize, Serialize};
@@ -9,6 +10,7 @@ pub type TimestampMillis = i64;
 
 pub const MAX_IDENTIFIER_BYTES: usize = 4_096;
 pub const MAX_MEMORY_FEEDBACK_PER_TARGET: usize = 256;
+pub const MAX_MEMORY_FEEDBACK_ADJUDICATIONS: usize = 64;
 pub const MAX_MEMORY_CONSOLIDATION_SOURCES: usize = 64;
 const MAX_MEMORY_FEEDBACK_EVIDENCE: usize = 32;
 const MAX_MEMORY_FEEDBACK_REASON_BYTES: usize = 16 * 1024;
@@ -539,6 +541,142 @@ pub struct MemoryFeedbackSearchResponse {
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
+pub enum MemoryFeedbackDisposition {
+    Active,
+    Invalidated,
+    Revoked,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct MemoryFeedbackAdjudicationRequest {
+    pub disposition: MemoryFeedbackDisposition,
+    pub expected_revision: u64,
+    pub expected_revision_commit_seq: u64,
+    pub reason: String,
+    #[serde(default)]
+    pub evidence_ids: Vec<String>,
+    #[serde(default = "default_memory_feedback_adjudication_deadline_ms")]
+    pub deadline_ms: u64,
+}
+
+impl MemoryFeedbackAdjudicationRequest {
+    pub fn validate(&self) -> Result<()> {
+        positive(
+            self.expected_revision_commit_seq,
+            "feedback adjudication predecessor commit_seq",
+        )?;
+        bounded_text(
+            &self.reason,
+            MAX_MEMORY_FEEDBACK_REASON_BYTES,
+            "feedback adjudication reason",
+        )?;
+        if self.evidence_ids.len() > MAX_MEMORY_FEEDBACK_EVIDENCE {
+            return Err(invalid("feedback adjudication evidence exceeds 32 items"));
+        }
+        let mut evidence = BTreeSet::new();
+        for id in &self.evidence_ids {
+            non_empty(id, "feedback adjudication evidence ID")?;
+            if !evidence.insert(id) {
+                return Err(invalid("feedback adjudication evidence IDs must be unique"));
+            }
+        }
+        if !(1..=30_000).contains(&self.deadline_ms) {
+            return Err(invalid(
+                "feedback adjudication deadline_ms must be within 1..30000",
+            ));
+        }
+        Ok(())
+    }
+}
+
+const fn default_memory_feedback_adjudication_deadline_ms() -> u64 {
+    1_000
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MemoryFeedbackAdjudicationRecord {
+    pub id: String,
+    pub tenant_id: String,
+    pub feedback_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub previous_adjudication_id: Option<String>,
+    pub previous_revision: u64,
+    pub previous_revision_commit_seq: u64,
+    pub revision: u64,
+    pub disposition: MemoryFeedbackDisposition,
+    pub reviewer_subject: String,
+    pub authority: MemoryFeedbackAuthority,
+    pub policy_generation: u64,
+    pub security_context_digest: cognivium_common::Digest,
+    pub reason: String,
+    pub evidence_ids: Vec<String>,
+    pub commit_seq: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MemoryFeedbackAdjudicationState {
+    pub tenant_id: String,
+    pub feedback_id: String,
+    pub disposition: MemoryFeedbackDisposition,
+    pub revision: u64,
+    pub revision_commit_seq: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub adjudication_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct MemoryFeedbackAdjudicationCursor {
+    pub revision: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct MemoryFeedbackAdjudicationSearchRequest {
+    #[serde(default)]
+    pub after: Option<MemoryFeedbackAdjudicationCursor>,
+    #[serde(default = "default_memory_feedback_adjudication_limit")]
+    pub limit: usize,
+    #[serde(default = "default_memory_feedback_adjudication_deadline_ms")]
+    pub deadline_ms: u64,
+}
+
+impl MemoryFeedbackAdjudicationSearchRequest {
+    pub fn validate(&self) -> Result<()> {
+        if let Some(after) = &self.after {
+            positive(after.revision, "feedback adjudication cursor revision")?;
+            if after.revision > MAX_MEMORY_FEEDBACK_ADJUDICATIONS as u64 {
+                return Err(invalid("feedback adjudication cursor revision exceeds 64"));
+            }
+        }
+        if !(1..=MAX_MEMORY_FEEDBACK_ADJUDICATIONS).contains(&self.limit) {
+            return Err(invalid(
+                "feedback adjudication search limit must be within 1..64",
+            ));
+        }
+        if !(1..=30_000).contains(&self.deadline_ms) {
+            return Err(invalid(
+                "feedback adjudication search deadline_ms must be within 1..30000",
+            ));
+        }
+        Ok(())
+    }
+}
+
+const fn default_memory_feedback_adjudication_limit() -> usize {
+    32
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MemoryFeedbackAdjudicationSearchResponse {
+    pub records: Vec<MemoryFeedbackAdjudicationRecord>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_after: Option<MemoryFeedbackAdjudicationCursor>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
 pub enum MemoryConsolidationMode {
     DeriveLesson,
     ReinforceProcedure,
@@ -582,10 +720,11 @@ impl MemoryConsolidationRequest {
         if self.content.is_null() {
             return Err(invalid("memory consolidation content is required"));
         }
-        let content_bytes = serde_json::to_vec(&self.content).map_err(|error| {
+        let mut content_bytes = JsonByteCounter::default();
+        serde_json::to_writer(&mut content_bytes, &self.content).map_err(|error| {
             invalid(format!("memory consolidation content is invalid: {error}"))
         })?;
-        if content_bytes.len() > 1024 * 1024 {
+        if content_bytes.bytes > 1024 * 1024 {
             return Err(invalid("memory consolidation content exceeds 1 MiB"));
         }
         if self.text.len() > 1024 * 1024 {
@@ -596,6 +735,25 @@ impl MemoryConsolidationRequest {
                 "memory consolidation deadline_ms must be within 1..60000",
             ));
         }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Default)]
+struct JsonByteCounter {
+    bytes: usize,
+}
+
+impl Write for JsonByteCounter {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.bytes = self
+            .bytes
+            .checked_add(bytes.len())
+            .ok_or_else(|| io::Error::other("JSON byte count overflow"))?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
         Ok(())
     }
 }
@@ -611,6 +769,8 @@ pub struct MemoryConsolidationRecord {
     pub mode: MemoryConsolidationMode,
     pub source_memories: Vec<MemoryVersionRef>,
     pub feedback_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub feedback_adjudication_ids: Vec<String>,
     pub execution_receipt_ids: Vec<String>,
     pub evidence_ids: Vec<String>,
     pub target_memory_id: String,
@@ -910,6 +1070,7 @@ pub struct ArtifactRetentionReapResponse {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct ProvenanceWriteRequest {
     #[serde(default)]
     pub id: Option<String>,
@@ -931,6 +1092,9 @@ impl ProvenanceWriteRequest {
         non_empty(&self.external_id, "external ID")?;
         non_empty(&self.version, "provenance version")?;
         non_empty(&self.producer_system, "producer system")?;
+        if let Some(uri) = &self.uri {
+            non_empty(uri, "provenance URI")?;
+        }
         digest(&self.digest)
     }
 }
@@ -948,7 +1112,24 @@ pub struct ExternalProvenanceRef {
     pub commit_seq: u64,
 }
 
+impl ExternalProvenanceRef {
+    pub fn validate(&self) -> Result<()> {
+        non_empty(&self.id, "provenance ID")?;
+        non_empty(&self.tenant_id, "provenance tenant")?;
+        non_empty(&self.kind, "provenance kind")?;
+        non_empty(&self.external_id, "external ID")?;
+        non_empty(&self.version, "provenance version")?;
+        non_empty(&self.producer_system, "producer system")?;
+        if let Some(uri) = &self.uri {
+            non_empty(uri, "provenance URI")?;
+        }
+        digest(&self.digest)?;
+        positive(self.commit_seq, "provenance commit sequence")
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct ExecutionReceiptWriteRequest {
     #[serde(default)]
     pub id: Option<String>,
@@ -980,7 +1161,17 @@ impl ExecutionReceiptWriteRequest {
         }
         digest(&self.input_digest)?;
         digest(&self.output_digest)?;
-        bounded_strings(&self.external_provenance_ids, "provenance ID")
+        bounded_strings(&self.external_provenance_ids, "provenance ID")?;
+        let mut provenance = BTreeSet::new();
+        for id in &self.external_provenance_ids {
+            if !provenance.insert(id) {
+                return Err(invalid("execution provenance IDs must be unique"));
+            }
+        }
+        if let Some(signature) = &self.signature {
+            non_empty(signature, "execution signature")?;
+        }
+        Ok(())
     }
 }
 
@@ -999,6 +1190,32 @@ pub struct ExecutionReceipt {
     pub status: String,
     pub signature: Option<String>,
     pub commit_seq: u64,
+}
+
+impl ExecutionReceipt {
+    pub fn validate(&self) -> Result<()> {
+        non_empty(&self.id, "execution receipt ID")?;
+        non_empty(&self.tenant_id, "execution receipt tenant")?;
+        non_empty(&self.invocation_id, "invocation ID")?;
+        non_empty(&self.producer_system, "producer system")?;
+        non_empty(&self.status, "execution status")?;
+        if self.finished_at < self.started_at {
+            return Err(invalid("finished_at is before started_at"));
+        }
+        digest(&self.input_digest)?;
+        digest(&self.output_digest)?;
+        bounded_strings(&self.external_provenance_ids, "provenance ID")?;
+        let mut provenance = BTreeSet::new();
+        for id in &self.external_provenance_ids {
+            if !provenance.insert(id) {
+                return Err(invalid("execution provenance IDs must be unique"));
+            }
+        }
+        if let Some(signature) = &self.signature {
+            non_empty(signature, "execution signature")?;
+        }
+        positive(self.commit_seq, "execution receipt commit sequence")
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1210,6 +1427,53 @@ mod tests {
     }
 
     #[test]
+    fn memory_feedback_adjudication_wire_is_strict_and_bounded() {
+        let mut request = MemoryFeedbackAdjudicationRequest {
+            disposition: MemoryFeedbackDisposition::Invalidated,
+            expected_revision: 0,
+            expected_revision_commit_seq: 7,
+            reason: "independent evidence disproves the signal".into(),
+            evidence_ids: vec!["evidence-a".into()],
+            deadline_ms: 30_000,
+        };
+        assert!(request.validate().is_ok());
+        request.evidence_ids.push("evidence-a".into());
+        assert!(request.validate().is_err());
+        request.evidence_ids.pop();
+        request.reason = "x".repeat(MAX_MEMORY_FEEDBACK_REASON_BYTES);
+        assert!(request.validate().is_ok());
+        request.reason.push('x');
+        assert!(request.validate().is_err());
+        request.reason = "valid".into();
+        request.expected_revision_commit_seq = 0;
+        assert!(request.validate().is_err());
+        assert!(
+            serde_json::from_value::<MemoryFeedbackAdjudicationRequest>(serde_json::json!({
+                "disposition":"revoked",
+                "expected_revision":0,
+                "expected_revision_commit_seq":7,
+                "reason":"credential revoked",
+                "reviewer_subject":"forged"
+            }))
+            .is_err()
+        );
+
+        let search: MemoryFeedbackAdjudicationSearchRequest =
+            serde_json::from_value(serde_json::json!({})).unwrap();
+        assert_eq!(search.limit, 32);
+        assert!(search.validate().is_ok());
+        assert!(
+            MemoryFeedbackAdjudicationSearchRequest {
+                after: Some(MemoryFeedbackAdjudicationCursor { revision: 65 }),
+                limit: 1,
+                deadline_ms: 1,
+            }
+            .validate()
+            .is_err()
+        );
+    }
+
+    #[test]
     fn memory_consolidation_sources_are_unique_and_bounded() {
         let sources = (1..=MAX_MEMORY_CONSOLIDATION_SOURCES)
             .map(|version| MemoryVersionRef {
@@ -1234,6 +1498,11 @@ mod tests {
         assert!(request.validate().is_err());
         request.source_memories.pop();
         request.source_memories[1] = request.source_memories[0].clone();
+        assert!(request.validate().is_err());
+        request.source_memories[1].memory_id = "memory-2".into();
+        request.content = serde_json::Value::String("x".repeat(1024 * 1024 - 2));
+        assert!(request.validate().is_ok());
+        request.content = serde_json::Value::String("x".repeat(1024 * 1024 - 1));
         assert!(request.validate().is_err());
     }
 
@@ -1331,7 +1600,7 @@ mod tests {
 
     #[test]
     fn receipt_rejects_reversed_time() {
-        let request = ExecutionReceiptWriteRequest {
+        let mut request = ExecutionReceiptWriteRequest {
             id: None,
             invocation_id: "inv-1".into(),
             producer_system: "runtime".into(),
@@ -1345,5 +1614,24 @@ mod tests {
             signature: None,
         };
         assert!(request.validate().is_err());
+        request.finished_at = 3;
+        request.external_provenance_ids = vec!["provenance-a".into(), "provenance-a".into()];
+        assert!(request.validate().is_err());
+        request.external_provenance_ids.pop();
+        request.signature = Some(String::new());
+        assert!(request.validate().is_err());
+        assert!(
+            serde_json::from_value::<ExecutionReceiptWriteRequest>(serde_json::json!({
+                "invocation_id":"inv-1",
+                "producer_system":"runtime",
+                "started_at":1,
+                "finished_at":2,
+                "input_digest":"sha256:12345678",
+                "output_digest":"sha256:12345678",
+                "status":"succeeded",
+                "unknown":true
+            }))
+            .is_err()
+        );
     }
 }

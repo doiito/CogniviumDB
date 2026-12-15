@@ -62,8 +62,11 @@ pub(in crate::engine) fn quarantine_for_status(
     }))
 }
 
-pub(in crate::engine) fn validate_observation_shape(observation: &Observation) -> Result<()> {
-    match (observation.status, observation.quarantine.as_ref()) {
+pub(in crate::engine) fn validate_observation_shape<'a>(
+    observation: impl Into<super::ObservationLifecycle<'a>>,
+) -> Result<()> {
+    let observation = observation.into();
+    match (observation.status, observation.quarantine) {
         (ObservationStatus::Committed | ObservationStatus::Expired, None) => Ok(()),
         (ObservationStatus::ReviewRequired, Some(quarantine))
             if quarantine.retention_class == "review" =>
@@ -84,7 +87,7 @@ pub(in crate::engine) fn validate_observation_shape(observation: &Observation) -
 }
 
 fn validate_quarantine(
-    observation: &Observation,
+    observation: super::ObservationLifecycle<'_>,
     quarantine: &ObservationQuarantine,
 ) -> Result<()> {
     if quarantine.policy_version != POLICY_VERSION
@@ -106,33 +109,95 @@ pub(in crate::engine) fn expire_observation(
     expected_policy_version: u32,
     commit_seq: u64,
 ) -> Result<Observation> {
+    validate_expiration_predecessor(
+        previous,
+        expected_commit_seq,
+        expected_status,
+        expected_expires_at,
+        expected_policy_version,
+        commit_seq,
+    )?;
+    let mut next = previous.clone();
+    install_expiration(&mut next, commit_seq);
+    Ok(next)
+}
+
+/// Install the successor after checking its predecessor. An expired observation
+/// has no quarantine, irrespective of its original retention class.
+pub(super) fn install_expiration(observation: &mut Observation, commit_seq: u64) {
+    observation.status = ObservationStatus::Expired;
+    observation.commit_seq = commit_seq;
+    observation.quarantine = None;
+}
+
+pub(in crate::engine) fn validate_expiration_predecessor<'a>(
+    previous: impl Into<super::ObservationLifecycle<'a>>,
+    expected_commit_seq: u64,
+    expected_status: ObservationStatus,
+    expected_expires_at: TimestampMillis,
+    expected_policy_version: u32,
+    commit_seq: u64,
+) -> Result<()> {
+    let previous = previous.into();
+    validate_expiration_predecessor_with(
+        previous,
+        expected_commit_seq,
+        expected_status,
+        expected_expires_at,
+        expected_policy_version,
+        commit_seq,
+        || {
+            corrupt(format!(
+                "observation {} expiration predecessor mismatch",
+                previous.id
+            ))
+        },
+    )
+}
+
+pub(super) fn validate_expiration_predecessor_online<'a>(
+    previous: impl Into<super::ObservationLifecycle<'a>>,
+    expected_commit_seq: u64,
+    expected_status: ObservationStatus,
+    expected_expires_at: TimestampMillis,
+    expected_policy_version: u32,
+    commit_seq: u64,
+) -> Result<()> {
+    validate_expiration_predecessor_with(
+        previous.into(),
+        expected_commit_seq,
+        expected_status,
+        expected_expires_at,
+        expected_policy_version,
+        commit_seq,
+        || Error::Conflict("observation expiry target changed after selection".into()),
+    )
+}
+
+fn validate_expiration_predecessor_with(
+    previous: super::ObservationLifecycle<'_>,
+    expected_commit_seq: u64,
+    expected_status: ObservationStatus,
+    expected_expires_at: TimestampMillis,
+    expected_policy_version: u32,
+    commit_seq: u64,
+    mismatch_error: impl FnOnce() -> Error,
+) -> Result<()> {
     validate_observation_shape(previous)?;
-    let quarantine = previous.quarantine.as_ref().ok_or_else(|| {
-        corrupt(format!(
-            "observation {} expiration predecessor is not scheduled",
-            previous.id
-        ))
-    })?;
-    if !matches!(
+    let mismatch = !matches!(
         expected_status,
         ObservationStatus::ReviewRequired | ObservationStatus::Rejected
     ) || previous.commit_seq != expected_commit_seq
         || previous.status != expected_status
-        || quarantine.expires_at != expected_expires_at
-        || quarantine.policy_version != expected_policy_version
-        || commit_seq <= previous.commit_seq
-    {
-        return Err(corrupt(format!(
-            "observation {} expiration predecessor mismatch",
-            previous.id
-        )));
+        || previous.quarantine.as_ref().is_none_or(|quarantine| {
+            quarantine.expires_at != expected_expires_at
+                || quarantine.policy_version != expected_policy_version
+        })
+        || commit_seq <= previous.commit_seq;
+    if mismatch {
+        return Err(mismatch_error());
     }
-    let mut next = previous.clone();
-    next.status = ObservationStatus::Expired;
-    next.commit_seq = commit_seq;
-    next.quarantine = None;
-    validate_observation_shape(&next)?;
-    Ok(next)
+    Ok(())
 }
 
 pub(in crate::engine) fn validate_expiration_envelope(record: &ManagementRecord) -> Result<()> {

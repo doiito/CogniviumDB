@@ -1,6 +1,7 @@
 package io.cogniviumdb;
 
 import java.io.ByteArrayOutputStream;
+import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
@@ -19,14 +20,102 @@ public final class Endpoint {
     private final boolean requiresIdempotency;
     private final boolean requiresApproval;
     private final BodyPolicy bodyPolicy;
+    private final int maxResponseBytes;
 
     private Endpoint(String method, String pathAndQuery, boolean requiresIdempotency, boolean requiresApproval, BodyPolicy bodyPolicy) {
+        this(method, pathAndQuery, requiresIdempotency, requiresApproval, bodyPolicy, 0);
+    }
+
+    private Endpoint(String method, String pathAndQuery, boolean requiresIdempotency, boolean requiresApproval, BodyPolicy bodyPolicy, int cap) {
         this.method = method;
         this.pathAndQuery = pathAndQuery;
         this.requiresIdempotency = requiresIdempotency;
         this.requiresApproval = requiresApproval;
         this.bodyPolicy = bodyPolicy;
+        this.maxResponseBytes = cap;
     }
+
+    public static Endpoint retentionGenerations(RetentionGenerationsRequest request) throws ClientException {
+        return RetentionCodec.generationsEndpoint(request);
+    }
+    public static Endpoint retentionGeneration(BigInteger generation, RetentionReadRequest request) throws ClientException {
+        return RetentionCodec.generationEndpoint(generation, request);
+    }
+    public static Endpoint retentionGeneration(String generation, RetentionReadRequest request) throws ClientException {
+        return RetentionCodec.generationEndpoint(RetentionCodec.generation(generation), request);
+    }
+    public static Endpoint retentionHealth(RetentionReadRequest request) throws ClientException {
+        return RetentionCodec.healthEndpoint(request);
+    }
+    public static Endpoint queryAuditHistory(QueryAuditReadRequest request) throws ClientException {
+        return QueryAuditCodec.endpoint(request);
+    }
+    static Endpoint queryAuditRead(String path) {
+        return new Endpoint("GET", path, false, false, BodyPolicy.FORBIDDEN);
+    }
+    public static Endpoint schemaPage(SchemaCatalogKind kind, SchemaPageRequest request)
+            throws ClientException {
+        return SchemaPageCodec.endpoint(kind, request);
+    }
+    static Endpoint schemaPageRead(String path, int cap) {
+        return new Endpoint("GET", path, false, false, BodyPolicy.FORBIDDEN, cap);
+    }
+    public static Endpoint semanticDerivedPage(String documentId,
+            SemanticDerivedPageRequest request) throws ClientException {
+        return SemanticPageCodec.derivedEndpoint(documentId, request);
+    }
+    public static Endpoint projectionRowsPage(String projectionSetId,
+            ProjectionRowsPageRequest request) throws ClientException {
+        return SemanticPageCodec.projectionEndpoint(projectionSetId, request);
+    }
+    static Endpoint semanticPageRead(String path, int cap) {
+        return new Endpoint("GET", path, false, false, BodyPolicy.FORBIDDEN, cap);
+    }
+    static Endpoint retentionRead(String path, int cap) {
+        return new Endpoint("GET", path, false, false, BodyPolicy.FORBIDDEN, cap);
+    }
+    public static Endpoint retentionRegister() {
+        return retentionWrite("/v1/retention/generations");
+    }
+    public static Endpoint retentionCatchUp() { return retentionCatchUp("",false); }
+    public static Endpoint retentionCatchUpStatus() { return retentionCatchUp("/status",false); }
+    public static Endpoint retentionCatchUpAdvance() { return retentionCatchUp("/advance",false); }
+    public static Endpoint retentionCatchUpActivate() { return retentionCatchUp("/activate",true); }
+    public static Endpoint retentionCatchUpRollback() { return retentionCatchUp("/rollback",true); }
+    public static Endpoint retentionCatchUpRefresh() { return retentionCatchUp("/refresh",false); }
+    public static Endpoint retentionCatchUpCancel() { return retentionCatchUp("/cancel",false); }
+    private static Endpoint retentionCatchUp(String suffix, boolean keyed) {
+        return new Endpoint("POST","/v1/retention/catch-up"+suffix,keyed,false,BodyPolicy.REQUIRED,4096);
+    }
+    public static Endpoint retentionReclamationPlan(RetentionReclamationPlanRequest request) throws ClientException {
+        RetentionReclamationPlanCodec.validate(request);
+        return new Endpoint("POST","/v1/retention/reclamation-plan",false,false,BodyPolicy.REQUIRED,request.maximumOutputBytes());
+    }
+    public static Endpoint retentionReclaim() { return new Endpoint("POST","/v1/retention/reclaim",true,false,BodyPolicy.REQUIRED,8192); }
+    public static Endpoint retentionDiscardFailed() { return new Endpoint("POST","/v1/retention/discard-failed",true,false,BodyPolicy.REQUIRED,8192); }
+    public static Endpoint retentionScrub(BigInteger generation) throws ClientException {
+        return new Endpoint("POST", "/v1/retention/generations/" + RetentionCodec.generation(generation) + "/scrub",
+                false, false, BodyPolicy.REQUIRED, 4096);
+    }
+    public static Endpoint retentionScrub(String generation) throws ClientException {
+        return retentionScrub(RetentionCodec.generation(generation));
+    }
+    public static Endpoint retentionBuild(BigInteger generation) throws ClientException {
+        return retentionWrite("/v1/retention/generations/" + RetentionCodec.generation(generation) + "/build");
+    }
+    public static Endpoint retentionFail(BigInteger generation) throws ClientException {
+        return retentionWrite("/v1/retention/generations/" + RetentionCodec.generation(generation) + "/fail");
+    }
+    public static Endpoint retentionActivate(BigInteger generation) throws ClientException {
+        return retentionWrite("/v1/retention/generations/" + RetentionCodec.generation(generation) + "/activate");
+    }
+    public static Endpoint retentionRollback(BigInteger generation) throws ClientException {
+        return retentionWrite("/v1/retention/generations/" + RetentionCodec.generation(generation) + "/rollback");
+    }
+    private static Endpoint retentionWrite(String path) {
+        return new Endpoint("POST", path, true, false, BodyPolicy.REQUIRED, 4096);
+    }
+    int maxResponseBytes() { return maxResponseBytes; }
 
     public static Endpoint ingest() {
         return fixed("POST", "/v1/knowledge/external-observations", true, BodyPolicy.REQUIRED);
@@ -34,6 +123,41 @@ public final class Endpoint {
 
     public static Endpoint graphRag() {
         return fixed("POST", "/v1/retrieval/graph-rag", false, BodyPolicy.REQUIRED);
+    }
+
+    public static Endpoint buildIndexGeneration() {
+        return fixed("POST", "/v1/indexes/generations", true, BodyPolicy.REQUIRED);
+    }
+
+    public static Endpoint activeIndexGeneration(String indexId) throws ClientException {
+        return indexEndpoint(indexId, "active-generation", "GET", false, BodyPolicy.FORBIDDEN);
+    }
+
+    public static Endpoint indexGeneration(String indexId, BigInteger generation) throws ClientException {
+        return indexEndpoint(indexId, "generations/" + RetentionCodec.generation(generation),
+                "GET", false, BodyPolicy.FORBIDDEN);
+    }
+
+    public static Endpoint indexGeneration(String indexId, String generation) throws ClientException {
+        return indexGeneration(indexId, RetentionCodec.generation(generation));
+    }
+
+    public static Endpoint activateIndexGeneration(String indexId) throws ClientException {
+        return indexEndpoint(indexId, "activate", "POST", true, BodyPolicy.REQUIRED);
+    }
+
+    public static Endpoint rollbackIndexGeneration(String indexId) throws ClientException {
+        return indexEndpoint(indexId, "rollback", "POST", true, BodyPolicy.REQUIRED);
+    }
+
+    public static Endpoint reclaimIndexGenerations(String indexId) throws ClientException {
+        return indexEndpoint(indexId, "reclaim", "POST", true, BodyPolicy.REQUIRED);
+    }
+
+    private static Endpoint indexEndpoint(String indexId, String suffix, String method,
+            boolean keyed, BodyPolicy policy) throws ClientException {
+        return fixed(method, "/v1/indexes/" + encode(indexId, MAX_PATH_SEGMENT_BYTES, "index ID")
+                + "/" + suffix, keyed, policy);
     }
 
     public static Endpoint verifyAnswer() {
@@ -145,6 +269,48 @@ public final class Endpoint {
         return fixed("DELETE", "/v1/memories/" + encode(id, MAX_PATH_SEGMENT_BYTES, "memory ID"), true, BodyPolicy.REQUIRED);
     }
 
+    public static Endpoint recordMemoryFeedback() {
+        return fixed("POST", "/v1/memory-feedback", true, BodyPolicy.REQUIRED);
+    }
+
+    public static Endpoint recordReviewedMemoryFeedback() {
+        return fixed("POST", "/v1/memory-feedback/reviewed", true, BodyPolicy.REQUIRED);
+    }
+
+    public static Endpoint searchMemoryFeedback() {
+        return fixed("POST", "/v1/memory-feedback/search", false, BodyPolicy.REQUIRED);
+    }
+
+    public static Endpoint getMemoryFeedback(String id) throws ClientException {
+        return fixed("GET", "/v1/memory-feedback/" + encode(id, MAX_PATH_SEGMENT_BYTES, "memory feedback ID"),
+                false, BodyPolicy.FORBIDDEN);
+    }
+
+    public static Endpoint adjudicateMemoryFeedback(String id) throws ClientException {
+        return fixed("POST", "/v1/memory-feedback/" + encode(id, MAX_PATH_SEGMENT_BYTES, "memory feedback ID")
+                + "/adjudications", true, BodyPolicy.REQUIRED);
+    }
+
+    public static Endpoint getMemoryFeedbackAdjudication(String id) throws ClientException {
+        return fixed("GET", "/v1/memory-feedback/" + encode(id, MAX_PATH_SEGMENT_BYTES, "memory feedback ID")
+                + "/adjudication", false, BodyPolicy.FORBIDDEN);
+    }
+
+    public static Endpoint searchMemoryFeedbackAdjudications(String id) throws ClientException {
+        return fixed("POST", "/v1/memory-feedback/" + encode(id, MAX_PATH_SEGMENT_BYTES, "memory feedback ID")
+                + "/adjudications/search", false, BodyPolicy.REQUIRED);
+    }
+
+    public static Endpoint consolidateMemory() {
+        return fixed("POST", "/v1/memory-consolidations", true, BodyPolicy.REQUIRED);
+    }
+
+    public static Endpoint getMemoryConsolidation(String id) throws ClientException {
+        return fixed("GET", "/v1/memory-consolidations/"
+                + encode(id, MAX_PATH_SEGMENT_BYTES, "memory consolidation ID"),
+                false, BodyPolicy.FORBIDDEN);
+    }
+
     public static Endpoint outbox(String consumer, Long afterSeq, Integer limit) throws ClientException {
         List<String> query = new ArrayList<String>();
         if (consumer != null && !consumer.isEmpty()) {
@@ -201,13 +367,19 @@ public final class Endpoint {
         return new Endpoint("POST", path, false, true, BodyPolicy.REQUIRED);
     }
 
-    private static String encode(String value, int maximum, String name) throws ClientException {
+    static String encode(String value, int maximum, String name) throws ClientException {
         if (value == null || value.isEmpty()) {
             throw invalid(name + " is required");
         }
         byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
         if (bytes.length > maximum) {
             throw invalid(name + " exceeds " + maximum + " bytes");
+        }
+        for (byte signed : bytes) {
+            int current = signed & 0xff;
+            if (current < 0x20 || current == 0x7f) {
+                throw invalid(name + " must not contain control characters");
+            }
         }
         ByteArrayOutputStream output = new ByteArrayOutputStream(bytes.length);
         char[] hexadecimal = "0123456789ABCDEF".toCharArray();

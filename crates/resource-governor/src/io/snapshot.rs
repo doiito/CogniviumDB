@@ -10,7 +10,7 @@ pub struct DeviceIoSnapshotObserver(Arc<Inner>);
 impl DeviceIoSnapshotObserver {
     pub fn snapshot(&self) -> Result<DeviceIoSnapshot> {
         // Reuse the authoritative snapshot kernel without an operation-scoped owner.
-        DeviceIoGovernor(self.0.clone(), None).snapshot()
+        DeviceIoGovernor(self.0.clone(), None, None).snapshot()
     }
 }
 

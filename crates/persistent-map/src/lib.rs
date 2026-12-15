@@ -88,10 +88,14 @@ impl<K: Ord, V> PersistentMap<K, V> {
     }
 
     pub fn floor(&self, key: &K) -> Option<&Entry<K, V>> {
+        self.floor_with(|stored| key.cmp(stored))
+    }
+
+    fn floor_with(&self, compare: impl Fn(&K) -> Ordering) -> Option<&Entry<K, V>> {
         let mut current = self.root.as_ref();
         let mut candidate = None;
         while let Some(node) = current {
-            match key.cmp(&node.entry.key) {
+            match compare(&node.entry.key) {
                 Ordering::Less => current = node.left.as_ref(),
                 Ordering::Equal => return Some(&node.entry),
                 Ordering::Greater => {
@@ -151,6 +155,14 @@ impl<K: Ord, V> PersistentMap<K, V> {
             }
         }
         Cursor { stack }
+    }
+}
+
+impl<A: Ord, B: Ord, V> PersistentMap<(A, B), V> {
+    /// Greatest key at or below the borrowed pair in lexicographic order.
+    /// The predecessor may have a different first component.
+    pub fn floor_pair(&self, first: &A, second: &B) -> Option<&Entry<(A, B), V>> {
+        self.floor_with(|(a, b)| (first, second).cmp(&(a, b)))
     }
 }
 

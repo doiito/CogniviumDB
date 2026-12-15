@@ -1,6 +1,12 @@
 #[cfg(test)]
 mod bench;
+mod durability;
 mod io;
+pub(crate) use durability::FileSyncReceipt;
+#[cfg(test)]
+pub(crate) use durability::ImmutableSyncReceipt;
+pub(crate) mod staging_cleanup;
+use staging_cleanup::CleanupTracker;
 
 use std::fs;
 #[cfg(test)]
@@ -20,41 +26,116 @@ pub(crate) struct StagedImmutable {
     file: fs::File,
     temporary: PathBuf,
     final_path: PathBuf,
-    committed: bool,
+    finished: bool,
+    cleanup: Option<CleanupTracker>,
     governor: DeviceIoGovernor,
+    physical_bytes: Option<crate::physical_metrics::FileBytes>,
 }
 
 impl StagedImmutable {
+    pub(crate) fn with_cleanup(mut self, tracker: Option<CleanupTracker>) -> Self {
+        self.cleanup = tracker;
+        self
+    }
+
+    pub(crate) fn with_physical_bytes(mut self, bytes: crate::physical_metrics::FileBytes) -> Self {
+        self.physical_bytes = Some(bytes);
+        self
+    }
+
+    pub(crate) fn confirm_physical_length(&mut self, bytes: u64) {
+        if let Some(progress) = &mut self.physical_bytes {
+            progress.confirm_length(bytes);
+        }
+    }
+
     pub(crate) fn commit(mut self) -> Result<PathBuf> {
-        let context = current_io_context();
-        io::flush_and_sync(&mut self.file, &self.governor, context)?;
-        io::link_no_replace(&self.temporary, &self.final_path, &self.governor, context)?;
-        io::remove_file(&self.temporary, &self.governor, context)?;
+        self.commit_inner()?;
+        Ok(self.final_path.clone())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn commit_with_sync_receipt(mut self) -> Result<(PathBuf, ImmutableSyncReceipt)> {
+        self.commit_inner()?;
+        let metadata =
+            crate::metadata_io::file_metadata(&self.file, &self.governor, current_io_context())?;
+        Ok((
+            self.final_path.clone(),
+            ImmutableSyncReceipt::from_synced(metadata),
+        ))
+    }
+
+    fn commit_inner(&mut self) -> Result<()> {
+        self.link_synced_contents()?;
         let directory = self
             .final_path
             .parent()
             .ok_or_else(|| StableError::new("IO_ERROR", "storage path has no parent"))?;
-        io::sync_directory(directory, &self.governor, context)?;
-        self.committed = true;
-        Ok(self.final_path.clone())
+        io::sync_directory(directory, &self.governor, current_io_context())?;
+        self.finished = true;
+        Ok(())
+    }
+
+    /// Only private Control publication may consume this pending namespace.
+    /// Contents are synchronized, but the final name is not yet a durable path.
+    pub(crate) fn link_for_control(mut self) -> Result<(PathBuf, FileSyncReceipt)> {
+        self.link_synced_contents()?;
+        let metadata =
+            crate::metadata_io::file_metadata(&self.file, &self.governor, current_io_context())?;
+        // The temporary name is gone. The caller retains publication/fence
+        // responsibility until Control's slot directory barrier completes.
+        self.finished = true;
+        Ok((
+            self.final_path.clone(),
+            FileSyncReceipt::from_synced(metadata),
+        ))
+    }
+
+    fn link_synced_contents(&mut self) -> Result<()> {
+        let context = current_io_context();
+        io::flush_and_sync(&mut self.file, &self.governor, context)?;
+        // Even a reported link failure can have changed the final namespace.
+        self.cleanup.take();
+        io::link_no_replace(&self.temporary, &self.final_path, &self.governor, context)?;
+        if let Some(bytes) = &mut self.physical_bytes {
+            bytes.linked();
+        }
+        io::remove_file(&self.temporary, &self.governor, context)?;
+        if let Some(bytes) = &mut self.physical_bytes {
+            bytes.removed();
+        }
+        Ok(())
     }
 }
 
 impl Read for StagedImmutable {
     fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-        GovernedReader::new(&mut self.file, self.governor.clone(), current_io_context())
-            .read(buffer)
+        let result =
+            GovernedReader::new(&mut self.file, self.governor.clone(), current_io_context())
+                .read(buffer);
+        if let Some(bytes) = &mut self.physical_bytes {
+            bytes.read_result(&result);
+        }
+        result
     }
 }
 
 impl Write for StagedImmutable {
     fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
-        GovernedWriter::new(&mut self.file, self.governor.clone(), current_io_context())
+        let mut observed = crate::physical_metrics::ObservedWriter::new(
+            &mut self.file,
+            self.physical_bytes.as_mut(),
+        );
+        GovernedWriter::new(&mut observed, self.governor.clone(), current_io_context())
             .write(buffer)
     }
 
     fn write_vectored(&mut self, buffers: &[IoSlice<'_>]) -> std::io::Result<usize> {
-        GovernedWriter::new(&mut self.file, self.governor.clone(), current_io_context())
+        let mut observed = crate::physical_metrics::ObservedWriter::new(
+            &mut self.file,
+            self.physical_bytes.as_mut(),
+        );
+        GovernedWriter::new(&mut observed, self.governor.clone(), current_io_context())
             .write_vectored(buffers)
     }
 
@@ -65,14 +146,28 @@ impl Write for StagedImmutable {
 
 impl Seek for StagedImmutable {
     fn seek(&mut self, position: SeekFrom) -> std::io::Result<u64> {
-        self.file.seek(position)
+        let result = self.file.seek(position);
+        if let Some(bytes) = &mut self.physical_bytes {
+            bytes.seek(result.as_ref().ok().copied());
+        }
+        result
     }
 }
 
 impl Drop for StagedImmutable {
     fn drop(&mut self) {
-        if !self.committed {
-            let _ = io::remove_file(&self.temporary, &self.governor, current_io_context());
+        if !self.finished
+            && io::remove_file(&self.temporary, &self.governor, current_io_context()).is_ok()
+        {
+            if let Some(bytes) = &mut self.physical_bytes {
+                bytes.removed();
+            }
+            if let Some(tracker) = self.cleanup.take()
+                && let Some(parent) = self.temporary.parent()
+                && io::sync_directory(parent, &self.governor, current_io_context()).is_ok()
+            {
+                tracker.confirm();
+            }
         }
     }
 }
@@ -121,8 +216,10 @@ pub(crate) fn stage_immutable_governed(
         file,
         temporary,
         final_path,
-        committed: false,
+        finished: false,
+        cleanup: None,
         governor: governor.clone(),
+        physical_bytes: None,
     })
 }
 
@@ -235,6 +332,39 @@ mod tests {
         assert_eq!(directory_names(directory.path()).len(), 1);
         drop(staged);
         assert!(directory_names(directory.path()).is_empty());
+    }
+
+    #[test]
+    fn cleanup_receipt_requires_durable_removal_before_any_link_attempt() {
+        let directory = tempfile::tempdir().unwrap();
+        let governor = tiny_governor();
+        let _scope = IoContext::maintenance().enter().unwrap();
+        let budget = cognivium_common::SharedMemoryBudget::new(4096);
+        for collide in [false, true] {
+            let (receipt, tracker) = staging_cleanup::CleanupReceipt::new(&budget).unwrap();
+            let name = "RUN-candidate";
+            let staged = stage_immutable_governed(directory.path(), name, &governor)
+                .unwrap()
+                .with_cleanup(Some(tracker));
+            let operations = || {
+                governor.snapshot().unwrap().classes[&IoClass::Maintenance].metadata_admitted_total
+            };
+            if collide {
+                fs::write(directory.path().join(name), b"original").unwrap();
+                assert_eq!(staged.commit().unwrap_err().code, "STORAGE_CONFLICT");
+                assert_eq!(fs::read(directory.path().join(name)).unwrap(), b"original");
+                assert!(!receipt.abandoned());
+            } else {
+                let before = operations();
+                drop(staged);
+                assert_eq!(operations() - before, 2);
+                assert!(directory_names(directory.path()).is_empty());
+                assert!(receipt.abandoned());
+            }
+            assert!(budget.usage().used > 0);
+            drop(receipt);
+            assert_eq!(budget.usage().used, 0);
+        }
     }
 
     #[test]

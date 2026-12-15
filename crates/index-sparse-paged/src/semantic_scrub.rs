@@ -88,72 +88,53 @@ pub(crate) fn scrub(
     let mut expected_offset = 0_u64;
     let mut expected_page_ordinal = 0_u64;
     let mut expected_previous_crc = 0_u32;
-    let term_pages =
-        base.term_directory()
-            .visit_entries(&mut read_budget, |entry, read_budget| {
-                if entry.key.term_id >= meta.model.vocabulary_size
-                    || entry.extent.offset != expected_offset
-                    || entry.extent.first_page_ordinal != expected_page_ordinal
-                    || entry.extent.first_previous_page_crc != expected_previous_crc
-                {
-                    return Err(corrupt(
-                        "semantic scrub term or posting-chain identity is inconsistent",
-                    ));
-                }
-                let verified =
-                    base.posting_reader()
-                        .read_verified(&entry.key, &entry.extent, read_budget)?;
-                for posting in verified.postings {
-                    let key = SparseDocumentKey {
-                        tenant: entry.key.tenant.clone(),
-                        resource_id: posting.resource_id,
-                    };
-                    let witness = documents.get_mut(&key).ok_or_else(|| {
-                        corrupt("semantic scrub posting references an unknown document")
-                    })?;
-                    if witness.source_commit != posting.source_commit
-                        || witness
-                            .previous_term
-                            .is_some_and(|term| term >= entry.key.term_id)
-                    {
-                        return Err(corrupt(
-                            "semantic scrub posting commit or document term order is invalid",
-                        ));
+    let mut postings = base
+        .posting_reader()
+        .scrub_reader(meta.model.vocabulary_size);
+    let term_pages = base.term_directory().visit_with_following(
+        &mut read_budget,
+        |entry, following, read_budget| {
+            if entry.key.term_id >= meta.model.vocabulary_size
+                || entry.extent.offset != expected_offset
+                || entry.extent.first_page_ordinal != expected_page_ordinal
+                || entry.extent.first_previous_page_crc != expected_previous_crc
+            {
+                return Err(corrupt(
+                    "semantic scrub term or posting-chain identity is inconsistent",
+                ));
+            }
+            let mut consumer_error = None;
+            let verified =
+                postings.visit_verified(entry, following, read_budget, |posting, _| {
+                    if consumer_error.is_none() {
+                        // Reader errors still precede document witness errors.
+                        consumer_error = record_posting(&mut documents, &entry.key, posting).err();
                     }
-                    witness
-                        .digest
-                        .write_all(&entry.key.term_id.to_le_bytes())
-                        .map_err(hash_error)?;
-                    witness
-                        .digest
-                        .write_all(&posting.weight.to_bits().to_le_bytes())
-                        .map_err(hash_error)?;
-                    witness.previous_term = Some(entry.key.term_id);
-                    witness.observed_count = witness
-                        .observed_count
-                        .checked_add(1)
-                        .ok_or_else(|| corrupt("semantic scrub document entry count overflows"))?;
-                }
-                term_count = term_count
-                    .checked_add(1)
-                    .ok_or_else(|| corrupt("semantic scrub term count overflows"))?;
-                posting_count = posting_count
-                    .checked_add(u64::from(entry.extent.posting_count))
-                    .ok_or_else(|| corrupt("semantic scrub posting count overflows"))?;
-                posting_pages = posting_pages
-                    .checked_add(u64::from(verified.page_count))
-                    .ok_or_else(|| corrupt("semantic scrub page count overflows"))?;
-                expected_offset = entry
-                    .extent
-                    .offset
-                    .checked_add(entry.extent.length)
-                    .ok_or_else(|| corrupt("semantic scrub posting offset overflows"))?;
-                expected_page_ordinal = expected_page_ordinal
-                    .checked_add(u64::from(verified.page_count))
-                    .ok_or_else(|| corrupt("semantic scrub page ordinal overflows"))?;
-                expected_previous_crc = verified.final_page_crc;
-                Ok(())
-            })?;
+                })?;
+            if let Some(error) = consumer_error {
+                return Err(error);
+            }
+            term_count = term_count
+                .checked_add(1)
+                .ok_or_else(|| corrupt("semantic scrub term count overflows"))?;
+            posting_count = posting_count
+                .checked_add(u64::from(entry.extent.posting_count))
+                .ok_or_else(|| corrupt("semantic scrub posting count overflows"))?;
+            posting_pages = posting_pages
+                .checked_add(u64::from(verified.page_count))
+                .ok_or_else(|| corrupt("semantic scrub page count overflows"))?;
+            expected_offset = entry
+                .extent
+                .offset
+                .checked_add(entry.extent.length)
+                .ok_or_else(|| corrupt("semantic scrub posting offset overflows"))?;
+            expected_page_ordinal = expected_page_ordinal
+                .checked_add(u64::from(verified.page_count))
+                .ok_or_else(|| corrupt("semantic scrub page ordinal overflows"))?;
+            expected_previous_crc = verified.final_page_crc;
+            Ok(())
+        },
+    )?;
 
     if term_count != meta.term_count
         || posting_count != meta.posting_count
@@ -234,6 +215,43 @@ pub(crate) fn memory_upper_bound(
 
 fn hash_error(error: std::io::Error) -> StableError {
     corrupt(format!("semantic scrub digest update failed: {error}"))
+}
+
+fn record_posting(
+    documents: &mut BTreeMap<SparseDocumentKey, DocumentWitness>,
+    term_key: &crate::TermKey,
+    posting: PagedWeightedPosting,
+) -> Result<()> {
+    let key = SparseDocumentKey {
+        tenant: term_key.tenant.clone(),
+        resource_id: posting.resource_id,
+    };
+    let witness = documents
+        .get_mut(&key)
+        .ok_or_else(|| corrupt("semantic scrub posting references an unknown document"))?;
+    if witness.source_commit != posting.source_commit
+        || witness
+            .previous_term
+            .is_some_and(|term| term >= term_key.term_id)
+    {
+        return Err(corrupt(
+            "semantic scrub posting commit or document term order is invalid",
+        ));
+    }
+    witness
+        .digest
+        .write_all(&term_key.term_id.to_le_bytes())
+        .map_err(hash_error)?;
+    witness
+        .digest
+        .write_all(&posting.weight.to_bits().to_le_bytes())
+        .map_err(hash_error)?;
+    witness.previous_term = Some(term_key.term_id);
+    witness.observed_count = witness
+        .observed_count
+        .checked_add(1)
+        .ok_or_else(|| corrupt("semantic scrub document entry count overflows"))?;
+    Ok(())
 }
 
 fn corrupt(message: impl Into<String>) -> StableError {

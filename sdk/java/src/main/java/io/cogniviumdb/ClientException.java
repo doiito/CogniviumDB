@@ -6,6 +6,7 @@ public final class ClientException extends Exception {
     public enum Kind {
         CONFIGURATION,
         INVALID_REQUEST,
+        CANCELLED,
         TIMEOUT,
         TRANSPORT,
         PROTOCOL,

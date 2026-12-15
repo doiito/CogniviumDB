@@ -164,6 +164,27 @@ pub use cognivium_testkit::fault::FaultAction;
 #[cfg(any(test, feature = "fault-injection"))]
 pub type FaultController = cognivium_testkit::fault::FaultController<FaultPoint>;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReclaimFaultPoint {
+    BeforeDelete,
+    Deleted,
+    BeforeDirectorySync,
+    DirectorySynced,
+}
+
+impl ReclaimFaultPoint {
+    #[cfg(any(test, feature = "fault-injection"))]
+    pub const ALL: [Self; 4] = [
+        Self::BeforeDelete,
+        Self::Deleted,
+        Self::BeforeDirectorySync,
+        Self::DirectorySynced,
+    ];
+}
+
+#[cfg(any(test, feature = "fault-injection"))]
+pub type ReclaimFaultController = cognivium_testkit::fault::FaultController<ReclaimFaultPoint>;
+
 #[derive(Debug, Default)]
 pub(crate) struct Hooks {
     #[cfg(any(test, feature = "fault-injection"))]
@@ -175,6 +196,25 @@ impl Hooks {
         #[cfg(any(test, feature = "fault-injection"))]
         self.controller.hit(_point).map_err(|error| {
             cognivium_common::StableError::new("RECOVERY_PACK_INJECTED_IO", error.to_string())
+        })?;
+        Ok(())
+    }
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct ReclaimHooks {
+    #[cfg(any(test, feature = "fault-injection"))]
+    pub controller: ReclaimFaultController,
+}
+
+impl ReclaimHooks {
+    pub fn hit(&self, _point: ReclaimFaultPoint) -> cognivium_common::Result<()> {
+        #[cfg(any(test, feature = "fault-injection"))]
+        self.controller.hit(_point).map_err(|error| {
+            cognivium_common::StableError::new(
+                "RECOVERY_PACK_RECLAIM_INJECTED_IO",
+                error.to_string(),
+            )
         })?;
         Ok(())
     }

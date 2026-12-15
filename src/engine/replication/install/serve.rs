@@ -4,7 +4,7 @@ use cognivium_replication_local::{InstalledGeneration, LocalGenerationReader};
 use cognivium_resource_governor::ResourceGovernor;
 
 use super::super::*;
-use super::generation::ManagedGenerationRuntime;
+use super::generation::{ManagedGenerationRuntime, validate_generation_context_mode};
 use super::verify::verify_generation_database_inventory;
 
 #[derive(Debug, Clone, Copy)]
@@ -122,6 +122,7 @@ impl Database {
         root_lease: Option<Arc<LocalGenerationReader>>,
         resources: Option<ResourceGovernor>,
     ) -> Result<(Self, VerificationReport)> {
+        validate_generation_context_mode(&config, &expected.manifest)?;
         config.data_dir = expected.path.join("database");
         let database = Self::open_inner(
             config,

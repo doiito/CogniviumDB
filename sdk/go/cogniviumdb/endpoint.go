@@ -25,6 +25,7 @@ type Endpoint struct {
 	requiresIdempotency bool
 	requiresApproval    bool
 	bodyPolicy          bodyPolicy
+	maxResponseBytes    int64
 }
 
 func IngestEndpoint() Endpoint {
@@ -33,6 +34,41 @@ func IngestEndpoint() Endpoint {
 
 func GraphRAGEndpoint() Endpoint {
 	return fixed(http.MethodPost, "/v1/retrieval/graph-rag", false, bodyRequired)
+}
+
+func BuildIndexGenerationEndpoint() Endpoint {
+	return fixed(http.MethodPost, "/v1/indexes/generations", true, bodyRequired)
+}
+
+func ActiveIndexGenerationEndpoint(indexID string) (Endpoint, error) {
+	return indexEndpoint(indexID, "active-generation", http.MethodGet, false, bodyForbidden)
+}
+
+func IndexGenerationEndpoint(indexID string, generation uint64) (Endpoint, error) {
+	if generation == 0 {
+		return Endpoint{}, errors.New("index generation must be nonzero")
+	}
+	return indexEndpoint(indexID, fmt.Sprintf("generations/%d", generation), http.MethodGet, false, bodyForbidden)
+}
+
+func ActivateIndexGenerationEndpoint(indexID string) (Endpoint, error) {
+	return indexEndpoint(indexID, "activate", http.MethodPost, true, bodyRequired)
+}
+
+func RollbackIndexGenerationEndpoint(indexID string) (Endpoint, error) {
+	return indexEndpoint(indexID, "rollback", http.MethodPost, true, bodyRequired)
+}
+
+func ReclaimIndexGenerationsEndpoint(indexID string) (Endpoint, error) {
+	return indexEndpoint(indexID, "reclaim", http.MethodPost, true, bodyRequired)
+}
+
+func indexEndpoint(indexID, suffix, method string, keyed bool, policy bodyPolicy) (Endpoint, error) {
+	segment, err := encodeComponent(indexID, maxPathSegmentBytes, "index ID")
+	if err != nil {
+		return Endpoint{}, err
+	}
+	return fixed(method, "/v1/indexes/"+segment+"/"+suffix, keyed, policy), nil
 }
 
 func VerifyAnswerEndpoint() Endpoint {
@@ -181,6 +217,62 @@ func DeleteMemoryEndpoint(id string) (Endpoint, error) {
 	return fixed(http.MethodDelete, "/v1/memories/"+segment, true, bodyRequired), nil
 }
 
+func RecordMemoryFeedbackEndpoint() Endpoint {
+	return fixed(http.MethodPost, "/v1/memory-feedback", true, bodyRequired)
+}
+
+func RecordReviewedMemoryFeedbackEndpoint() Endpoint {
+	return fixed(http.MethodPost, "/v1/memory-feedback/reviewed", true, bodyRequired)
+}
+
+func SearchMemoryFeedbackEndpoint() Endpoint {
+	return fixed(http.MethodPost, "/v1/memory-feedback/search", false, bodyRequired)
+}
+
+func GetMemoryFeedbackEndpoint(id string) (Endpoint, error) {
+	segment, err := encodeComponent(id, maxPathSegmentBytes, "memory feedback ID")
+	if err != nil {
+		return Endpoint{}, err
+	}
+	return fixed(http.MethodGet, "/v1/memory-feedback/"+segment, false, bodyForbidden), nil
+}
+
+func AdjudicateMemoryFeedbackEndpoint(id string) (Endpoint, error) {
+	segment, err := encodeComponent(id, maxPathSegmentBytes, "memory feedback ID")
+	if err != nil {
+		return Endpoint{}, err
+	}
+	return fixed(http.MethodPost, "/v1/memory-feedback/"+segment+"/adjudications", true, bodyRequired), nil
+}
+
+func GetMemoryFeedbackAdjudicationEndpoint(id string) (Endpoint, error) {
+	segment, err := encodeComponent(id, maxPathSegmentBytes, "memory feedback ID")
+	if err != nil {
+		return Endpoint{}, err
+	}
+	return fixed(http.MethodGet, "/v1/memory-feedback/"+segment+"/adjudication", false, bodyForbidden), nil
+}
+
+func SearchMemoryFeedbackAdjudicationsEndpoint(id string) (Endpoint, error) {
+	segment, err := encodeComponent(id, maxPathSegmentBytes, "memory feedback ID")
+	if err != nil {
+		return Endpoint{}, err
+	}
+	return fixed(http.MethodPost, "/v1/memory-feedback/"+segment+"/adjudications/search", false, bodyRequired), nil
+}
+
+func ConsolidateMemoryEndpoint() Endpoint {
+	return fixed(http.MethodPost, "/v1/memory-consolidations", true, bodyRequired)
+}
+
+func GetMemoryConsolidationEndpoint(id string) (Endpoint, error) {
+	segment, err := encodeComponent(id, maxPathSegmentBytes, "memory consolidation ID")
+	if err != nil {
+		return Endpoint{}, err
+	}
+	return fixed(http.MethodGet, "/v1/memory-consolidations/"+segment, false, bodyForbidden), nil
+}
+
 func OutboxEndpoint(consumer string, afterSeq *uint64, limit int) (Endpoint, error) {
 	query := make([]string, 0, 3)
 	if consumer != "" {
@@ -221,6 +313,11 @@ func approval(path string) Endpoint {
 func encodeComponent(value string, maximum int, name string) (string, error) {
 	if len(value) == 0 || len(value) > maximum {
 		return "", fmt.Errorf("%s must be 1..=%d bytes", name, maximum)
+	}
+	for index := 0; index < len(value); index++ {
+		if value[index] < 0x20 || value[index] == 0x7f {
+			return "", fmt.Errorf("%s must not contain control characters", name)
+		}
 	}
 	const hexadecimal = "0123456789ABCDEF"
 	var builder strings.Builder

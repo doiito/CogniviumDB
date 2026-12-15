@@ -1,0 +1,28 @@
+[package]
+name = "cognivium-audit-archive-s3"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98.1"
+license = "Apache-2.0"
+description = "S3 Object Lock delivery for CogniviumDB audit archives"
+
+[dependencies]
+aws-config = "=1.12.0"
+aws-sdk-s3 = { version = "=1.152.0", default-features = false, features = ["behavior-version-latest", "default-https-client", "http-1x", "rt-tokio"] }
+base64 = "0.22.1"
+blake3 = "1.8.5"
+clap = { version = "4.6.6", features = ["derive"] }
+cognivium-audit-archive = { path = "../audit-archive" }
+ring = "0.17.14"
+rustix = { version = "1.1.4", features = ["process"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json.workspace = true
+thiserror = "2.0.20"
+tokio = { version = "1.53.1", features = ["macros", "rt-multi-thread", "io-util", "time"] }
+
+[dev-dependencies]
+cognivium-client = { path = "../client" }
+tempfile = "3.27.0"
+
+[lints]
+workspace = true

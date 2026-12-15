@@ -21,6 +21,11 @@ use serde::Serialize;
 #[path = "shared/generation_options.rs"]
 mod generation_options;
 use generation_options::GenerationOptions;
+#[path = "shared/hook_trust_options.rs"]
+mod hook_trust_options;
+use hook_trust_options::{HookTrustOptions, ParsedHookTrust};
+#[path = "shared/hook_trust_operations.rs"]
+mod hook_trust_operations;
 #[path = "shared/secret_file.rs"]
 mod secret_file;
 use secret_file::read_private_token;
@@ -34,6 +39,8 @@ const MAX_DEADLINE_SECONDS: u64 = 24 * 60 * 60;
     version
 )]
 struct Arguments {
+    #[command(flatten)]
+    hook_trust: HookTrustOptions,
     #[command(subcommand)]
     command: Command,
 }
@@ -52,6 +59,18 @@ enum Command {
     CertifyRepairSemantics(CertifyRepairSemanticsArguments),
     /// Promote a verified managed replica after an external old-primary fence.
     Promote(PromoteArguments),
+    /// Verify and atomically publish an operator Hook trust snapshot offline.
+    HookTrust(HookTrustArguments),
+}
+
+#[derive(Debug, Args)]
+struct HookTrustArguments {
+    #[arg(long)]
+    replica_root: PathBuf,
+    #[command(subcommand)]
+    operation: hook_trust_operations::HookTrustOperation,
+    #[command(flatten)]
+    generation: GenerationOptions,
 }
 
 #[derive(Debug, Args)]
@@ -197,16 +216,34 @@ struct VerifyReceipt {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let arguments = Arguments::parse();
-    match arguments.command {
-        Command::Seed(arguments) => seed(arguments)?,
-        Command::Install(arguments) => install(arguments)?,
-        Command::Verify(arguments) => verify(arguments)?,
-        Command::Repair(arguments) => repair(arguments)?,
-        Command::CertifyRepairSemantics(arguments) => certify_repair_semantics(arguments)?,
-        Command::Promote(arguments) => promote(arguments)?,
+    let Arguments {
+        hook_trust,
+        command,
+    } = Arguments::parse();
+    match command {
+        Command::Seed(command) => seed(command, &hook_trust.load()?)?,
+        Command::Install(command) => install(command, &hook_trust.load()?)?,
+        Command::Verify(command) => verify(command, &hook_trust.load()?)?,
+        Command::Repair(command) => repair(command, &hook_trust.load()?)?,
+        Command::CertifyRepairSemantics(command) => {
+            certify_repair_semantics(command, &hook_trust.load()?)?
+        }
+        Command::Promote(command) => promote(command, &hook_trust.load()?)?,
+        Command::HookTrust(command) => hook_trust_operation(command, &hook_trust)?,
     }
     Ok(())
+}
+
+fn hook_trust_operation(
+    arguments: HookTrustArguments,
+    options: &HookTrustOptions,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let root = existing_directory(&arguments.replica_root, "replica root")?;
+    let receipt = hook_trust_operations::execute(options, arguments.operation, |candidate| {
+        Database::verify_managed_replica(replica_config(&root, &arguments.generation, candidate))?;
+        Ok::<_, Box<dyn std::error::Error>>(())
+    })?;
+    print_receipt("hook_trust", receipt)
 }
 
 #[derive(Debug)]
@@ -237,7 +274,10 @@ impl PromotionAuthority for ManualPromotionAuthority {
     }
 }
 
-fn promote(arguments: PromoteArguments) -> Result<(), Box<dyn std::error::Error>> {
+fn promote(
+    arguments: PromoteArguments,
+    hook_trust: &ParsedHookTrust,
+) -> Result<(), Box<dyn std::error::Error>> {
     if !arguments.confirm_old_primary_fenced {
         return Err("promotion requires an explicit old-primary fencing confirmation".into());
     }
@@ -253,7 +293,7 @@ fn promote(arguments: PromoteArguments) -> Result<(), Box<dyn std::error::Error>
         evidence_digest: parse_blake3(arguments.evidence_blake3)?,
     };
     let receipt = Database::promote_managed_replica(
-        replica_config(&replica_root, &arguments.generation),
+        replica_config(&replica_root, &arguments.generation, hook_trust),
         ManagedReplicaPromotionRequest {
             seed_backup_directory: seed_backup,
             target_database_directory: target_database,
@@ -282,10 +322,13 @@ fn parse_blake3(value: String) -> Result<Digest, StableError> {
     })
 }
 
-fn seed(arguments: SeedArguments) -> Result<(), Box<dyn std::error::Error>> {
+fn seed(
+    arguments: SeedArguments,
+    hook_trust: &ParsedHookTrust,
+) -> Result<(), Box<dyn std::error::Error>> {
     let replica_root = new_target(&arguments.replica_root, "replica root")?;
     let backup = existing_directory(&arguments.backup, "backup")?;
-    let config = replica_config(&replica_root, &arguments.generation);
+    let config = replica_config(&replica_root, &arguments.generation, hook_trust);
     let receipt = Database::initialize_managed_replica(
         config,
         ManagedReplicaSeedRequest {
@@ -298,7 +341,10 @@ fn seed(arguments: SeedArguments) -> Result<(), Box<dyn std::error::Error>> {
     print_receipt("seed", receipt)
 }
 
-fn install(arguments: InstallArguments) -> Result<(), Box<dyn std::error::Error>> {
+fn install(
+    arguments: InstallArguments,
+    hook_trust: &ParsedHookTrust,
+) -> Result<(), Box<dyn std::error::Error>> {
     let replica_root = existing_directory(&arguments.replica_root, "replica root")?;
     let package_spool = existing_directory(&arguments.package_spool, "package spool")?;
     if replica_root.starts_with(&package_spool) || package_spool.starts_with(&replica_root) {
@@ -307,7 +353,7 @@ fn install(arguments: InstallArguments) -> Result<(), Box<dyn std::error::Error>
     if !(MIN_DEADLINE_SECONDS..=MAX_DEADLINE_SECONDS).contains(&arguments.deadline_seconds) {
         return Err("deadline seconds are outside 60..=86400".into());
     }
-    let mut config = replica_config(&replica_root, &arguments.generation);
+    let mut config = replica_config(&replica_root, &arguments.generation, hook_trust);
     config.replication_install.maximum_packages = arguments.maximum_packages;
     config.replication_install.maximum_records = arguments.maximum_records;
     config.replication_install.maximum_pages = arguments.maximum_pages;
@@ -334,9 +380,13 @@ fn install(arguments: InstallArguments) -> Result<(), Box<dyn std::error::Error>
     print_receipt("install", receipt)
 }
 
-fn verify(arguments: VerifyArguments) -> Result<(), Box<dyn std::error::Error>> {
+fn verify(
+    arguments: VerifyArguments,
+    hook_trust: &ParsedHookTrust,
+) -> Result<(), Box<dyn std::error::Error>> {
     let root = existing_directory(&arguments.replica_root, "replica root")?;
-    let verified = Database::verify_managed_replica(replica_config(&root, &arguments.generation))?;
+    let verified =
+        Database::verify_managed_replica(replica_config(&root, &arguments.generation, hook_trust))?;
     print_receipt(
         "verify",
         VerifyReceipt {
@@ -346,7 +396,10 @@ fn verify(arguments: VerifyArguments) -> Result<(), Box<dyn std::error::Error>> 
     )
 }
 
-fn repair(arguments: RepairArguments) -> Result<(), Box<dyn std::error::Error>> {
+fn repair(
+    arguments: RepairArguments,
+    hook_trust: &ParsedHookTrust,
+) -> Result<(), Box<dyn std::error::Error>> {
     let root = existing_directory(&arguments.replica_root, "replica root")?;
     if !(MIN_DEADLINE_SECONDS..=MAX_DEADLINE_SECONDS).contains(&arguments.deadline_seconds) {
         return Err("deadline seconds are outside 60..=86400".into());
@@ -366,7 +419,7 @@ fn repair(arguments: RepairArguments) -> Result<(), Box<dyn std::error::Error>> 
         .allow_insecure_loopback(arguments.allow_insecure_loopback)
         .build()?;
     let source = HttpGenerationRepairExtentSource::new(http)?;
-    let config = replica_config(&root, &arguments.generation);
+    let config = replica_config(&root, &arguments.generation, hook_trust);
     let mut repair = ManagedReplicaRepairConfig::for_database(&config)?;
     if let Some(bytes) = arguments.repair_io_max_data_bytes {
         repair.operation_io_limits.maximum_admitted_data_bytes = bytes;
@@ -387,12 +440,13 @@ fn repair(arguments: RepairArguments) -> Result<(), Box<dyn std::error::Error>> 
 
 fn certify_repair_semantics(
     arguments: CertifyRepairSemanticsArguments,
+    hook_trust: &ParsedHookTrust,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let root = existing_directory(&arguments.replica_root, "replica root")?;
     if !(MIN_DEADLINE_SECONDS..=MAX_DEADLINE_SECONDS).contains(&arguments.deadline_seconds) {
         return Err("deadline seconds are outside 60..=86400".into());
     }
-    let database = replica_config(&root, &arguments.generation);
+    let database = replica_config(&root, &arguments.generation, hook_trust);
     let repair = ManagedReplicaRepairConfig::for_database(&database)?;
     let mut generation_io_limits = repair.semantic.io_limits;
     if let Some(bytes) = arguments.generation_io_max_data_bytes {
@@ -412,10 +466,15 @@ fn certify_repair_semantics(
     print_receipt("certify_repair_semantics", receipt)
 }
 
-fn replica_config(path: &Path, generation: &GenerationOptions) -> DatabaseConfig {
+fn replica_config(
+    path: &Path,
+    generation: &GenerationOptions,
+    hook_trust: &ParsedHookTrust,
+) -> DatabaseConfig {
     let mut config = DatabaseConfig::new(path);
     config.access_mode = DatabaseAccessMode::ReadOnlyReplica;
     generation.apply(&mut config);
+    hook_trust.apply_to(&mut config);
     config
 }
 
@@ -648,7 +707,11 @@ mod tests {
         let Command::Seed(arguments) = parsed.command else {
             panic!("wrong command")
         };
-        let config = replica_config(Path::new("/replica"), &arguments.generation);
+        let config = replica_config(
+            Path::new("/replica"),
+            &arguments.generation,
+            &ParsedHookTrust::V1(cognivium_hook_ir::TrustedKeys::default()),
+        );
         let cogniviumdb::ReplicationGenerationFormat::V2(
             cogniviumdb::GenerationIntegrityPolicy::MerkleV1 { configuration, .. },
         ) = config.replication_generation.format
@@ -656,5 +719,36 @@ mod tests {
             panic!("Merkle V2 was not selected")
         };
         assert_eq!(configuration.leaf_bytes, 131_072);
+    }
+
+    #[test]
+    fn hook_trust_v2_reaches_the_shared_repair_and_promotion_config() {
+        use base64::{Engine as _, engine::general_purpose::STANDARD_NO_PAD};
+
+        let trust = hook_trust_options::decode(
+            &serde_json::json!({
+                "format":"cognivium.hook-trust.v2",
+                "roots":[{
+                    "tenant":"tenant-a",
+                    "key_id":"key-a",
+                    "public_key_base64":STANDARD_NO_PAD.encode([7; 32])
+                }],
+                "lineages":[{
+                    "tenant":"tenant-a",
+                    "genesis_key_id":"key-a",
+                    "accepted_heads":[{"generation":0,"active_key_id":"key-a"}]
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let parsed =
+            Arguments::try_parse_from(["admin", "verify", "--replica-root", "/replica"]).unwrap();
+        let Command::Verify(arguments) = parsed.command else {
+            panic!("wrong command")
+        };
+        let config = replica_config(Path::new("/replica"), &arguments.generation, &trust);
+        assert!(config.hook_trust_roots.is_empty());
+        assert_eq!(config.hook_trust_snapshot.unwrap().lineage_count(), 1);
     }
 }
