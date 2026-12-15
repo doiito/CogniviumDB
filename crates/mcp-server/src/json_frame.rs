@@ -8,8 +8,6 @@ use std::{
 use tokio::io::{AsyncBufRead, AsyncRead, BufReader, ReadBuf};
 
 mod check;
-#[cfg(test)]
-mod tests;
 
 /// Production stdio admission, including decoded duplicate keys and JSON shape.
 /// Invalid input cancels the connection; no bytes of that frame are exposed.

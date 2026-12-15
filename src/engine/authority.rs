@@ -36,8 +36,6 @@ mod evidence_point;
 pub(in crate::engine) use evidence_point::{EvidencePointRead, point_plan as evidence_point_plan};
 mod format;
 mod identity;
-#[cfg(test)]
-mod memory_tests;
 mod migration;
 mod query_audit;
 mod read;

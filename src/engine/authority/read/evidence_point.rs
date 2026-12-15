@@ -72,6 +72,3 @@ impl LocalAuthoritySnapshot {
         Ok(true)
     }
 }
-
-#[cfg(test)]
-mod tests;

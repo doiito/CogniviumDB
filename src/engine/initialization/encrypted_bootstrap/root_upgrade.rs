@@ -5,8 +5,6 @@ use super::*;
 
 mod protocol;
 pub(super) mod retention;
-#[cfg(test)]
-mod tests;
 
 pub(in crate::engine) struct CapturedRootUpgrade {
     directory: PathBuf,

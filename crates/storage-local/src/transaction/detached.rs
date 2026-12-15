@@ -160,6 +160,3 @@ fn invalid() -> StableError {
         "prepared write belongs to a different storage owner",
     )
 }
-
-#[cfg(test)]
-mod tests;

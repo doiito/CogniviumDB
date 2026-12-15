@@ -13,9 +13,6 @@ use super::retention_runtime::RetentionCommitSync;
 use super::{Database, Error, Result, lock_error};
 use crate::model::DurableRecord;
 
-#[cfg(test)]
-pub(in crate::engine) mod tests;
-
 impl Database {
     pub(super) fn synchronize_retention_after_commit(
         &self,

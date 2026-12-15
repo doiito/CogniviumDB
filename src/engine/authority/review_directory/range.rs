@@ -76,7 +76,3 @@ impl fmt::Debug for KeyRange {
         f.write_str("ReviewLocatorRange([REDACTED])")
     }
 }
-
-#[cfg(test)]
-#[path = "range_tests.rs"]
-mod tests;

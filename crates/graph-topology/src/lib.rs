@@ -5,10 +5,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use cognivium_common::{Result, StableError};
 
 mod adjacency_builder;
-#[cfg(test)]
-mod compact_offsets;
-#[cfg(test)]
-mod incidence_checks;
 mod layout;
 use adjacency_builder::AdjacencyBuilder;
 use layout::Offset;

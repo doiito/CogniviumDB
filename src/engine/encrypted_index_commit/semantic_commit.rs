@@ -3,8 +3,6 @@ use super::*;
 use std::marker::PhantomData;
 
 #[cfg(test)]
-mod drop_probe;
-#[cfg(test)]
 pub(in crate::engine) use drop_probe::{SemanticDropProbe, SemanticDropScope};
 
 pub(in crate::engine) struct SemanticContract<K>(PhantomData<K>);

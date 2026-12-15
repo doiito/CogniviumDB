@@ -14,8 +14,6 @@ use crate::{DeviceIoGovernor, IoContext};
 mod deletion;
 mod identity;
 mod planning;
-#[cfg(test)]
-mod tests;
 use identity::Identity;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

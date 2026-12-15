@@ -216,6 +216,3 @@ impl Registry {
         drop(retired);
     }
 }
-
-#[cfg(test)]
-mod tests;

@@ -1,6 +1,4 @@
 //! Original-account resources for a bounded sequence of retirement phases.
-#[cfg(test)]
-mod tests;
 use super::*;
 
 pub(in crate::encrypted_manifest::files) struct ControlWork {

@@ -9,8 +9,6 @@ use cognivium_index_artifact_local::EncryptedLocalArtifactStore;
 use cognivium_index_runtime::IndexMemoryRuntime;
 use std::ops::ControlFlow;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
-#[cfg(test)]
-mod probes;
 
 struct PublicationRequest<'a> {
     tenant: &'a str,

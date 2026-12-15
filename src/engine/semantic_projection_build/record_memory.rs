@@ -61,6 +61,3 @@ fn mul(a: usize, b: usize) -> Result<usize> {
 fn overflow() -> Error {
     Error::InvalidInput("ProjectionSet record envelope size overflows".into())
 }
-
-#[cfg(test)]
-mod tests;

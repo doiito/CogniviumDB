@@ -3,9 +3,6 @@
 use super::*;
 use cognivium_policy_floor::directory::CachedAnchorState;
 
-#[cfg(test)]
-mod diagnostics;
-
 pub(super) type SharedNeutralProof = Arc<Retained<NeutralPrefixProof>>;
 
 #[derive(Default)]

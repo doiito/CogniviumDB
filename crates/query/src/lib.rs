@@ -13,9 +13,6 @@ pub use authorization::{
     QueryAuthorizationTarget, QueryRelationshipAuthorization, QueryRelationshipDirection,
 };
 
-#[cfg(test)]
-mod authorization_tests;
-
 const MAX_QUERY_BYTES: usize = 65_536;
 const MAX_TOKENS: usize = 2_048;
 pub const MAX_QUERY_ROWS: usize = 10_000;

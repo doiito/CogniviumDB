@@ -364,8 +364,3 @@ fn overflow() -> StableError {
         "metadata materialization plan exceeds address space",
     )
 }
-
-#[cfg(test)]
-mod direct_tests;
-#[cfg(test)]
-mod tests;

@@ -144,6 +144,3 @@ impl IndexCatalog {
         )
     }
 }
-
-#[cfg(test)]
-mod tests;

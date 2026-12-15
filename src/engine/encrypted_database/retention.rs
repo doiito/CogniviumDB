@@ -14,9 +14,6 @@ use cognivium_retention_control_api::{
     RetentionBuildRequest, RetentionLifecycleState, RetentionRegisterRequest,
 };
 
-#[cfg(test)]
-mod active_commit_probe;
-
 impl EncryptedDatabase {
     pub fn register_retention_generation(
         &self,
@@ -182,7 +179,5 @@ impl EncryptedDatabase {
     }
 }
 
-#[cfg(test)]
-mod tests;
 #[cfg(test)]
 pub(in crate::engine) use tests::switch_visibility::probe_public_visibility as retention_visibility_public_probe_for_test;

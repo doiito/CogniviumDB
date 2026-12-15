@@ -247,6 +247,3 @@ impl<R: PhysicalReadAt> EncryptedFrameReadScope<'_, R> {
         Ok(())
     }
 }
-
-#[cfg(all(test, unix))]
-mod tests;

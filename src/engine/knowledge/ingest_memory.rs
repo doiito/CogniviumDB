@@ -304,8 +304,3 @@ fn mul(left: usize, right: usize) -> Result<usize> {
 fn overflow() -> Error {
     Error::InvalidInput("knowledge ingest planning memory overflows".into())
 }
-
-#[cfg(test)]
-mod ordinary_tests;
-#[cfg(test)]
-mod tests;

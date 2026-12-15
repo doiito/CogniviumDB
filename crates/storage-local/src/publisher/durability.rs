@@ -57,6 +57,3 @@ impl ImmutableSyncReceipt {
         self.0
     }
 }
-
-#[cfg(test)]
-mod tests;

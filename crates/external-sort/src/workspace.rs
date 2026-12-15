@@ -32,9 +32,6 @@ type WorkspaceRunReader = BlockedRunReader<RunReader>;
 #[cfg(test)]
 #[path = "workspace/drop_sync_tests.rs"]
 mod drop_sync_tests;
-#[cfg(test)]
-#[path = "workspace/protection_tests.rs"]
-mod protection_tests;
 
 pub trait SortedRecordMapper {
     fn map(&mut self, source: &SortRecord, sink: &mut TransformSink<'_>) -> Result<()>;

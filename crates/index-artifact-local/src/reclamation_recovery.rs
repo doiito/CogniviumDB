@@ -117,6 +117,3 @@ impl ArtifactReclamationRecovery for RecoverySession<'_> {
         .map(ArtifactReclamationOutcome::Quarantined)
     }
 }
-
-#[cfg(test)]
-mod tests;

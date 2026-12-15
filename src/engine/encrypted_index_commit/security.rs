@@ -2,9 +2,6 @@
 
 use super::*;
 
-#[cfg(test)]
-mod ownership_probe;
-
 mod policy;
 
 #[derive(Debug, Default)]

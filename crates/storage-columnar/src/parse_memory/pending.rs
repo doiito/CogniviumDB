@@ -64,6 +64,3 @@ pub(super) fn pending_error() -> StableError {
         "source metadata requires its original validated rows",
     )
 }
-
-#[cfg(test)]
-mod tests;

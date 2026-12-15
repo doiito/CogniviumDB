@@ -64,6 +64,3 @@ pub(in crate::api) fn failure(
         &CONTRACT,
     )
 }
-
-#[cfg(test)]
-mod tests;

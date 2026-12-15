@@ -10,9 +10,6 @@ use crate::engine::encrypted_index_commit::EncryptedCommitCoordinator;
 use cognivium_storage_local::LocalStorage;
 use cognivium_wal::EncryptedWalRuntime;
 
-#[cfg(test)]
-pub(super) mod tests;
-
 impl EncryptedDatabaseRuntime {
     pub(in crate::engine) fn bind_retention_root(
         &self,

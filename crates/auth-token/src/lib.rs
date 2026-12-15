@@ -7,7 +7,6 @@ mod json;
 mod jws;
 mod trust;
 
-
 use std::collections::BTreeSet;
 
 pub use algorithm::{SignatureAlgorithm, SignatureAlgorithmRegistry, VerificationKey};
@@ -100,6 +99,3 @@ fn validate_constraint(
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod tests;

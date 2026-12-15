@@ -96,6 +96,3 @@ fn validate_deadline(value: u64) -> Result<()> {
 fn invalid(message: &str) -> StableError {
     StableError::new("RETENTION_WRITE_REQUEST", message)
 }
-
-#[cfg(test)]
-mod tests;

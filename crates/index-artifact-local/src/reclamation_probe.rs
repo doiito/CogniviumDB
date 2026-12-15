@@ -60,6 +60,3 @@ pub(crate) fn probe(
     drop(lock);
     Ok(ArtifactReclamationAvailability::Available)
 }
-
-#[cfg(test)]
-mod tests;

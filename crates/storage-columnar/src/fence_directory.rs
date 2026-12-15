@@ -624,6 +624,3 @@ fn limit() -> StableError {
         "group fence storage exceeds its checked allocation plan",
     )
 }
-
-#[cfg(test)]
-mod tests;

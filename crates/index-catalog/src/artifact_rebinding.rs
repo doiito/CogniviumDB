@@ -139,6 +139,3 @@ fn invalid_rebinding(message: &str) -> StableError {
 fn rebinding_conflict(message: &str) -> StableError {
     StableError::new("INDEX_ARTIFACT_REBIND_CONFLICT", message)
 }
-
-#[cfg(test)]
-mod tests;

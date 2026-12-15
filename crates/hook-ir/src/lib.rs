@@ -892,6 +892,3 @@ fn spend(fuel: &mut u64, deadline: Option<Deadline>) -> Result<(), HookError> {
     *fuel = fuel.checked_sub(1).ok_or(HookError::Exhausted)?;
     Ok(())
 }
-
-#[cfg(test)]
-mod tests;

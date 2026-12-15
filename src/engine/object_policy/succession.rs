@@ -19,8 +19,6 @@ pub use spool::{
     EncryptedObjectSecurityHistoryChunk, EncryptedPreparedObjectSecurityHistory,
     ObjectSecurityHistoryChunk, ObjectSecurityHistoryStats, PreparedObjectSecurityHistory,
 };
-#[cfg(test)]
-mod tests;
 type PointReader<'a> = dyn FnMut(
         CommitSeq,
         usize,

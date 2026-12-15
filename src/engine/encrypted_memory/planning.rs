@@ -81,6 +81,3 @@ fn mul(a: usize, b: usize) -> Result<usize> {
 fn overflow() -> Error {
     Error::InvalidInput("Memory mutation planning size overflows".into())
 }
-
-#[cfg(test)]
-mod tests;

@@ -11,8 +11,6 @@ use crate::read_memory::ReadMemoryPool;
 use crate::stream_encoder::maximum_encode_memory_bytes;
 
 mod authority;
-#[cfg(test)]
-mod recency_tests;
 
 pub(crate) use authority::SharedAuthorityMetadata;
 

@@ -14,7 +14,6 @@ mod process_limit;
 mod revocation;
 mod snapshot;
 
-
 pub use config::{
     BindingConfig, ConnectionLimits, HandshakeLimits, MAXIMUM_CA_CERTIFICATES,
     MAXIMUM_CA_PEM_BYTES, MAXIMUM_CERTIFICATE_CHAIN, MAXIMUM_CERTIFICATE_PEM_BYTES,

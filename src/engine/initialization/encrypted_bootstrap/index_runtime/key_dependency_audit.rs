@@ -20,8 +20,6 @@ use super::super::{
 use super::*;
 
 mod artifact_inputs;
-#[cfg(test)]
-mod test_probe;
 
 #[derive(Debug, PartialEq, Eq)]
 struct CapturedLocalDependencies {

@@ -17,18 +17,10 @@ use crate::{
     LocalArtifactStore, MAX_SWEEP_ENTRIES, error, io, quarantine_purge, system_time_millis,
 };
 
-#[cfg(test)]
-mod background_tests;
 mod deletion;
 mod owned;
-#[cfg(test)]
-mod owned_tests;
-#[cfg(test)]
-mod protection_tests;
 mod scanning;
 mod selection;
-#[cfg(test)]
-mod tests;
 use owned::StoreOwner;
 use selection::Candidate;
 

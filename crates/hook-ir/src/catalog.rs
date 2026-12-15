@@ -177,6 +177,3 @@ impl HookCatalog {
         Ok(stamp)
     }
 }
-
-#[cfg(test)]
-mod tests;

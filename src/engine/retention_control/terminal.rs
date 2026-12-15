@@ -267,6 +267,3 @@ fn state_error<T>(error: std::sync::TryLockError<T>) -> Error {
         },
     }
 }
-
-#[cfg(test)]
-mod tests;

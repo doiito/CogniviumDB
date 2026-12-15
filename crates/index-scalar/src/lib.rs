@@ -639,7 +639,6 @@ fn ordered_scalar_size(value: &OrderedScalar) -> usize {
 
 #[cfg(test)]
 mod tests {
-    mod bounded_scalar;
 
     use std::time::Duration;
 

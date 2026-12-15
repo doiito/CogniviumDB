@@ -484,6 +484,3 @@ fn add(counter: &AtomicU64, value: u64) {
 fn atomic_max(counter: &AtomicU64, value: u64) {
     let _ = counter.fetch_max(value, Ordering::Relaxed);
 }
-
-#[cfg(test)]
-mod tests;

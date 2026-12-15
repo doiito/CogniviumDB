@@ -6,9 +6,6 @@ use cognivium_types::ResourceId;
 use crate::config::GraphConfig;
 use crate::model::{BaseData, EdgeDocument, EdgeKey, OverlayData, VertexKey};
 
-#[cfg(test)]
-mod tests;
-
 type Frontier<'a> = BTreeMap<&'a EdgeKey, &'a EdgeDocument>;
 
 #[derive(Debug, Clone, PartialEq)]

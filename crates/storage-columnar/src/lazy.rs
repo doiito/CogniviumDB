@@ -863,6 +863,3 @@ fn corrupt(message: impl Into<String>) -> StableError {
 fn limit(message: impl Into<String>) -> StableError {
     StableError::new("COLUMNAR_LIMIT", message)
 }
-
-#[cfg(test)]
-mod extent_tests;

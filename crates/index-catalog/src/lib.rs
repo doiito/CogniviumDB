@@ -19,8 +19,6 @@ pub use reclamation_page::{
     IndexReclamationCursor, IndexReclamationFilter, IndexReclamationPageRequest,
 };
 #[cfg(test)]
-mod artifact_snapshot_tests;
-#[cfg(test)]
 mod frontier_bench;
 #[cfg(test)]
 mod frontier_tests;

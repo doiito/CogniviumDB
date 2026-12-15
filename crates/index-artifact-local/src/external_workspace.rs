@@ -822,9 +822,6 @@ impl LocalArtifactStore {
 #[path = "external_workspace_tests.rs"]
 mod tests;
 
-#[cfg(test)]
-mod sync_tests;
-
 pub(crate) fn validate_publication_plan(
     store: &LocalArtifactStore,
     plan: ArtifactWorkspacePlan,

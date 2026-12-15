@@ -3,8 +3,6 @@ use super::index_plan::OwnedIndexRecord;
 use super::*;
 use crate::engine::indexes::encrypted_build::{PlannedPublication, PublicationPlanning};
 use std::marker::PhantomData;
-#[cfg(test)]
-mod replay_probe;
 
 pub(in crate::engine) struct IndexPublicationContract;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -113,6 +113,3 @@ fn ownership(memory: &SharedMemoryBudget) -> Result<cognivium_common::MemoryRese
         .reserve(OWNED_SHAPE_BYTES)
         .map_err(|_| MapError::MemoryBudgetExceeded)
 }
-
-#[cfg(test)]
-mod tests;

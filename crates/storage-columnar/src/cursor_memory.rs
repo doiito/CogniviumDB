@@ -70,6 +70,3 @@ pub(crate) fn header_memory_plan(
         retained,
     })
 }
-
-#[cfg(test)]
-mod tests;

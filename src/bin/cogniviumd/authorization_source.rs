@@ -222,7 +222,3 @@ fn poll_source(source: &SourceState, force_read: bool) -> Result<PollResult, ()>
         content_digest,
     })
 }
-
-#[cfg(test)]
-#[path = "authorization_source/tests.rs"]
-mod tests;

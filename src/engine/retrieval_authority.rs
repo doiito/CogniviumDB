@@ -10,8 +10,6 @@ use cognivium_common::{
 };
 
 mod source;
-#[cfg(test)]
-pub(super) mod source_probe;
 pub(in crate::engine) use source::AdmittedSources;
 
 pub(super) struct RetrievalAuthority<'a> {

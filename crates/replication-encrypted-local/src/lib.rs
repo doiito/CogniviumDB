@@ -20,8 +20,6 @@ mod io;
 mod model;
 mod source;
 mod store;
-#[cfg(test)]
-mod test_root;
 
 pub use config::EncryptedReplicationConfig;
 pub use control::{

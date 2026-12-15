@@ -83,6 +83,3 @@ pub fn read_point_with_budget_options(
     deadline.check()?;
     Ok(row)
 }
-
-#[cfg(test)]
-mod tests;

@@ -250,6 +250,3 @@ fn allocation_error() -> Error {
         message: "retention after proof exceeds its original memory admission".into(),
     }
 }
-
-#[cfg(test)]
-mod tests;

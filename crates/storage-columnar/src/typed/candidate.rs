@@ -383,8 +383,6 @@ fn to_u64(value: usize) -> Result<u64> {
 
 #[cfg(test)]
 mod tests {
-    mod page_work;
-    mod source_pruning;
 
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};

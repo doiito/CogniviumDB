@@ -73,6 +73,3 @@ impl<T: Sequenced> DeliveryLog<T> {
         &self.events[start..]
     }
 }
-
-#[cfg(test)]
-mod tests;

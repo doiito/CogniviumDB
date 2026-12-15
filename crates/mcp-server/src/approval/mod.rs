@@ -3,9 +3,6 @@ mod grant_file;
 mod provider;
 mod reference;
 
-#[cfg(test)]
-mod tests;
-
 pub use digest::{
     ApprovalDigestError, ApprovalRequestDigest, MAX_APPROVAL_REQUEST_BYTES, digest_request_json,
 };

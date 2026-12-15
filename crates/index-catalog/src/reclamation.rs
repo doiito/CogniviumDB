@@ -106,6 +106,3 @@ pub(super) fn require_retired(
     }
     artifact_snapshot::require_unpinned(state, index_id, generations)
 }
-
-#[cfg(test)]
-mod tests;

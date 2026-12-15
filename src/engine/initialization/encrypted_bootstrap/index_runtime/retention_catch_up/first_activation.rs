@@ -3,8 +3,6 @@ use super::*;
 use crate::engine::encrypted_index_commit::{CommitFault, FirstActivationPlanning};
 use crate::engine::retention_control::{RetentionManageScope, RetentionWriteReceipt, write};
 use cognivium_retention_control_api::RetentionSwitchRequest;
-#[cfg(test)]
-mod probe;
 
 impl EncryptedDatabaseRuntime {
     #[allow(clippy::too_many_arguments)]

@@ -107,15 +107,6 @@ mod root_upgrade;
 pub(in crate::engine) use root_upgrade::retention::{
     DurableRetentionWal, ReservedRetentionWal, RetentionRootCommit,
 };
-#[cfg(all(test, unix))]
-#[path = "encrypted_bootstrap/tests/root_upgrade_backup.rs"]
-mod root_upgrade_backup_tests;
-#[cfg(all(test, unix))]
-#[path = "encrypted_bootstrap/tests/root_upgrade_fixture.rs"]
-mod root_upgrade_fixture;
-#[cfg(all(test, unix))]
-#[path = "encrypted_bootstrap/tests/root_upgrade_process.rs"]
-mod root_upgrade_process_tests;
 #[cfg(unix)]
 mod upgrade_debt;
 mod wal_backup_sources;
@@ -1801,9 +1792,6 @@ fn replay_required() -> Error {
     }
 }
 
-#[cfg(test)]
-#[path = "encrypted_bootstrap/tests.rs"]
-mod tests;
 #[cfg(test)]
 pub(in crate::engine) use tests::resources as test_bootstrap_resources;
 

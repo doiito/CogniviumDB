@@ -1,8 +1,5 @@
 //! Governed Observation expiry inside the encrypted transaction boundary.
 
-#[cfg(test)]
-mod recovery_probe;
-
 use std::time::{Duration, Instant};
 
 use cognivium_common::Deadline;

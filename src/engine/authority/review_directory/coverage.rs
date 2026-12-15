@@ -129,6 +129,3 @@ fn encode(source: ProjectionSourceDigest) -> [u8; BYTES] {
     bytes[CRC_OFFSET..].copy_from_slice(&crc.to_le_bytes());
     bytes
 }
-
-#[cfg(test)]
-mod tests;

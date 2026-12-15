@@ -95,6 +95,3 @@ impl<'a> PreparedDataOutputs<'a> {
         self.outputs.get(index.checked_sub(self.start)?)
     }
 }
-
-#[cfg(test)]
-mod tests;

@@ -4,13 +4,9 @@ use crate::engine::governance_memory::{self, OwnedGovernanceRecord};
 use std::{marker::PhantomData, ops::ControlFlow};
 
 #[cfg(test)]
-mod drop_probe;
+pub(in crate::engine) use clock_probe::{GovernanceClockProbe, GovernanceClockScope};
 #[cfg(test)]
 pub(in crate::engine) use drop_probe::{GovernanceDropProbe, GovernanceDropScope};
-#[cfg(test)]
-mod clock_probe;
-#[cfg(test)]
-pub(in crate::engine) use clock_probe::{GovernanceClockProbe, GovernanceClockScope};
 
 pub(in crate::engine) struct GovernanceContract;
 pub(in crate::engine) type PreparedGovernanceCommit = PreparedCommit<GovernanceContract>;

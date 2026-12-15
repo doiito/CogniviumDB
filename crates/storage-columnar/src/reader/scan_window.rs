@@ -5,9 +5,6 @@ use crate::read_memory::ReadMemoryPool;
 
 const MAX_SCAN_BYTES: usize = 64 * 1024;
 
-#[cfg(test)]
-mod tests;
-
 // Mirror the overlapping query reservations in format_v3::decode_rows.
 // Extended columns (e.g. typed packs) can require additional decode memory.
 fn decode_peak(

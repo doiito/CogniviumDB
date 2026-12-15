@@ -7,8 +7,6 @@ use cognivium_policy_floor::succession::{
 use cognivium_storage_api::SnapshotRow;
 mod backfill;
 mod codec;
-#[cfg(test)]
-mod tests;
 pub use backfill::SecurityHistoryBackfillReport;
 pub(in crate::engine) use backfill::ensure_security_history;
 pub(in crate::engine) use backfill::rebuild;

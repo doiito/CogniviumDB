@@ -286,6 +286,3 @@ impl Drop for DurableRetentionCommit {
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

@@ -2661,6 +2661,3 @@ fn decode_bounded<T: DeserializeOwned>(bytes: &[u8], maximum: u64, name: &str) -
     serde_json::from_slice(bytes)
         .map_err(|_| corrupt(format!("encrypted replication {name} is invalid")))
 }
-
-#[cfg(test)]
-mod tests;

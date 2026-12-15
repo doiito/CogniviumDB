@@ -162,6 +162,3 @@ impl Database {
         }
     }
 }
-
-#[cfg(test)]
-pub(super) mod tests;

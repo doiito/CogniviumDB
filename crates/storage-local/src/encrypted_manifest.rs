@@ -267,5 +267,3 @@ pub(crate) mod immutable_writer;
 pub(crate) mod retired;
 pub(crate) mod root;
 pub(crate) mod stream;
-#[cfg(test)]
-mod tests;

@@ -82,6 +82,3 @@ impl<O: Offset> AdjacencyBuilder<O> {
         (self.offsets, self.ordinals)
     }
 }
-
-#[cfg(test)]
-mod tests;

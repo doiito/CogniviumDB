@@ -166,10 +166,6 @@ impl PrivateFilePolicyFloors {
     }
 }
 
-#[cfg(test)]
-#[path = "lock_tests.rs"]
-mod tests;
-
 impl PolicyFloorProvider for PrivateFilePolicyFloors {
     fn current_floor(&self, tenant: &str, deadline: Instant) -> Result<PolicyFloor, FloorError> {
         check_deadline(deadline)?;

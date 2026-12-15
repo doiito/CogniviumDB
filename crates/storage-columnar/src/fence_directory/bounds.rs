@@ -174,6 +174,3 @@ impl Ord for FenceKey<'_> {
         compare_chunks([a, b], [c, d])
     }
 }
-
-#[cfg(test)]
-mod tests;

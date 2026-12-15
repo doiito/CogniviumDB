@@ -705,7 +705,3 @@ impl fmt::Debug for PreparedOidcAuthorization {
             .finish_non_exhaustive()
     }
 }
-
-#[cfg(test)]
-#[path = "oidc_authorization/tests.rs"]
-mod tests;

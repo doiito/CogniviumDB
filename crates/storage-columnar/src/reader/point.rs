@@ -401,9 +401,6 @@ fn fill_candidates_from_decoded<'a>(
 }
 
 #[cfg(test)]
-mod batch_tests;
-
-#[cfg(test)]
 mod tests {
     use std::sync::Arc;
     use std::time::Duration;

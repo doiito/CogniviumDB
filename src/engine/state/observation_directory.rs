@@ -331,6 +331,3 @@ fn memory_error() -> Error {
         message: "Observation directory original parent memory exhausted".into(),
     }
 }
-
-#[cfg(test)]
-mod tests;

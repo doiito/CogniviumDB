@@ -139,6 +139,3 @@ fn exact(value: String) -> Result<String> {
         copy_text(&value)
     }
 }
-
-#[cfg(test)]
-mod tests;

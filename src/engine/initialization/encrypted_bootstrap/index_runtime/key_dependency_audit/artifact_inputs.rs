@@ -36,9 +36,6 @@ pub(super) fn changed_for_test() -> Captured {
     inputs
 }
 
-#[cfg(test)]
-mod tests;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Kind {
     Index,

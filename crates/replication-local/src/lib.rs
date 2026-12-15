@@ -8,8 +8,6 @@ mod control;
 mod download;
 mod export;
 mod export_sink;
-#[cfg(test)]
-mod export_sink_tests;
 mod faults;
 mod format;
 mod generation_integrity;

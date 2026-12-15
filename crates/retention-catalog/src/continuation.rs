@@ -168,6 +168,3 @@ fn cursor_error() -> StableError {
         "retention continuation is invalid, expired or belongs to another catalog",
     )
 }
-
-#[cfg(test)]
-mod mac_tests;

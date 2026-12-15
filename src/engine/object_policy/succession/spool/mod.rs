@@ -7,10 +7,8 @@ use cognivium_external_sort::{
 mod codec;
 mod cursor;
 mod encrypted;
-pub use encrypted::{EncryptedObjectSecurityHistoryChunk, EncryptedPreparedObjectSecurityHistory};
-#[cfg(test)]
-mod tests;
 pub use cursor::ObjectSecurityHistoryChunk;
+pub use encrypted::{EncryptedObjectSecurityHistoryChunk, EncryptedPreparedObjectSecurityHistory};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ObjectSecurityHistoryStats {

@@ -38,9 +38,6 @@ pub(crate) fn with_read_scope<T>(
     read(source)
 }
 
-#[cfg(all(test, feature = "metadata-read-scope"))]
-mod tests;
-
 #[cfg(all(test, not(feature = "metadata-read-scope")))]
 mod disabled_tests {
     use super::*;

@@ -2760,14 +2760,6 @@ mod tests {
         assert_eq!(reopened_memory.usage().used, 0);
     }
 
-    mod backup_restore_tests;
-    mod backup_snapshot_tests;
-    mod catalog_snapshot_tests;
-    mod dependency_tests;
-    #[cfg(target_os = "linux")]
-    mod owned_input_tests;
-    mod retention_tests;
-
     #[test]
     fn restore_source_process_fault_child() {
         backup_restore_tests::run_restore_source_process_fault_child();

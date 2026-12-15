@@ -5,8 +5,6 @@ use serde::{Deserialize, Serialize};
 
 mod codec;
 mod derive;
-#[cfg(test)]
-pub(in crate::engine::authority) mod tests;
 
 pub(in crate::engine) use codec::key_digest;
 

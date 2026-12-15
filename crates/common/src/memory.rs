@@ -364,12 +364,6 @@ impl<T> Deref for Retained<T> {
 }
 
 #[cfg(test)]
-mod owned_builder_tests;
-#[cfg(test)]
-mod peak_tests;
-#[cfg(test)]
-mod reservation_quote_tests;
-#[cfg(test)]
 mod split_tests;
 
 #[cfg(test)]

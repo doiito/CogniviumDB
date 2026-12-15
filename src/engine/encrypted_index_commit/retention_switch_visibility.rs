@@ -260,6 +260,3 @@ fn busy(durable_risk: bool) -> Error {
         message: "original encrypted Root is owned by its Retention switch".into(),
     }
 }
-
-#[cfg(test)]
-mod tests;

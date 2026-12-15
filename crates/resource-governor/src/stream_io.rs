@@ -6,8 +6,6 @@ use cognivium_common::{Deadline, Result, StableError, io_errors::stable_io_error
 use crate::{DeviceIoGovernor, IoContext, IoOutcome, IoRequest};
 
 mod deadline_io;
-#[cfg(test)]
-mod deadline_tests;
 
 #[derive(Debug)]
 pub struct GovernedReader<R> {

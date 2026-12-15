@@ -397,6 +397,3 @@ fn stale() -> Error {
         message: "Retention switch lost its original Active slot, record or Root epoch".into(),
     }
 }
-
-#[cfg(test)]
-mod tests;

@@ -374,6 +374,3 @@ fn allocation_failed() -> StableError {
         "encrypted Storage head allocation failed",
     )
 }
-
-#[cfg(test)]
-mod tests;

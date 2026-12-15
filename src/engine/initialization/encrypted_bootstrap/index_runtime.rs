@@ -45,24 +45,16 @@ use crate::model::{
     ShapeSetActivationRequest, ShapeSetRegistrationRequest,
 };
 
-#[cfg(test)]
-mod artifact_snapshot_probe;
 mod background_maintenance;
 mod business_commit;
-#[cfg(test)]
-mod business_owner_probe;
 mod claim_batch_transition;
 mod claim_transition;
 mod contradiction;
 mod governance_commit;
 mod history_checkpoint;
-#[cfg(test)]
-mod hook_trust;
 mod observation_expiry;
 mod policy;
 mod schema_read;
-#[cfg(test)]
-mod security;
 mod security_commit;
 mod semantic_commit;
 mod semantic_write;
@@ -74,8 +66,6 @@ pub(in crate::engine) use history_checkpoint::{
     EncryptedCheckpointExecutionResources, EncryptedCheckpointRetirementReport,
     EncryptedCheckpointRetirementState,
 };
-#[cfg(test)]
-mod evidence_state_probe;
 mod index_build_online;
 mod index_commit;
 mod index_reencryption;

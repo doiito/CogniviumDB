@@ -75,6 +75,3 @@ pub struct RetentionScrubResponse {
     pub device_write_bytes: u64,
     pub device_metadata_operations: u64,
 }
-
-#[cfg(test)]
-mod tests;

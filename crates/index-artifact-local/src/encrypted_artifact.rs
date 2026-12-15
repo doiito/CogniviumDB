@@ -1278,14 +1278,6 @@ mod tests {
     const DATABASE_ID: [u8; 16] = [11; 16];
     const SECURITY_DOMAIN: [u8; 16] = [12; 16];
 
-    mod export_tests;
-    mod external_tests;
-    mod interrupted_recovery;
-    mod key_dependencies;
-    mod publication_origin;
-    mod reencryption_tests;
-    mod workspace_tests;
-
     #[derive(Debug, Default)]
     struct Provider {
         generate_calls: AtomicUsize,

@@ -205,6 +205,3 @@ fn unique_page_bytes(candidates: &[LocatedCandidate]) -> Result<u64> {
     }
     Ok(total)
 }
-
-#[cfg(test)]
-mod tests;

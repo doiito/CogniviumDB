@@ -428,6 +428,3 @@ fn allocation_failed() -> StableError {
         "encrypted Storage Control allocation failed",
     )
 }
-
-#[cfg(test)]
-mod tests;

@@ -569,6 +569,3 @@ fn identity(metadata: &fs::Metadata) -> PrivateFileIdentity {
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

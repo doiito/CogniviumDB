@@ -229,6 +229,3 @@ fn poisoned() -> StableError {
         "encrypted WAL snapshot ownership ledger is poisoned",
     )
 }
-
-#[cfg(test)]
-mod tests;

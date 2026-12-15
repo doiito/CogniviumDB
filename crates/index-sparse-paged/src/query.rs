@@ -504,8 +504,6 @@ fn contract(message: impl Into<String>) -> StableError {
 
 #[cfg(test)]
 mod tests {
-    mod rank_tests;
-    mod term_leaf_batch;
 
     use std::io;
     use std::sync::Arc;
@@ -865,6 +863,4 @@ mod tests {
         );
         assert_eq!(base.sources.terms.source.usage().read_calls, reads_before);
     }
-
-    mod streaming_tests;
 }

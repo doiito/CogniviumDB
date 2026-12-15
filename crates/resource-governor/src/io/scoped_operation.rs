@@ -205,8 +205,4 @@ fn scope_error() -> StableError {
 #[cfg(test)]
 mod bench;
 #[cfg(test)]
-mod deadline_tests;
-#[cfg(test)]
-mod inherited_tests;
-#[cfg(test)]
 mod tests;

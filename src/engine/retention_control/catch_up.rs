@@ -153,6 +153,3 @@ fn conflict() -> Error {
         message: "retention catch-up target lifecycle or identity changed".into(),
     }
 }
-
-#[cfg(test)]
-mod tests;

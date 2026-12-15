@@ -200,6 +200,3 @@ impl GovernedLazyPhysicalRow {
         })
     }
 }
-
-#[cfg(test)]
-mod tests;

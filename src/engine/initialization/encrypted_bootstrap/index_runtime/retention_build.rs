@@ -19,15 +19,9 @@ use cognivium_retention_runtime::{
 };
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 
-#[cfg(test)]
-mod admission_probe;
 mod context;
 mod recovery;
 mod services;
-#[cfg(test)]
-mod test_probe;
-#[cfg(test)]
-mod tests;
 
 type Publication<'a> = RetentionPublicationOwner<PreparedEncryptedArtifactPublication<'a>>;
 

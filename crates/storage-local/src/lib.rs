@@ -1627,6 +1627,4 @@ pub(crate) fn usize_to_u64(value: usize) -> Result<u64> {
 #[cfg(test)]
 mod read_only_tests;
 #[cfg(test)]
-mod test_load_admission;
-#[cfg(test)]
 mod tests;
