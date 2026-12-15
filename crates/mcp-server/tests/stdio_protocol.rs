@@ -7,7 +7,10 @@ use cognivium_client::{
     Client, ClientConfig, PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER, Transport, TransportFuture,
     TransportRequest, TransportResponse,
 };
-use cognivium_mcp::{BoundedLineReader, CogniviumAdapter, CogniviumMcpServer, McpConfig};
+use cognivium_mcp::approval::ApprovalBroker;
+use cognivium_mcp::{
+    BoundedLineReader, CogniviumAdapter, CogniviumMcpServer, McpConfig, StrictJsonLineReader,
+};
 use rmcp::ServiceExt;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -191,12 +194,31 @@ fn server_with_result_limit(
         max_json_depth: 16,
         max_json_nodes: 1024,
         max_concurrent_requests,
+        approval_broker: ApprovalBroker::deny(),
     };
-    let client = Client::with_transport(client_config, transport);
+    let client = Client::with_transport(client_config, transport).unwrap();
     CogniviumMcpServer::new(CogniviumAdapter::new(client), &config)
 }
 
 async fn serve_stdio(io: tokio::io::DuplexStream, server: CogniviumMcpServer) {
+    let (read, write) = tokio::io::split(io);
+    let connection = server.connection_lifetime();
+    server
+        .serve((
+            StrictJsonLineReader::new(read, 64 * 1024, 16, 1024, connection),
+            write,
+        ))
+        .await
+        .unwrap()
+        .waiting()
+        .await
+        .unwrap();
+}
+
+// Preserve the historical plain-byte reader's recovery contract. Production
+// now uses strict predecode and cancels malformed frames; these two legacy
+// tests do not certify the production strict entry point.
+async fn serve_byte_stdio(io: tokio::io::DuplexStream, server: CogniviumMcpServer) {
     let (read, write) = tokio::io::split(io);
     let connection = server.connection_lifetime();
     server
@@ -488,7 +510,8 @@ async fn graph_rag_adapter_preserves_explicit_shared_work_budget() {
         .allow_insecure_loopback(true)
         .build()
         .unwrap();
-    let adapter = CogniviumAdapter::new(Client::with_transport(config, Arc::new(EchoTransport)));
+    let adapter =
+        CogniviumAdapter::new(Client::with_transport(config, Arc::new(EchoTransport)).unwrap());
     let request = json!({"query": "indexed", "max_candidates": 100, "max_index_work": 4096});
     let result = adapter.graph_rag(&request).await.unwrap();
     assert_eq!(result["request"], request);
@@ -827,7 +850,7 @@ async fn dynamic_health_uses_the_same_hard_admission_slots() {
 async fn malformed_json_and_utf8_are_ignored_without_poisoning_next_frame() {
     let (server_io, client_io) = tokio::io::duplex(32 * 1024);
     let task = tokio::spawn(async move {
-        serve_stdio(server_io, server()).await;
+        serve_byte_stdio(server_io, server()).await;
     });
     let (read, mut write) = tokio::io::split(client_io);
     let mut read = BufReader::new(read);
@@ -859,7 +882,7 @@ async fn fragmented_adversarial_frames_preserve_every_valid_request() {
     const REQUESTS: u64 = 256;
     let (server_io, client_io) = tokio::io::duplex(64 * 1024);
     let task = tokio::spawn(async move {
-        serve_stdio(server_io, server()).await;
+        serve_byte_stdio(server_io, server()).await;
     });
     let (read, mut write) = tokio::io::split(client_io);
     let mut read = BufReader::new(read);
