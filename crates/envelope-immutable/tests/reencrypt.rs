@@ -59,7 +59,7 @@ struct RotationProvider {
     decrypted_new: AtomicUsize,
     deny_old: AtomicBool,
     deny_new: AtomicBool,
-    delay_old: AtomicBool,
+    expire_during_decrypt: Mutex<Option<Deadline>>,
 }
 
 impl RotationProvider {
@@ -72,7 +72,7 @@ impl RotationProvider {
             decrypted_new: AtomicUsize::new(0),
             deny_old: AtomicBool::new(false),
             deny_new: AtomicBool::new(false),
-            delay_old: AtomicBool::new(false),
+            expire_during_decrypt: Mutex::new(None),
         }
     }
 
@@ -84,7 +84,7 @@ impl RotationProvider {
         self.decrypted_new.store(0, Ordering::Relaxed);
         self.deny_old.store(false, Ordering::Relaxed);
         self.deny_new.store(false, Ordering::Relaxed);
-        self.delay_old.store(false, Ordering::Relaxed);
+        *self.expire_during_decrypt.lock().unwrap() = None;
     }
 
     fn calls(&self) -> usize {
@@ -140,8 +140,11 @@ impl KeyProvider for RotationProvider {
         {
             self.decrypted_old.fetch_add(1, Ordering::Relaxed);
             self.events.lock().unwrap().push(Event::DecryptOld);
-            if self.delay_old.load(Ordering::Relaxed) {
-                std::thread::sleep(Duration::from_millis(10));
+            let deadline = *self.expire_during_decrypt.lock().unwrap();
+            if let Some(deadline) = deadline {
+                deadline.check().expect("provider must enter before expiry");
+                std::thread::sleep(deadline.remaining());
+                assert!(deadline.check().is_err());
             }
             if self.deny_old.load(Ordering::Relaxed) {
                 return Err(KeyProviderError::AccessDenied);
@@ -184,20 +187,43 @@ fn absolute_deadline_rejects_before_provider_and_after_inflight_provider_work() 
     assert!(target.get_ref().is_empty());
     assert_eq!(memory.usage().used, 0);
 
-    provider.delay_old.store(true, Ordering::Relaxed);
+    // Expiry during source inspection must stop the operation before any key request.
+    let (mut source, reads) = CountingSource::new(physical.clone());
+    let deadline = Deadline::after(Duration::from_millis(1));
+    source.expire_during_length = Some(deadline);
+    let error = reencrypt_immutable_until(
+        source,
+        &mut target,
+        &provider,
+        request(binding),
+        &memory,
+        deadline,
+    )
+    .unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::TimedOut);
+    assert_eq!(reads.load(Ordering::Relaxed), 0);
+    assert_eq!(provider.calls(), 0);
+    assert!(target.get_ref().is_empty());
+    assert_eq!(memory.usage().used, 0);
+
+    // Opening verifies the complete ciphertext digest before calling the provider.
+    // Let the provider cross the same absolute deadline, independent of digest speed.
     let mut target = Cursor::new(Vec::new());
+    let deadline = Deadline::after(Duration::from_secs(1));
+    *provider.expire_during_decrypt.lock().unwrap() = Some(deadline);
     let error = reencrypt_immutable_until(
         Cursor::new(physical),
         &mut target,
         &provider,
         request(binding),
         &memory,
-        Deadline::after(Duration::from_millis(1)),
+        deadline,
     )
     .unwrap_err();
     assert_eq!(error.kind(), ErrorKind::TimedOut);
     assert_eq!(provider.events(), vec![Event::DecryptOld]);
     assert_eq!(provider.generated_new.load(Ordering::Relaxed), 0);
+    assert!(target.get_ref().is_empty());
     assert_eq!(memory.usage().used, 0);
 }
 
@@ -233,6 +259,7 @@ fn request(binding: ImmutableBinding) -> ReencryptRequest<'static> {
 struct CountingSource {
     bytes: Arc<Vec<u8>>,
     reads: Arc<AtomicUsize>,
+    expire_during_length: Option<Deadline>,
 }
 
 impl CountingSource {
@@ -242,6 +269,7 @@ impl CountingSource {
             Self {
                 bytes: Arc::new(bytes),
                 reads: reads.clone(),
+                expire_during_length: None,
             },
             reads,
         )
@@ -250,6 +278,9 @@ impl CountingSource {
 
 impl PhysicalReadAt for CountingSource {
     fn physical_len(&self) -> io::Result<u64> {
+        if let Some(deadline) = self.expire_during_length {
+            std::thread::sleep(deadline.remaining());
+        }
         u64::try_from(self.bytes.len())
             .map_err(|_| io::Error::new(ErrorKind::InvalidData, "test source is too large"))
     }

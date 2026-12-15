@@ -12,6 +12,8 @@ env:
   CARGO_INCREMENTAL: '0'
   CARGO_PROFILE_DEV_DEBUG: '0'
   CARGO_PROFILE_TEST_DEBUG: '0'
+  # Hundreds of statically linked test executables share this runner's disk.
+  CARGO_PROFILE_TEST_STRIP: symbols
 
 jobs:
   quality:
@@ -75,7 +77,14 @@ jobs:
       - run: ./scripts/check-architecture.sh
       - run: ./scripts/check-formal-docs.sh
       - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
-      - run: cargo test --locked --workspace --all-targets --all-features
+      - name: Test all workspace targets on the native runner
+        run: |
+          df -h . "$RUNNER_TEMP"
+          cargo test --locked --workspace --all-targets --all-features
+      - name: Reclaim the test profile before building production artifacts
+        run: |
+          cargo clean --locked --offline --profile test
+          df -h . "$RUNNER_TEMP"
       - name: Certify repair semantic verification makes no write syscalls
         env:
           COGNIVIUM_EXPECTED_NATIVE_ARCH: ${{ matrix.architecture }}
