@@ -1,0 +1,33 @@
+name: Fixed native GCC
+description: Validate GCC 14.2.0 and export the native compiler, archive tools and Rust linker
+runs:
+  using: composite
+  steps:
+    - name: Install and validate native GCC 14.2.0
+      shell: bash
+      run: |
+        set -euo pipefail
+        sudo apt-get update
+        sudo apt-get install --yes --no-install-recommends gcc-14 g++-14
+        test "$(gcc-14 -dumpfullversion)" = 14.2.0
+        test "$(g++-14 -dumpfullversion)" = 14.2.0
+        export COGNIVIUM_NATIVE_GCC_ROOT="${GITHUB_WORKSPACE}/target/native-gcc"
+        mkdir -p "${COGNIVIUM_NATIVE_GCC_ROOT}/bin"
+        for tool in gcc g++ gcc-ar gcc-ranlib; do
+          ln -s "$(command -v "${tool}-14")" "${COGNIVIUM_NATIVE_GCC_ROOT}/bin/${tool}"
+        done
+        source scripts/lib/gates.sh
+        configure_native_gcc_14_2
+        for variable in COGNIVIUM_NATIVE_GCC_ROOT CC CXX HOST_CC HOST_CXX AR RANLIB HOST_AR; do
+          printf '%s=%s\n' "${variable}" "${!variable}" >> "${GITHUB_ENV}"
+        done
+        for tool in CC CXX AR RANLIB; do
+          variable="${tool}_$(uname -m)_unknown_linux_gnu"
+          printf '%s=%s\n' "${variable}" "${!variable}" >> "${GITHUB_ENV}"
+        done
+        case "$(uname -m)" in
+          x86_64) linker_variable=CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER ;;
+          aarch64) linker_variable=CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER ;;
+          *) exit 2 ;;
+        esac
+        printf '%s=%s\n' "${linker_variable}" "${!linker_variable}" >> "${GITHUB_ENV}"
