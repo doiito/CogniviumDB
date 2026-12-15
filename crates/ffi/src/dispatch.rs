@@ -814,12 +814,29 @@ mod tests {
         stream: &mut crate::arrow_stream::ArrowArrayStream,
     ) {
         use std::os::unix::ffi::OsStrExt;
-        let compiler = if language == "c++" { "c++" } else { "cc" };
-        let standard = if language == "c++" {
-            "-std=c++17"
-        } else {
-            "-std=c11"
+        let (variable, driver, standard) = match language {
+            "c" => ("CC", "gcc", "-std=c11"),
+            "c++" => ("CXX", "g++", "-std=c++17"),
+            _ => panic!("unsupported Arrow consumer language: {language}"),
         };
+        // This consumer is compiled at test runtime, outside Cargo's linker configuration.
+        let compiler = std::env::var_os(variable)
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| {
+                let root = std::env::var_os("COGNIVIUM_NATIVE_GCC_ROOT")
+                    .unwrap_or_else(|| "/usr/local/gcc-14.2.0".into());
+                std::path::PathBuf::from(root).join("bin").join(driver)
+            });
+        assert!(
+            compiler.is_absolute(),
+            "{variable} must be an absolute path"
+        );
+        let version = std::process::Command::new(&compiler)
+            .arg("-dumpfullversion")
+            .output()
+            .expect("probe the configured native compiler");
+        assert!(version.status.success(), "cannot identify {compiler:?}");
+        assert_eq!(version.stdout.trim_ascii(), b"14.2.0", "{compiler:?}");
         let source =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/arrow_consumer.c");
         let include = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("include");
