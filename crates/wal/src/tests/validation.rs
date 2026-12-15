@@ -10,6 +10,25 @@ fn seed(directory: &Path) -> SegmentedWal {
 }
 
 #[test]
+fn plaintext_writer_rejects_reserved_encrypted_manifest_without_mutation() {
+    let directory = tempfile::tempdir().unwrap();
+    let wal = seed(directory.path());
+    let path = directory.path().join("wal/MANIFEST.json");
+    let mut manifest = serde_json::to_value(wal.manifest()).unwrap();
+    drop(wal);
+    manifest["format_version"] = json!(4);
+    fs::write(path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+    let before = bytes(directory.path());
+    assert_eq!(
+        SegmentedWal::open_with_config(directory.path(), config(), OpenMode::Existing)
+            .unwrap_err()
+            .code,
+        "INCOMPATIBLE_FORMAT"
+    );
+    assert_eq!(bytes(directory.path()), before);
+}
+
+#[test]
 fn wal_readonly_missing_state_is_never_created_or_repaired() {
     let parent = tempfile::tempdir().unwrap();
     let absent = parent.path().join("absent");

@@ -360,3 +360,6 @@ fn memory_error() -> Error {
         message: "Evidence directory original parent memory exhausted".into(),
     }
 }
+
+#[cfg(test)]
+pub(super) mod tests;

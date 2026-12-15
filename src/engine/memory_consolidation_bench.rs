@@ -53,7 +53,7 @@ fn persistent_maximum_cardinality_consolidation_plan() {
             memory_consolidation_plan::ConsolidationInput::from(&request),
             10_000,
             None,
-            Some((
+            Some(memory_consolidation_plan::ConsolidationMemory::Budget(
                 &memory,
                 memory_consolidation_plan::ConsolidationMemoryProfile::Online,
             )),
@@ -73,7 +73,7 @@ fn persistent_maximum_cardinality_consolidation_plan() {
             memory_consolidation_plan::ConsolidationInput::from(&request),
             10_000,
             None,
-            Some((
+            Some(memory_consolidation_plan::ConsolidationMemory::Budget(
                 &memory,
                 memory_consolidation_plan::ConsolidationMemoryProfile::Online,
             )),

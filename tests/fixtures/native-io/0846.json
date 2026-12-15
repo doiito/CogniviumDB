@@ -1,0 +1,19 @@
+{
+  "members": [
+    {
+      "test": "engine::encrypted_database::retention::tests::public_registration_and_real_build_use_original_scope_digest_audit_and_authenticated_reopen"
+    },
+    {
+      "test": "engine::encrypted_database::retention::tests::public_control_refusals_preserve_heads_and_failures_retain_actual_progress_and_response_fees"
+    },
+    {
+      "test": "engine::encrypted_database::retention::tests::public_registration_real_wal_rotation_denial_keeps_none_catalog_and_same_key_retryable"
+    },
+    {
+      "test": "engine::encrypted_database::retention::tests::continuations::public_registration_kms_head_account_unwind_and_expiry_preserve_same_key_retry"
+    },
+    {
+      "test": "engine::encrypted_database::retention::tests::continuations::public_registration_actual_storage_pressure_and_post_durable_expiry_keep_original_none_ticket"
+    }
+  ]
+}

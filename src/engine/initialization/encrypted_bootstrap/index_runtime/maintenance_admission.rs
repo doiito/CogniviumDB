@@ -13,6 +13,9 @@ use crate::engine::{Error, Result};
 
 use super::super::encrypted_index_artifact_error;
 
+#[cfg(test)]
+mod tests;
+
 pub(super) struct MaintenanceAdmission {
     state: Mutex<ActiveLeases>,
     gate: RwLock<()>,

@@ -2,6 +2,8 @@
 
 mod advance;
 mod encrypted_advance;
+#[cfg(test)]
+mod encrypted_faults;
 mod encrypted_generation;
 mod encrypted_online;
 mod encrypted_seed;

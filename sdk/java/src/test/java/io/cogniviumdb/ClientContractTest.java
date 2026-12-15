@@ -6,9 +6,12 @@ import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
+import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Paths;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -20,8 +23,10 @@ public final class ClientContractTest {
             throw new AssertionError("golden contract path is required");
         }
         goldenPaths(arguments[0]);
+        credentialOracle(Paths.get(arguments[0]).resolveSibling("v1-credentials.json").toString());
         configurationAndRedaction();
         approvalOptionsRedaction();
+        governanceCredentialBoundary();
         httpContract();
         timeoutIsNotRetried();
     }
@@ -33,6 +38,57 @@ public final class ClientContractTest {
         }
     }
 
+    private static void credentialOracle(String path) throws Exception {
+        String source = new String(Files.readAllBytes(Paths.get(path)), StandardCharsets.UTF_8);
+        Map<String, Object> root = JsonObjectParser.parse(source);
+        equal("1", root.get("schema_version"), "credential schema version");
+        @SuppressWarnings("unchecked")
+        List<Object> cases = (List<Object>) root.get("cases");
+        for (Object raw : cases) {
+            @SuppressWarnings("unchecked")
+            Map<String, Object> item = (Map<String, Object>) raw;
+            int repeat = item.containsKey("repeat")
+                    ? Integer.parseInt((String) item.get("repeat")) : 1;
+            String value = repeat((String) item.get("value"), repeat);
+            equal(item.get("valid"), Boolean.valueOf(BearerCredentials.valid(value)),
+                    "credential case " + item.get("name"));
+        }
+    }
+
+    private static void governanceCredentialBoundary() throws Exception {
+        final String maximum = repeat('a', BearerCredentials.MAXIMUM_BYTES);
+        final AtomicInteger calls = new AtomicInteger();
+        HttpTransport transport = new HttpTransport() {
+            @Override public TransportResponse exchange(TransportRequest request) throws ClientException {
+                calls.incrementAndGet();
+                equal("Bearer " + maximum, request.headers().get("Authorization"),
+                        "maximum primary credential");
+                equal("Bearer " + maximum,
+                        request.headers().get("X-Cognivium-Approval-Authorization"),
+                        "maximum approval credential");
+                Map<String, String> headers = new LinkedHashMap<String, String>();
+                headers.put(CogniviumClient.PROTOCOL_VERSION_HEADER, CogniviumClient.PROTOCOL_VERSION);
+                headers.put("Content-Type", "application/json");
+                return new TransportResponse(200, headers, "{}".getBytes(StandardCharsets.UTF_8));
+            }
+
+            @Override public void close() {}
+        };
+        CogniviumClient client = new CogniviumClient(
+                ClientConfig.builder("https://db.example", maximum).build(), transport);
+        client.releaseDeletionHold("deletion:1:a", maximum, "{\"reason\":\"complete\"}");
+        equal(Integer.valueOf(1), Integer.valueOf(calls.get()), "governance transport calls");
+        expectClientKind(ClientException.Kind.INVALID_REQUEST, new CheckedAction() {
+            @Override public void run() throws Exception {
+                client.establishDeletionHold(
+                        "deletion:1:a", "approval=token", "{\"reason\":\"legal\"}");
+            }
+        });
+        equal(Integer.valueOf(1), Integer.valueOf(calls.get()),
+                "invalid governance transport calls");
+        client.close();
+    }
+
     private static void goldenPaths(String path) throws Exception {
         String source = new String(Files.readAllBytes(Paths.get(path)), StandardCharsets.UTF_8);
         Map<String, Object> root = JsonObjectParser.parse(source);
@@ -42,6 +98,37 @@ public final class ClientContractTest {
         equal("/v1/query/pages", queryPage.pathAndQuery(), "query page path");
         if (queryPage.requiresIdempotency()) {
             throw new AssertionError("query page must not require an idempotency key");
+        }
+        Endpoint index = Endpoint.buildIndexGeneration();
+        equal("POST", index.method(), "index build method");
+        equal("/v1/indexes/generations", index.pathAndQuery(), "index build path");
+        if (!index.requiresIdempotency()) {
+            throw new AssertionError("index build omitted idempotency requirement");
+        }
+        index = Endpoint.activeIndexGeneration("claim/fulltext");
+        equal("/v1/indexes/claim%2Ffulltext/active-generation", index.pathAndQuery(),
+                "active index path");
+        index = Endpoint.indexGeneration("claim-fulltext",
+                new BigInteger("18446744073709551615"));
+        equal("/v1/indexes/claim-fulltext/generations/18446744073709551615",
+                index.pathAndQuery(), "exact index path");
+        expectClientKind(ClientException.Kind.INVALID_REQUEST, new CheckedAction() {
+            @Override public void run() throws Exception {
+                Endpoint.indexGeneration("claim-fulltext", BigInteger.ZERO);
+            }
+        });
+        expectClientKind(ClientException.Kind.INVALID_REQUEST, new CheckedAction() {
+            @Override public void run() throws Exception {
+                Endpoint.activeIndexGeneration("bad\nindex");
+            }
+        });
+        for (Endpoint mutation : new Endpoint[] {
+                Endpoint.activateIndexGeneration("claim-fulltext"),
+                Endpoint.rollbackIndexGeneration("claim-fulltext"),
+                Endpoint.reclaimIndexGenerations("claim-fulltext")}) {
+            if (!mutation.requiresIdempotency() || !"POST".equals(mutation.method())) {
+                throw new AssertionError("index mutation contract differs");
+            }
         }
         @SuppressWarnings("unchecked")
         Map<String, Object> resource = (Map<String, Object>) root.get("resource_path");
@@ -60,6 +147,45 @@ public final class ClientContractTest {
         if (endpoint.requiresIdempotency()) {
             throw new AssertionError("memory search unexpectedly requires idempotency");
         }
+        endpoint = Endpoint.recordMemoryFeedback();
+        equal("POST", endpoint.method(), "memory feedback write method");
+        equal("/v1/memory-feedback", endpoint.pathAndQuery(), "memory feedback write path");
+        if (!endpoint.requiresIdempotency()) {
+            throw new AssertionError("memory feedback write omitted idempotency");
+        }
+        endpoint = Endpoint.recordReviewedMemoryFeedback();
+        equal("/v1/memory-feedback/reviewed", endpoint.pathAndQuery(), "reviewed memory feedback path");
+        endpoint = Endpoint.searchMemoryFeedback();
+        equal("/v1/memory-feedback/search", endpoint.pathAndQuery(), "memory feedback search path");
+        endpoint = Endpoint.getMemoryFeedback("feedback/a?b");
+        equal("GET", endpoint.method(), "memory feedback point method");
+        equal("/v1/memory-feedback/feedback%2Fa%3Fb", endpoint.pathAndQuery(), "memory feedback point path");
+        endpoint = Endpoint.adjudicateMemoryFeedback("feedback/a?b");
+        equal("POST", endpoint.method(), "memory feedback adjudication method");
+        equal("/v1/memory-feedback/feedback%2Fa%3Fb/adjudications",
+                endpoint.pathAndQuery(), "memory feedback adjudication path");
+        if (!endpoint.requiresIdempotency()) {
+            throw new AssertionError("memory feedback adjudication omitted idempotency");
+        }
+        endpoint = Endpoint.getMemoryFeedbackAdjudication("feedback/a?b");
+        equal("GET", endpoint.method(), "memory feedback adjudication current method");
+        equal("/v1/memory-feedback/feedback%2Fa%3Fb/adjudication",
+                endpoint.pathAndQuery(), "memory feedback adjudication current path");
+        endpoint = Endpoint.searchMemoryFeedbackAdjudications("feedback/a?b");
+        equal("POST", endpoint.method(), "memory feedback adjudication history method");
+        equal("/v1/memory-feedback/feedback%2Fa%3Fb/adjudications/search",
+                endpoint.pathAndQuery(), "memory feedback adjudication history path");
+        if (endpoint.requiresIdempotency()) {
+            throw new AssertionError("memory feedback adjudication history requires idempotency");
+        }
+        endpoint = Endpoint.consolidateMemory();
+        equal("/v1/memory-consolidations", endpoint.pathAndQuery(), "memory consolidation path");
+        if (!endpoint.requiresIdempotency()) {
+            throw new AssertionError("memory consolidation omitted idempotency");
+        }
+        endpoint = Endpoint.getMemoryConsolidation("proof/a?b");
+        equal("GET", endpoint.method(), "memory consolidation point method");
+        equal("/v1/memory-consolidations/proof%2Fa%3Fb", endpoint.pathAndQuery(), "memory consolidation point path");
         @SuppressWarnings("unchecked")
         Map<String, Object> claimBatch = (Map<String, Object>) root.get("claim_batch_transition_path");
         endpoint = Endpoint.batchTransitionClaims();
@@ -142,7 +268,11 @@ public final class ClientContractTest {
             }
         });
         ClientConfig config = ClientConfig.builder("https://db.example", "secret-token").build();
-        ClientConfig.builder("https://db.example", "密钥值").build();
+        expectClientKind(ClientException.Kind.CONFIGURATION, new CheckedAction() {
+            @Override public void run() throws Exception {
+                ClientConfig.builder("https://db.example", "token密钥123").build();
+            }
+        });
         CogniviumClient client = new CogniviumClient(config);
         if (config.toString().contains("secret-token") || client.toString().contains("secret-token")) {
             throw new AssertionError("token leaked from toString");
@@ -297,6 +427,14 @@ public final class ClientContractTest {
 
     private static String repeat(char value, int count) {
         StringBuilder output = new StringBuilder(count);
+        for (int index = 0; index < count; index++) {
+            output.append(value);
+        }
+        return output.toString();
+    }
+
+    private static String repeat(String value, int count) {
+        StringBuilder output = new StringBuilder(value.length() * count);
         for (int index = 0; index < count; index++) {
             output.append(value);
         }

@@ -3,11 +3,14 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+use base64::{Engine as _, engine::general_purpose::STANDARD_NO_PAD};
 use cognivium_common::Deadline;
+use cognivium_hook_ir::{HookTrustSnapshotV2, TrustHead, TrustLineage, TrustedKey, TrustedKeys};
 use cognivium_replication_api::{LineageId, SourceId};
 use cogniviumdb::engine::{Database, DatabaseConfig, ReplicationExportEncoding};
 use cogniviumdb::model::{EvidenceInput, ObservationInput, TypedValue};
 use cogniviumdb::{ReplicationExportRequest, ReplicationSourceEnableRequest};
+use ring::signature::{Ed25519KeyPair, KeyPair};
 
 fn persistent_parent() -> PathBuf {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("target-test-data");
@@ -54,6 +57,13 @@ fn success_json(output: Output) -> serde_json::Value {
     serde_json::from_slice(&output.stdout).unwrap()
 }
 
+fn private(path: &Path, bytes: &[u8]) {
+    use std::os::unix::fs::PermissionsExt;
+
+    fs::write(path, bytes).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+}
+
 #[test]
 fn v2_backup_seed_package_install_verify_promotion_and_replay_are_process_safe() {
     let temporary = tempfile::Builder::new()
@@ -63,7 +73,46 @@ fn v2_backup_seed_package_install_verify_promotion_and_replay_are_process_safe()
     let source_path = temporary.path().join("source");
     let backup_path = temporary.path().join("backup");
     let replica_path = temporary.path().join("replica");
-    let source = Database::open(DatabaseConfig::new(&source_path)).unwrap();
+    let trust_path = temporary.path().join("hook-trust.json");
+    let key = Ed25519KeyPair::from_seed_unchecked(&[109; 32]).unwrap();
+    let roots = TrustedKeys::from_operator_roots([TrustedKey {
+        tenant: "tenant".into(),
+        key_id: "root-key".into(),
+        public_key: key.public_key().as_ref().try_into().unwrap(),
+    }])
+    .unwrap();
+    let snapshot = HookTrustSnapshotV2::new(
+        roots.clone(),
+        [TrustLineage::new(
+            "tenant",
+            "root-key",
+            vec![TrustHead::genesis("root-key")],
+            &roots,
+        )
+        .unwrap()],
+    )
+    .unwrap();
+    private(
+        &trust_path,
+        serde_json::json!({
+            "format":"cognivium.hook-trust.v2",
+            "roots":[{
+                "tenant":"tenant",
+                "key_id":"root-key",
+                "public_key_base64":STANDARD_NO_PAD.encode(key.public_key().as_ref())
+            }],
+            "lineages":[{
+                "tenant":"tenant",
+                "genesis_key_id":"root-key",
+                "accepted_heads":[{"generation":0,"active_key_id":"root-key"}]
+            }]
+        })
+        .to_string()
+        .as_bytes(),
+    );
+    let mut source_config = DatabaseConfig::new(&source_path);
+    source_config.hook_trust_snapshot = Some(snapshot.clone());
+    let source = Database::open(source_config).unwrap();
     source.ingest("tenant", "seed", observation(1)).unwrap();
     source.backup(&backup_path).unwrap();
     source
@@ -106,6 +155,23 @@ fn v2_backup_seed_package_install_verify_promotion_and_replay_are_process_safe()
         .unwrap();
     drop(source);
 
+    let missing_trust_replica = temporary.path().join("missing-trust-replica");
+    let missing_trust = run(&[
+        "seed",
+        "--replica-root",
+        missing_trust_replica.to_str().unwrap(),
+        "--backup",
+        backup_path.to_str().unwrap(),
+        "--lineage",
+        "replica-admin-lineage",
+        "--source",
+        "replica-admin-source",
+        "--term",
+        "1",
+    ]);
+    assert!(!missing_trust.status.success());
+    assert!(!missing_trust_replica.exists());
+
     let seed = success_json(run(&[
         "seed",
         "--replica-root",
@@ -124,11 +190,13 @@ fn v2_backup_seed_package_install_verify_promotion_and_replay_are_process_safe()
         "1",
         "--generation-merkle-leaf-bytes",
         "65536",
+        "--hook-trust-file",
+        trust_path.to_str().unwrap(),
     ]));
     assert_eq!(seed["schema_version"], 1);
     assert_eq!(seed["operation"], "seed");
     assert_eq!(seed["receipt"]["installed_head"], 1);
-    assert_eq!(seed["receipt"]["generation"]["format_version"], 2);
+    assert_eq!(seed["receipt"]["generation"]["format_version"], 4);
     assert!(
         seed["receipt"]["generation"]["integrity_file_count"]
             .as_u64()
@@ -153,13 +221,15 @@ fn v2_backup_seed_package_install_verify_promotion_and_replay_are_process_safe()
         "1",
         "--generation-merkle-leaf-bytes",
         "65536",
+        "--hook-trust-file",
+        trust_path.to_str().unwrap(),
     ];
     let installed = success_json(run(&install_arguments));
     assert_eq!(installed["operation"], "install");
     assert_eq!(installed["receipt"]["previous_head"], 1);
     assert_eq!(installed["receipt"]["installed_head"], 2);
     assert_eq!(installed["receipt"]["packages"], 1);
-    assert_eq!(installed["receipt"]["generation"]["format_version"], 2);
+    assert_eq!(installed["receipt"]["generation"]["format_version"], 4);
 
     let verified = success_json(run(&[
         "verify",
@@ -171,6 +241,8 @@ fn v2_backup_seed_package_install_verify_promotion_and_replay_are_process_safe()
         "1",
         "--generation-merkle-leaf-bytes",
         "65536",
+        "--hook-trust-file",
+        trust_path.to_str().unwrap(),
     ]));
     assert_eq!(verified["operation"], "verify");
     assert_eq!(verified["receipt"]["verified_head"], 2);
@@ -220,13 +292,17 @@ fn v2_backup_seed_package_install_verify_promotion_and_replay_are_process_safe()
         "1",
         "--generation-merkle-leaf-bytes",
         "65536",
+        "--hook-trust-file",
+        trust_path.to_str().unwrap(),
     ]));
     assert_eq!(promotion["operation"], "promote");
     assert_eq!(promotion["receipt"]["promoted_head"], 2);
     assert_eq!(promotion["receipt"]["next_term"], 1);
     assert_eq!(promotion["receipt"]["fence_token"], 7);
 
-    let promoted = Database::open(DatabaseConfig::new(&promoted_path)).unwrap();
+    let mut promoted_config = DatabaseConfig::new(&promoted_path);
+    promoted_config.hook_trust_snapshot = Some(snapshot);
+    let promoted = Database::open(promoted_config).unwrap();
     assert_eq!(
         promoted
             .replication_source_status()
@@ -267,6 +343,8 @@ fn v2_backup_seed_package_install_verify_promotion_and_replay_are_process_safe()
         "replica-admin-promoted-source",
         "--term",
         "1",
+        "--hook-trust-file",
+        trust_path.to_str().unwrap(),
     ]));
     assert_eq!(promoted_replica_seed["receipt"]["installed_head"], 2);
 
@@ -278,6 +356,8 @@ fn v2_backup_seed_package_install_verify_promotion_and_replay_are_process_safe()
         package_spool.to_str().unwrap(),
         "--target-head",
         "3",
+        "--hook-trust-file",
+        trust_path.to_str().unwrap(),
     ]);
     assert!(!rejected_old_lineage.status.success());
     assert!(
@@ -292,6 +372,8 @@ fn v2_backup_seed_package_install_verify_promotion_and_replay_are_process_safe()
         promoted_path.join("replication").to_str().unwrap(),
         "--target-head",
         "3",
+        "--hook-trust-file",
+        trust_path.to_str().unwrap(),
     ]));
     assert_eq!(new_lineage["receipt"]["installed_head"], 3);
 }

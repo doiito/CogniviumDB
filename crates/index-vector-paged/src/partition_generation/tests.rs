@@ -737,6 +737,38 @@ fn persistent_generation_publishes_six_verified_finals_and_cleans_scratch() {
 }
 
 #[test]
+fn encrypted_workspace_publishes_and_reopens_real_partition_generation() {
+    let (fp32, quantized) = records();
+    let producer = GenerationProducer::new(fp32, quantized);
+    let plan = producer.plan.clone();
+    let manifest_seed = seed(2);
+    let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let store = crate::encrypted_test_support::store(root.path());
+    let published = store
+        .publish_workspace(manifest_seed.clone(), Box::new(producer))
+        .unwrap();
+    assert_eq!(published.publication.logical_body().files.len(), 6);
+    assert_eq!(published.workspace.final_write_calls, 6);
+    assert_eq!(
+        published.workspace.scratch_write_calls,
+        published.workspace.scratch_remove_calls
+    );
+    let outer = published.publication.encrypted_manifest_digest().clone();
+    let receipt = published
+        .output
+        .into_receipt::<PartitionedGenerationReceipt>()
+        .unwrap();
+    assert_eq!(receipt.directory_summary.entry_count, 4);
+    assert!(receipt.scratch_peak_bytes <= plan.workspace.maximum_scratch_bytes);
+    let snapshot = store.open_range(&manifest_seed.key, &outer).unwrap();
+    assert_eq!(snapshot.files.len(), 6);
+    for file in snapshot.files.values() {
+        let mut first = [0_u8; 1];
+        file.source.read_exact_at(0, &mut first).unwrap();
+    }
+}
+
+#[test]
 fn published_six_file_snapshot_proves_full_artifact_semantics() {
     let model = TestModel::new();
     let (fp32, quantized) = assigned_records(&model);
@@ -1177,8 +1209,12 @@ fn provider_reopens_six_file_generation_before_serving_queries() {
     assert_eq!(scrub.checked_entries, 96);
 }
 
-#[test]
-fn six_file_partition_query_matches_exact_fp32_oracle_and_is_tenant_isolated() {
+fn partition_query_fixture() -> (
+    tempfile::TempDir,
+    PartitionBaseQueryKernel,
+    Vec<PartitionDataRecord>,
+    PartitionDataPageIdentity,
+) {
     let model = TestModel::new();
     let (fp32, quantized) = assigned_records(&model);
     let oracle_records = fp32.clone();
@@ -1244,6 +1280,80 @@ fn six_file_partition_query_matches_exact_fp32_oracle_and_is_tenant_isolated() {
         VectorMetricSpec::canonical(VectorMetric::L2),
     )
     .unwrap();
+    (root, kernel, oracle_records, fp32_page)
+}
+
+#[test]
+fn owned_rerank_retains_original_ids_and_matches_six_file_scores_and_io_plan() {
+    let (_root, kernel, oracle, _) = partition_query_fixture();
+    let tenant = TenantId::parse("tenant-0").unwrap();
+    let query = test_vector(100, 256);
+    let ids = oracle
+        .iter()
+        .rev()
+        .filter(|r| r.key.tenant == tenant)
+        .map(|r| r.key.resource_id.clone())
+        .collect::<Vec<_>>();
+    assert_eq!(ids.len(), 32);
+    let addresses = ids
+        .iter()
+        .map(|id| (id.as_str().to_owned(), id.as_str().as_ptr()))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    let retry = ids.clone();
+    let deadline = Deadline::after(Duration::from_secs(30));
+    let mut budget = ResourceBudget::new(1_000_000, 1 << 30, deadline);
+    let direct = kernel
+        .rerank_candidates(&tenant, &query, ids, 32, &mut budget)
+        .unwrap();
+    let charged = (1_u64 << 30) - budget.remaining_io_bytes();
+    assert_eq!(direct.values.len(), 32);
+    assert_eq!(direct.approximate_candidates, 32);
+    assert!(charged >= direct.fp32_page_bytes && direct.fp32_page_reads > 0);
+    let mut budget = ResourceBudget::new(1_000_000, 1 << 30, deadline);
+    let scanned = kernel
+        .search(&tenant, &query, 8, 32, 32, &mut budget)
+        .unwrap();
+    assert_eq!(direct.fp32_page_reads, scanned.fp32_page_reads);
+    assert_eq!(direct.fp32_page_bytes, scanned.fp32_page_bytes);
+    assert_eq!(direct.values.len(), scanned.values.len());
+    for (actual, expected) in direct.values.iter().zip(&scanned.values) {
+        assert_eq!(actual.id, expected.id);
+        assert_eq!(actual.id.as_str().as_ptr(), addresses[actual.id.as_str()]);
+        assert_eq!(actual.score.to_bits(), expected.score.to_bits());
+    }
+    eprintln!(
+        "retained_ids=32 route_and_page_bytes={charged} fp32_bytes={} fp32_pages={}",
+        direct.fp32_page_bytes, direct.fp32_page_reads
+    );
+    let mut short = ResourceBudget::new(1_000_000, charged - 1, deadline);
+    assert_eq!(
+        kernel
+            .rerank_candidates(&tenant, &query, retry.clone(), 32, &mut short)
+            .unwrap_err()
+            .code,
+        "BUDGET_EXCEEDED"
+    );
+    assert_eq!(short.remaining_io_bytes(), direct.fp32_page_bytes - 1);
+    let foreign = oracle.iter().find(|r| r.key.tenant != tenant).unwrap();
+    for bad in [
+        vec![retry[0].clone(), retry[0].clone()],
+        vec![foreign.key.resource_id.clone()],
+        vec![ResourceId::parse("resource-missing").unwrap()],
+    ] {
+        let mut budget = ResourceBudget::new(1_000_000, 1 << 30, deadline);
+        assert_eq!(
+            kernel
+                .rerank_candidates(&tenant, &query, bad, 1, &mut budget)
+                .unwrap_err()
+                .code,
+            "PAGED_VECTOR_PARTITION_QUERY_CORRUPT"
+        );
+    }
+}
+
+#[test]
+fn six_file_partition_query_matches_exact_fp32_oracle_and_is_tenant_isolated() {
+    let (_root, kernel, oracle_records, fp32_page) = partition_query_fixture();
     assert!(kernel.memory(8, 32).unwrap().peak_bytes > 0);
 
     let tenant = TenantId::parse("tenant-0").unwrap();

@@ -251,3 +251,6 @@ fn clone_plan<'a>(mut rows: impl Iterator<Item = &'a Mutation>, count: usize) ->
             .ok_or_else(plan_error)
     })
 }
+
+#[cfg(test)]
+mod tests;

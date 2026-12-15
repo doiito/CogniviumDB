@@ -154,6 +154,131 @@ def test_sync_client_headers_bounds_close_and_redaction() -> None:
         Client(_config(), transport=FakeSyncTransport([])).query({"value": float("nan")})
 
 
+def test_encrypted_index_surface_preserves_paths_u64_and_idempotency() -> None:
+    maximum = (1 << 64) - 1
+    responses = [_json_response({"generation": maximum}) for _ in range(6)]
+    transport = FakeSyncTransport(responses)
+    client = Client(_config(), transport=transport)
+    assert (
+        client.build_index_generation(
+            {"index_id": "claim-fulltext", "provider": "builtin.bm25.paged", "config": {}},
+            idempotency_key="build-key",
+        )["generation"]
+        == maximum
+    )
+    assert client.active_index_generation("claim/fulltext")["generation"] == maximum
+    assert client.index_generation("claim-fulltext", maximum)["generation"] == maximum
+    assert (
+        client.activate_index_generation(
+            "claim-fulltext", {"generation": maximum}, idempotency_key="activate-key"
+        )["generation"]
+        == maximum
+    )
+    assert (
+        client.rollback_index_generation(
+            "claim-fulltext",
+            {"target_generation": maximum - 1, "expected_active_generation": maximum},
+            idempotency_key="rollback-key",
+        )["generation"]
+        == maximum
+    )
+    assert (
+        client.reclaim_index_generations(
+            "claim-fulltext", {"max_reclaims": 1}, idempotency_key="reclaim-key"
+        )["generation"]
+        == maximum
+    )
+    paths = [request.url.removeprefix("http://127.0.0.1:8080") for request in transport.requests]
+    assert paths == [
+        "/v1/indexes/generations",
+        "/v1/indexes/claim%2Ffulltext/active-generation",
+        "/v1/indexes/claim-fulltext/generations/18446744073709551615",
+        "/v1/indexes/claim-fulltext/activate",
+        "/v1/indexes/claim-fulltext/rollback",
+        "/v1/indexes/claim-fulltext/reclaim",
+    ]
+    assert [request.headers.get("idempotency-key") for request in transport.requests] == [
+        "build-key",
+        None,
+        None,
+        "activate-key",
+        "rollback-key",
+        "reclaim-key",
+    ]
+    with pytest.raises(InvalidRequestError):
+        client.index_generation("claim-fulltext", 0)
+    with pytest.raises(InvalidRequestError):
+        client.active_index_generation("bad\nindex")
+    assert len(transport.requests) == 6
+
+
+def test_async_encrypted_index_surface_uses_same_endpoint_contract() -> None:
+    async def scenario() -> None:
+        transport = FakeAsyncTransport([_json_response({"state": "ready"})])
+        async with AsyncClient(_config(), transport=transport) as client:
+            response = await client.build_index_generation(
+                {"index_id": "claim-fulltext", "provider": "builtin.bm25.paged"},
+                idempotency_key="async-build",
+            )
+            assert response["state"] == "ready"
+        assert transport.requests[0].url.endswith("/v1/indexes/generations")
+        assert transport.requests[0].headers["idempotency-key"] == "async-build"
+
+    asyncio.run(scenario())
+
+
+def test_governance_credentials_share_bounds_and_fail_before_transport() -> None:
+    maximum = "a" * (16 * 1024)
+    transport = FakeSyncTransport([_json_response({"held": True})])
+    client = Client(
+        ClientConfig(
+            "http://127.0.0.1:8080",
+            maximum,
+            allow_insecure_loopback=True,
+        ),
+        transport=transport,
+    )
+    assert client.establish_deletion_hold("deletion:1:a", maximum, {"reason": "legal"}) == {
+        "held": True
+    }
+    sent = transport.requests[0]
+    assert sent.headers["authorization"] == f"Bearer {maximum}"
+    assert sent.headers["x-cognivium-approval-authorization"] == f"Bearer {maximum}"
+    assert maximum not in repr(sent)
+
+    rejected = FakeSyncTransport([])
+    invalid = Client(_config(), transport=rejected)
+    with pytest.raises(InvalidRequestError, match="portable alphabet"):
+        invalid.release_deletion_hold("deletion:1:a", "approval=token", {"reason": "done"})
+    assert rejected.requests == []
+
+
+def test_async_governance_helper_uses_the_same_private_header() -> None:
+    async def scenario() -> None:
+        transport = FakeAsyncTransport([_json_response({"held": False})])
+        client = AsyncClient(_config(), transport=transport)
+        value = await client.release_deletion_hold(
+            "deletion:1:a", "approval-token", {"reason": "done"}
+        )
+        assert value == {"held": False}
+        assert (
+            transport.requests[0].headers["x-cognivium-approval-authorization"]
+            == "Bearer approval-token"
+        )
+
+    asyncio.run(scenario())
+
+
+def test_deletion_record_helper_is_a_plain_authenticated_read() -> None:
+    transport = FakeSyncTransport([_json_response({"revision": 7, "hold": None})])
+    client = Client(_config(), transport=transport)
+    assert client.get_deletion_record("deletion:1:a") == {"revision": 7, "hold": None}
+    sent = transport.requests[0]
+    assert sent.method == "GET"
+    assert sent.url.endswith("/v1/resources/deletions/deletion:1:a")
+    assert "x-cognivium-approval-authorization" not in sent.headers
+
+
 def test_memory_ttl_reaper_sends_a_required_idempotency_key() -> None:
     transport = FakeSyncTransport(
         [

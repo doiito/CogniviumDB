@@ -114,3 +114,6 @@ fn overflow() -> StableError {
         "payload page allocation plan exceeds address space",
     )
 }
+
+#[cfg(test)]
+mod tests;

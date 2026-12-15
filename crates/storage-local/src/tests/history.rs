@@ -1,6 +1,8 @@
 use super::*;
 use cognivium_storage_api::HistoryMutation;
 
+mod reconciliation;
+
 fn entry(id: &str, seq: u64, value: &[u8]) -> Result<HistoryMutation> {
     Ok(HistoryMutation {
         commit_seq: CommitSeq(seq),
@@ -12,6 +14,54 @@ fn entry(id: &str, seq: u64, value: &[u8]) -> Result<HistoryMutation> {
             payload: value.to_vec(),
         },
     })
+}
+
+#[test]
+fn expired_history_deadline_while_old_rows_remain_never_switches_the_manifest() {
+    let directory = tempfile::tempdir().unwrap();
+    let config = LocalStorageConfig {
+        base_segment_target_rows: 1,
+        ..Default::default()
+    };
+    let storage = LocalStorage::open_with_config(directory.path(), config).unwrap();
+    let id = ResourceId::parse("z").unwrap();
+    publish(&storage, 1, &id, "history", MutationOperation::Put, b"old");
+    storage.checkpoint(CommitSeq(1)).unwrap();
+    let manifest = directory.path().join("base/MANIFEST.json");
+    let original = fs::read(&manifest).unwrap();
+    let deadline = cognivium_common::Deadline::after(std::time::Duration::from_millis(200));
+    let mut stage = 0;
+    let history = std::iter::from_fn(|| {
+        stage += 1;
+        match stage {
+            1 => Some(entry("a", 1, b"added")),
+            _ => {
+                std::thread::sleep(std::time::Duration::from_millis(250));
+                None
+            }
+        }
+    });
+    let error = storage
+        .augment_history_with_deadline(CommitSeq(1), history, deadline)
+        .unwrap_err();
+    assert_eq!(error.code, "DEADLINE_EXCEEDED");
+    assert_eq!(fs::read(&manifest).unwrap(), original);
+    assert!(
+        storage
+            .snapshot(CommitSeq(1))
+            .unwrap()
+            .get(&ResourceId::parse("a").unwrap())
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        storage.snapshot(CommitSeq(1)).unwrap().get(&id).unwrap(),
+        Some(b"old".to_vec())
+    );
+    drop(storage);
+    let reopened = LocalStorage::open(directory.path()).unwrap();
+    assert_eq!(reopened.head().unwrap(), CommitSeq(1));
+    assert_eq!(fs::read(manifest).unwrap(), original);
 }
 
 #[test]

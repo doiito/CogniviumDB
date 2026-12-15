@@ -19,6 +19,54 @@ fn working(id: &str, expires_at: i64, expected_version: Option<u64>) -> MemoryWr
 }
 
 #[test]
+fn ttl_plan_memory_exact_boundary_is_retryable_and_refunded() {
+    let state = State::default();
+    let request = MemoryTtlReapRequest {
+        cutoff: Some(BUSINESS_EPOCH_MILLIS),
+        max_items: 2,
+        ..MemoryTtlReapRequest::default()
+    };
+    let required = memory_ttl::ttl_plan_memory_upper_bytes(request.max_items).unwrap();
+    assert!(required > 1);
+
+    let insufficient = cognivium_common::SharedMemoryBudget::new(required - 1);
+    let error = memory_ttl::plan_expired_memory_reap(
+        &state,
+        "tenant-a",
+        "ttl-plan-boundary",
+        &request,
+        BUSINESS_EPOCH_MILLIS,
+        cognivium_common::Deadline::after(std::time::Duration::from_secs(1)),
+        Some(&insufficient),
+    )
+    .err()
+    .expect("one byte below the planning bound must reject");
+    assert!(matches!(
+        error,
+        Error::Backpressure { ref code, .. } if code == "MEMORY_TTL_PLAN_MEMORY"
+    ));
+    assert_eq!(insufficient.usage().used, 0);
+
+    let exact = cognivium_common::SharedMemoryBudget::new(required);
+    let plan = memory_ttl::plan_expired_memory_reap(
+        &state,
+        "tenant-a",
+        "ttl-plan-boundary",
+        &request,
+        BUSINESS_EPOCH_MILLIS,
+        cognivium_common::Deadline::after(std::time::Duration::from_secs(1)),
+        Some(&exact),
+    )
+    .unwrap();
+    assert!(exact.usage().used > 0);
+    assert!(exact.usage().used < required);
+    assert_eq!(exact.usage().peak, required);
+    assert_eq!(state.commit_seq, 0);
+    drop(plan);
+    assert_eq!(exact.usage().used, 0);
+}
+
+#[test]
 fn ttl_reaper_pages_in_stable_order_is_tenant_scoped_and_recovers() {
     let clock = test_clock::ClockGuard::install(BUSINESS_EPOCH_MILLIS);
     let directory = tempfile::tempdir().unwrap();
@@ -388,6 +436,7 @@ fn concurrent_ttl_workers_commit_exactly_one_tombstone() {
                     &MemoryTtlReapRequest {
                         cutoff: Some(expiry),
                         max_items: 1,
+                        deadline_ms: 60_000,
                         ..MemoryTtlReapRequest::default()
                     },
                 )
@@ -449,6 +498,10 @@ fn empty_batch_commits_once_replays_exactly_and_rejects_request_drift() {
     assert_eq!(first.last_commit_seq, Some(1));
     assert!(first.next_after.is_none());
     assert!(!first.idempotent_replay);
+    let legacy = db.test_integration_record(first.commit_seq).unwrap();
+    assert_eq!(legacy.format_version, 1);
+    assert!(legacy.outbox.as_ref().unwrap().hook.is_none());
+    assert!(legacy.supported_format_pair());
 
     let replay = db
         .reap_expired_memories("tenant-a", "ttl-empty", &request)

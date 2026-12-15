@@ -3,6 +3,8 @@ use super::*;
 use authorization::{PointAuthorization, ResourcePointRead};
 use cognivium_policy::ObjectKind;
 mod body;
+#[cfg(test)]
+mod tests;
 
 pub(super) async fn get_resource(
     State(state): State<AppState>,

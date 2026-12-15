@@ -69,12 +69,15 @@ fn batch_transition_projects_one_bounded_delta_against_after_authority() {
     let head = CommitSeq(transitioned.commit_seq);
     let authority = AuthorityRepository::capture_authority(&db.storage, head.0, head.0).unwrap();
     let mut projected = None;
+    let deadline = Deadline::after(Duration::from_secs(5));
+    let mut evidence_work = ResourceBudget::new(1, 1024 * 1024, deadline);
     authority
         .visit_durable_records(
             CommitSeq(head.0 - 1),
             head,
             1,
-            Deadline::after(Duration::from_secs(5)),
+            db.resource_governor.retained_memory(),
+            deadline,
             &mut |record| {
                 let before = AuthorityRepository::capture_authority(
                     &db.storage,
@@ -91,6 +94,15 @@ fn batch_transition_projects_one_bounded_delta_against_after_authority() {
                     before.as_ref(),
                     after.as_ref(),
                     2,
+                    &mut crate::engine::authority::EvidencePointRead {
+                        memory: db.resource_governor.retained_memory(),
+                        maximum_payload_bytes: db
+                            .resource_governor
+                            .retained_memory()
+                            .available_bytes(),
+                        deadline: Some(deadline),
+                        work: &mut evidence_work,
+                    },
                 )?);
                 Ok(())
             },
@@ -384,6 +396,7 @@ fn historical_authority_stream_and_downstream_failure_fail_closed() {
             CommitSeq(0),
             CommitSeq(1),
             1,
+            db.resource_governor.retained_memory(),
             Deadline::after(Duration::from_secs(5)),
             &mut |_| Ok(()),
         )
@@ -509,12 +522,15 @@ fn durable_delta_projection_is_exact_and_prefix_retry_is_lineage_checked() {
     let head = CommitSeq(6);
     let fixed = AuthorityRepository::capture_authority(&db.storage, head.0, head.0).unwrap();
     let mut batches = Vec::new();
+    let deadline = Deadline::after(Duration::from_secs(5));
+    let mut evidence_work = ResourceBudget::new(3, 1024 * 1024, deadline);
     fixed
         .visit_durable_records(
             CommitSeq(3),
             head,
             2,
-            Deadline::after(Duration::from_secs(5)),
+            db.resource_governor.retained_memory(),
+            deadline,
             &mut |record| {
                 let before = AuthorityRepository::capture_authority(
                     &db.storage,
@@ -531,6 +547,15 @@ fn durable_delta_projection_is_exact_and_prefix_retry_is_lineage_checked() {
                     before.as_ref(),
                     after.as_ref(),
                     32,
+                    &mut crate::engine::authority::EvidencePointRead {
+                        memory: db.resource_governor.retained_memory(),
+                        maximum_payload_bytes: db
+                            .resource_governor
+                            .retained_memory()
+                            .available_bytes(),
+                        deadline: Some(deadline),
+                        work: &mut evidence_work,
+                    },
                 )?);
                 Ok(())
             },
@@ -656,13 +681,26 @@ fn durable_delta_projection_is_exact_and_prefix_retry_is_lineage_checked() {
     assert_eq!(wrong.watermark(), CommitSeq(3));
 
     let tiny_memory = SharedMemoryBudget::new(1);
-    let tiny = RetentionDeltaStore::new(CommitSeq(3), delta_config, &tiny_memory).unwrap();
+    // The publication coordinator is now paid before allocating its Arc.
+    // Preserve the original one-byte cap: refusal precedes catch-up itself.
+    assert_eq!(
+        RetentionDeltaStore::new(CommitSeq(3), delta_config, &tiny_memory)
+            .unwrap_err()
+            .code,
+        "MEMORY_BUDGET_EXCEEDED"
+    );
+    assert_eq!(tiny_memory.usage().used, 0);
+    // Keep the original catch-up pressure boundary as well: a fully paid store
+    // with just one byte left must reject scratch before advancing its root.
+    let pressured = RetentionDeltaStore::new(CommitSeq(3), delta_config, &memory).unwrap();
+    let baseline = memory.usage().used;
+    let pressure = memory.reserve(memory.available_bytes() - 1).unwrap();
     let mut tiny_budget = ResourceBudget::new(1_000, 0, Deadline::after(Duration::from_secs(5)));
     assert!(matches!(
         catch_up_retention_delta(
             &db.storage,
-            &tiny,
-            &tiny_memory,
+            &pressured,
+            &memory,
             &base_authority,
             head,
             catch_up_config,
@@ -671,6 +709,7 @@ fn durable_delta_projection_is_exact_and_prefix_retry_is_lineage_checked() {
         ),
         Err(crate::Error::Backpressure { .. })
     ));
-    assert_eq!(tiny.watermark(), CommitSeq(3));
-    assert_eq!(tiny_memory.usage().used, 0);
+    assert_eq!(pressured.watermark(), CommitSeq(3));
+    drop(pressure);
+    assert_eq!(memory.usage().used, baseline);
 }

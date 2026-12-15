@@ -1145,3 +1145,88 @@ fn empty_generation_publishes_reopens_and_returns_no_candidates() {
         .unwrap();
     assert!(result.ids.is_empty());
 }
+
+#[test]
+fn eager_bm25_diverse_chinese_build_is_governed_and_planning_is_pre_admitted() {
+    use cognivium_common::{Result, SharedMemoryBudget};
+    use cognivium_index_api::memory::IndexMemoryEstimate;
+    use cognivium_index_api::{AnalyzedToken, Analyzer, AnalyzerOutputShape};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(Debug)]
+    struct ShapeProbe {
+        inner: UnicodeAnalyzer,
+        scans: Arc<AtomicUsize>,
+    }
+    impl Analyzer for ShapeProbe {
+        fn analyzer_id(&self) -> ProviderId {
+            self.inner.analyzer_id()
+        }
+        fn version(&self) -> FormatVersion {
+            self.inner.version()
+        }
+        fn config_digest(&self) -> Digest {
+            self.inner.config_digest()
+        }
+        fn analyze(&self, text: &str) -> Result<Vec<AnalyzedToken>> {
+            self.inner.analyze(text)
+        }
+        fn analyze_memory(&self, text: &str) -> Result<IndexMemoryEstimate> {
+            self.inner.analyze_memory(text)
+        }
+        fn analyze_output_shape(&self, text: &str) -> Result<AnalyzerOutputShape> {
+            self.scans.fetch_add(1, Ordering::SeqCst);
+            self.inner.analyze_output_shape(text)
+        }
+        fn output_shape_memory_bound(&self) -> Result<IndexMemoryEstimate> {
+            self.inner.output_shape_memory_bound()
+        }
+    }
+    let registry = Arc::new(AnalyzerRegistry::default());
+    let scans = Arc::new(AtomicUsize::new(0));
+    registry
+        .register(Arc::new(ShapeProbe {
+            inner: UnicodeAnalyzer::standard(
+                ProviderId::parse("builtin.analyzer.unicode").unwrap(),
+            )
+            .unwrap(),
+            scans: scans.clone(),
+        }))
+        .unwrap();
+    let eager = Bm25IndexProvider::new(ProviderId::parse("builtin.bm25").unwrap(), registry);
+    let normalized = eager.normalize_config(b"{}").unwrap();
+    let (_, _, mut descriptor) = provider(PagedFullTextCompression::Raw);
+    descriptor.provider = eager.provider_id();
+    descriptor.capabilities = eager.capabilities();
+    descriptor.config_digest = eager.validate(&normalized).unwrap();
+    let text: String = (0..288)
+        .map(|i| char::from_u32(0x4e00 + i).unwrap())
+        .collect();
+    let values = [delta(1, "tenant-a", "distinct", &text)];
+    let memory = SharedMemoryBudget::new(16 * 1024 * 1024);
+    let runtime = IndexMemoryRuntime::new(memory.clone());
+    let planning = eager
+        .build_planning_memory(&descriptor, &normalized, &values)
+        .unwrap()
+        .unwrap();
+    let charge = usize::try_from(planning.with_owner_overhead().unwrap().peak_bytes).unwrap();
+    let pressure = memory.reserve(memory.usage().limit - charge + 1).unwrap();
+    assert_eq!(
+        runtime
+            .build(&eager, descriptor.clone(), &normalized, &values)
+            .unwrap_err()
+            .code,
+        "INDEX_MEMORY"
+    );
+    assert_eq!(scans.load(Ordering::SeqCst), 0);
+    drop(pressure);
+    let result = runtime
+        .build(&eager, descriptor, &normalized, &values)
+        .unwrap();
+    assert!(scans.load(Ordering::SeqCst) > 0);
+    assert!(result.has_artifacts());
+    drop(result);
+    assert_eq!(memory.usage().used, 0);
+}
+
+mod posting_streaming;

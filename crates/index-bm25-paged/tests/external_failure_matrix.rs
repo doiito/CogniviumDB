@@ -170,6 +170,7 @@ struct FaultBuilder {
 impl ExternalIndexBuilder for FaultBuilder {
     fn build(
         self: Box<Self>,
+        watermark: cognivium_index_api::IndexWatermark,
         source: &mut dyn IndexDeltaSource,
         workspace: &mut dyn ArtifactBuildWorkspace,
     ) -> Result<ExternalIndexBuildOutput> {
@@ -178,7 +179,7 @@ impl ExternalIndexBuilder for FaultBuilder {
             inner: workspace,
             state,
         };
-        inner.build(source, &mut workspace)
+        inner.build(watermark, source, &mut workspace)
     }
 }
 

@@ -6,13 +6,30 @@ import { Client, ClientConfig, type JsonValue } from "../src/index.js";
 
 const baseUrl = process.env.COGNIVIUM_CLIENT_E2E_BASE_URL;
 const token = process.env.COGNIVIUM_CLIENT_E2E_TOKEN;
+const reviewerToken = process.env.COGNIVIUM_CLIENT_E2E_REVIEWER_TOKEN;
+const expectedSubject = process.env.COGNIVIUM_CLIENT_E2E_SUBJECT ?? "client-sdk-e2e";
 
 test("live production service contract", { skip: baseUrl === undefined || token === undefined }, async () => {
   assert.ok(baseUrl);
   assert.ok(token);
   const client = new Client(
-    new ClientConfig({ baseUrl, bearerToken: token, allowInsecureLoopback: baseUrl.startsWith("http://") }),
+    new ClientConfig({
+      baseUrl,
+      bearerToken: token,
+      allowInsecureLoopback: baseUrl.startsWith("http://"),
+      ...(process.env.COGNIVIUM_CLIENT_E2E_SERVER_CA_FILE === undefined
+        ? {} : { serverCaFile: process.env.COGNIVIUM_CLIENT_E2E_SERVER_CA_FILE }),
+      ...(process.env.COGNIVIUM_CLIENT_E2E_CLIENT_CERTIFICATE_FILE === undefined
+        ? {} : { clientCertificateFile: process.env.COGNIVIUM_CLIENT_E2E_CLIENT_CERTIFICATE_FILE }),
+      ...(process.env.COGNIVIUM_CLIENT_E2E_CLIENT_PRIVATE_KEY_FILE === undefined
+        ? {} : { clientPrivateKeyFile: process.env.COGNIVIUM_CLIENT_E2E_CLIENT_PRIVATE_KEY_FILE }),
+      ...(process.env.COGNIVIUM_CLIENT_E2E_SERVER_NAME === undefined
+        ? {} : { serverName: process.env.COGNIVIUM_CLIENT_E2E_SERVER_NAME }),
+    }),
   );
+  const audit = await client.queryAuditHistory({}, "tenant-client-e2e");
+  assert.deepEqual(audit.entries, []);
+  assert.equal(audit.nextAfterSeq, null);
   const committed = record(
     await client.ingest(
       {
@@ -80,7 +97,7 @@ test("live production service contract", { skip: baseUrl === undefined || token 
       idempotencyKey: "typescript-sdk-e2e-feedback-ordinary",
     });
   const ordinaryRecord = await client.getMemoryFeedback(ordinary.id);
-  assert.equal(ordinaryRecord.actorSubject, "client-sdk-e2e");
+  assert.equal(ordinaryRecord.actorSubject, expectedSubject);
   assert.equal(ordinaryRecord.authority, "authenticated");
   const reviewedRequest = {
     target: { target_type: "memory", memory_id: "sdk-typescript-memory-second", version: 1 },
@@ -92,7 +109,7 @@ test("live production service contract", { skip: baseUrl === undefined || token 
       idempotencyKey: "typescript-sdk-e2e-feedback-reviewed",
     });
   const reviewedRecord = await client.getMemoryFeedback(reviewed.id);
-  assert.equal(reviewedRecord.actorSubject, "client-sdk-e2e");
+  assert.equal(reviewedRecord.actorSubject, expectedSubject);
   assert.equal(reviewedRecord.authority, "reviewed");
   const searchedFeedback = await client.searchMemoryFeedback({ target: ordinaryRequest.target, limit: 10, deadline_ms: 1000 });
   assert.deepEqual(
@@ -134,6 +151,43 @@ test("live production service contract", { skip: baseUrl === undefined || token 
     derivedRecords[0]?.derivation?.consolidationId,
     consolidation.id,
   );
+  if (reviewerToken !== undefined) {
+    const reviewer = new Client(
+      new ClientConfig({
+        baseUrl,
+        bearerToken: reviewerToken,
+        allowInsecureLoopback: baseUrl.startsWith("http://"),
+        ...(process.env.COGNIVIUM_CLIENT_E2E_SERVER_CA_FILE === undefined
+          ? {} : { serverCaFile: process.env.COGNIVIUM_CLIENT_E2E_SERVER_CA_FILE }),
+        ...(process.env.COGNIVIUM_CLIENT_E2E_CLIENT_CERTIFICATE_FILE === undefined
+          ? {} : { clientCertificateFile: process.env.COGNIVIUM_CLIENT_E2E_CLIENT_CERTIFICATE_FILE }),
+        ...(process.env.COGNIVIUM_CLIENT_E2E_CLIENT_PRIVATE_KEY_FILE === undefined
+          ? {} : { clientPrivateKeyFile: process.env.COGNIVIUM_CLIENT_E2E_CLIENT_PRIVATE_KEY_FILE }),
+        ...(process.env.COGNIVIUM_CLIENT_E2E_SERVER_NAME === undefined
+          ? {} : { serverName: process.env.COGNIVIUM_CLIENT_E2E_SERVER_NAME }),
+      }),
+    );
+    const adjudication = await reviewer.adjudicateMemoryFeedback(
+      ordinary.id,
+      {
+        disposition: "invalidated",
+        expected_revision: 0,
+        expected_revision_commit_seq: ordinary.commitSeq,
+        reason: "TypeScript SDK independent review",
+        deadline_ms: 5000,
+      },
+      { idempotencyKey: "typescript-sdk-e2e-feedback-adjudication" },
+    );
+    reviewer.close();
+    const current = await client.getMemoryFeedbackAdjudication(ordinary.id);
+    assert.equal(current.adjudicationId, adjudication.id);
+    assert.equal(current.disposition, "invalidated");
+    const history = await client.searchMemoryFeedbackAdjudications(
+      ordinary.id,
+      { limit: 1, deadline_ms: 5000 },
+    );
+    assert.deepEqual(history.records.map((record) => record.id), [adjudication.id]);
+  }
   assert.ok(Array.isArray(await client.outbox({ limit: 10 })));
   const expiry = Date.now() + 5000;
   await client.upsertMemory({

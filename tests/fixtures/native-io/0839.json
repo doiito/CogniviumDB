@@ -1,0 +1,28 @@
+{
+  "members": [
+    {
+      "test": "engine::initialization::encrypted_bootstrap::index_runtime::root_retention::tests::missing_visible_and_foreign_root_proofs_refuse_before_original_wal_reservation"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::index_runtime::root_retention::tests::wrong_format_and_none_records_cannot_claim_some_root_authority"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::index_runtime::root_retention::tests::original_root_binding_exact_short_parent_and_cross_thread_unwind_refund"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::index_runtime::root_retention::tests::later_head_expiry_and_reserved_original_wal_refuse_root_binding"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::index_runtime::root_retention::tests::changed_bound_payload_and_unconsumed_tasks_never_publish_some"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::index_runtime::root_retention::tests::actual_some15_root_task_commits_prepared_storage_and_reopens_original_head"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::index_runtime::root_retention::tests::durable_some15_completes_original_tail_after_deadline_without_rechecking_old_head"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::index_runtime::root_retention::tests::unconsumed_or_foreign_durable_some_task_fences_and_authenticates_original_reopen"
+    }
+  ]
+}

@@ -232,6 +232,7 @@ impl ArtifactWorkspaceProducer for TestWorkspaceProducer {
 impl ExternalIndexBuilder for TestBuilder {
     fn build(
         self: Box<Self>,
+        watermark: IndexWatermark,
         source: &mut dyn IndexDeltaSource,
         workspace: &mut dyn ArtifactBuildWorkspace,
     ) -> Result<ExternalIndexBuildOutput> {
@@ -329,12 +330,7 @@ impl ExternalIndexBuilder for TestBuilder {
         if matches!(self.0, BuilderMode::BadReceipt) {
             receipt.scratch_peak_bytes += 1;
         }
-        let watermark = IndexWatermark {
-            base_seq: shape.snapshot,
-            delta_seq: shape.snapshot,
-            schema_generation: Generation(0),
-            policy_generation: Generation(0),
-        };
+        let watermark = shape.validate_watermark(watermark)?;
         Ok(ExternalIndexBuildOutput {
             watermark,
             verification: IndexVerificationReport {

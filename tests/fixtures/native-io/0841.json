@@ -1,0 +1,34 @@
+{
+  "members": [
+    {
+      "test": "engine::initialization::encrypted_bootstrap::index_runtime::retention_publication::tests::actual_ready_publication_commits_native_some15_shared_tail_and_reopens"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::index_runtime::retention_publication::tests::missing_root_none_and_mismatched_receipts_refuse_before_original_wal"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::index_runtime::retention_publication::tests::foreign_publication_store_and_root_refuse_without_advancing_either_owner"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::index_runtime::retention_publication::tests::prepared_and_missing_prepaid_catalog_refusals_compensate_before_handoff"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::index_runtime::retention_publication::tests::handoff_failures_and_unwind_retain_real_artifact_and_authenticate_recovery"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::index_runtime::retention_publication::tests::durable_original_five_second_deadline_completes_same_prepaid_tail"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::index_runtime::retention_publication::tests::metadata_exact_short_ancestor_and_unwind_keep_both_original_plan_consumers"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::index_runtime::retention_publication::tests::continuations::real_wal_kms_keeps_original_fees_off_engine_and_rejects_changed_owners"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::index_runtime::retention_publication::tests::continuations::real_original_memtable_pressure_freezes_off_engine_then_commits_same_retention_ticket"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::index_runtime::retention_publication::tests::continuations::real_foreign_plan_cannot_prepare_another_publications_storage_or_catalog"
+    }
+  ]
+}

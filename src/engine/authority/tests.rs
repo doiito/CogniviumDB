@@ -2,7 +2,7 @@ use super::*;
 use cognivium_storage_columnar::PayloadCompression;
 
 #[test]
-fn epoch2_coverage_and_source_chain_are_canonical_and_fail_closed() {
+fn epoch2_and_epoch3_coverage_and_source_chain_are_canonical_and_fail_closed() {
     let mut source = ProjectionSourceDigest::empty();
     assert_eq!(source.head(), 0);
     source.append_digest(1, [0x11; 32]).unwrap();
@@ -38,6 +38,26 @@ fn epoch2_coverage_and_source_chain_are_canonical_and_fail_closed() {
         assert!(decode_coverage_v2(&corrupt).is_err(), "offset {offset}");
     }
     assert!(decode_coverage_v2(&encoded[..87]).is_err());
+
+    let coverage_v3 = CoverageV3 {
+        head: 2,
+        domains_digest: domains_v3_digest(),
+        source_digest: source.digest(),
+    };
+    let encoded_v3 = encode_coverage_v3(coverage_v3).unwrap();
+    assert_eq!(encoded_v3.len(), 88);
+    assert_eq!(decode_coverage_v3(&encoded_v3).unwrap(), coverage_v3);
+    assert_ne!(coverage_v3.domains_digest, coverage.domains_digest);
+    assert_eq!(
+        coverage_v3_mutation(2, source.digest()).unwrap().payload,
+        encoded_v3
+    );
+    for offset in [0, 8, 10, 12, 20, 52, 84, 87] {
+        let mut corrupt = encoded_v3.clone();
+        corrupt[offset] ^= 0x80;
+        assert!(decode_coverage_v3(&corrupt).is_err(), "offset {offset}");
+    }
+    assert!(decode_coverage_v3(&encoded_v3[..87]).is_err());
 }
 
 fn request(id: &str, version: Option<u64>, value: &str) -> ResourceWriteRequest {
@@ -90,6 +110,19 @@ fn populate(db: &Database) -> String {
     )
     .unwrap();
     claim
+}
+
+fn replay_state(path: &Path) -> State {
+    let config = DatabaseConfig::new(path);
+    let memory = SharedMemoryBudget::new(config.resources.retained_memory_hard_bytes);
+    State::for_retention_recovery(
+        &memory,
+        config.retention_catalog_limits,
+        config.history_directory_limit(),
+        config.hook_trust_roots,
+        config.hook_trust_snapshot,
+    )
+    .unwrap()
 }
 
 fn assert_history(db: &Database, claim_id: &str) {
@@ -451,12 +484,13 @@ fn epoch2_migration_rebuilds_review_promotion_closure_and_evidence_from_records(
     assert!(migration.attempted && migration.completed);
     assert_eq!(migration.source_head, 2);
     assert_eq!(migration.source_rescan_passes, 1);
-    assert_eq!(migration.event_shape.unwrap().records, 4);
+    // Four original domain events plus four fixed security identity events.
+    assert_eq!(migration.event_shape.unwrap().records, 8);
     assert!(migration.physical_shape.unwrap().records >= 5);
     let event_plan = migration.event_plan.unwrap();
     let physical_plan = migration.physical_plan.unwrap();
     let io = migration.external_sort_io.unwrap();
-    assert_eq!(event_plan.initial_runs, 4);
+    assert_eq!(event_plan.initial_runs, 8);
     assert!(event_plan.merge_passes >= 2);
     assert!(physical_plan.initial_runs >= 5);
     assert!(physical_plan.merge_passes >= 2);
@@ -611,7 +645,7 @@ fn migration_interrupted_before_atomic_install_remains_incomplete_after_tail_flu
     legacy_copy(source.path(), target.path(), 2, false);
     let storage = LocalStorage::open(target.path()).unwrap();
     assert!(needs_migration(&storage, 2).unwrap());
-    let mut state = State::default();
+    let mut state = replay_state(target.path());
     for record in load_checkpoint_records(&storage, 2).unwrap() {
         apply_durable_record(&mut state, record).unwrap();
     }
@@ -707,7 +741,7 @@ fn previous_global_coverage_layout_migrates_without_conflicting_with_existing_ob
     let (_, records) = Wal::open(source.path()).unwrap();
     let (mut wal, _) = Wal::open(target.path()).unwrap();
     let storage = LocalStorage::open(target.path()).unwrap();
-    let mut state = State::default();
+    let mut state = replay_state(target.path());
     for record in records {
         wal.append(&record).unwrap();
         let seq = record.commit_seq();
@@ -871,6 +905,34 @@ fn retention_source_work_exhaustion_is_not_authority_corruption() {
     assert!(matches!(error, Error::Conflict(_)));
 }
 
+#[test]
+fn retrieval_authority_rejects_an_expired_deadline_before_visiting_claims() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+    db.ingest("t", "retrieval-deadline", observation()).unwrap();
+    let snapshot = AuthorityRepository::capture_authority(&db.storage, 1, 1).unwrap();
+    let memory = cognivium_common::SharedMemoryBudget::new(16 * 1024 * 1024);
+    let options = cognivium_storage_api::TypeScanOptions {
+        deadline: Deadline::after(Duration::ZERO),
+        work: cognivium_common::SharedResourceBudget::new(
+            ResourceBudget::new(1_000, 1024 * 1024, Deadline::unbounded()),
+            &memory,
+        )
+        .unwrap(),
+    };
+    let mut visited = 0;
+    assert!(matches!(
+        snapshot.visit_retrieval_claims("t", 1, &options, &memory, &mut |_, _| {
+            visited += 1;
+            Ok(true)
+        },),
+        Err(Error::DeadlineExceeded)
+    ));
+    assert_eq!(visited, 0);
+    drop(options);
+    assert_eq!(memory.usage().used, 0);
+}
+
 impl AuthorityRepository for EmptyAuthorityRepository {
     fn capture_authority(
         &self,
@@ -911,15 +973,6 @@ impl AuthorityReadSnapshot for EmptyAuthoritySnapshot {
         Err(Error::NotFound)
     }
 
-    fn evidences(
-        &self,
-        _tenant: &str,
-        ids: &[String],
-        _deadline: Deadline,
-    ) -> Result<Vec<Option<Evidence>>> {
-        Ok(vec![None; ids.len()])
-    }
-
     fn claim(&self, _tenant: &str, _id: &str) -> Result<Claim> {
         Err(Error::NotFound)
     }
@@ -952,6 +1005,34 @@ impl AuthorityReadSnapshot for EmptyAuthoritySnapshot {
 }
 
 #[test]
+fn old_authority_provider_rejects_owned_review_directory_without_emulation() {
+    let memory = SharedMemoryBudget::new(16384);
+    let work = cognivium_common::SharedResourceBudget::new(
+        ResourceBudget::new(10, 1000, Deadline::after(Duration::from_secs(30))),
+        &memory,
+    )
+    .unwrap();
+    let request = ReviewDirectoryRequest {
+        tenant: "tenant",
+        status: ObservationStatus::ReviewRequired,
+        first_created_at: i64::MIN,
+        last_created_at: i64::MAX,
+        after: None,
+        max_rows: 1,
+        max_scanned_ids: 1,
+        max_materialized_bytes: 4096,
+        max_row_payload_bytes: 1024,
+        work: &work,
+        memory: &memory,
+        observer: None,
+    };
+    assert!(
+        matches!(EmptyAuthoritySnapshot.open_review_directory(&request),Err(Error::Conflict(message)) if message=="authority provider lacks owned review directory cursors")
+    );
+    assert_eq!(work.snapshot().unwrap().remaining_candidates, 10);
+}
+
+#[test]
 fn authority_repository_and_snapshot_are_object_safe_provider_ports() {
     let implementation = EmptyAuthorityRepository::default();
     let repository: &dyn AuthorityRepository = &implementation;
@@ -969,17 +1050,21 @@ fn authority_repository_and_snapshot_are_object_safe_provider_ports() {
         snapshot.evidence("tenant", "missing"),
         Err(Error::NotFound)
     ));
-    assert!(
-        snapshot
-            .evidences(
-                "tenant",
-                &["missing".into(), "missing".into()],
-                Deadline::after(Duration::from_secs(1)),
-            )
-            .unwrap()
-            .iter()
-            .all(Option::is_none)
-    );
+    let memory = SharedMemoryBudget::new(4 * 1024 * 1024);
+    let deadline = Deadline::after(Duration::from_secs(1));
+    let options = cognivium_storage_api::TypeScanOptions {
+        deadline,
+        work: cognivium_common::SharedResourceBudget::new(
+            ResourceBudget::new(16, 1024 * 1024, deadline),
+            &memory,
+        )
+        .unwrap(),
+    };
+    assert!(matches!(snapshot.visit_evidence_batch_bounded("tenant",
+        &["missing".into(), "missing".into()], 4096, &options, &memory,
+        &mut |_, _| panic!("unsupported provider must not emulate an unbounded read")),
+        Err(Error::Conflict(message)) if message=="authority provider lacks bounded Evidence batches"));
+    assert_eq!(options.work.snapshot().unwrap().remaining_candidates, 16);
     assert!(matches!(
         snapshot.resource("tenant", "missing"),
         Err(Error::NotFound)
@@ -1089,33 +1174,63 @@ fn online_knowledge_projection_preserves_observation_history_and_evidence_identi
         current.evidence("t", &claim.evidence_ids[0]).unwrap().id,
         claim.evidence_ids[0]
     );
-    let batch = current
-        .evidences(
+    let memory = SharedMemoryBudget::new(4 * 1024 * 1024);
+    let deadline = Deadline::after(Duration::from_secs(1));
+    let options = cognivium_storage_api::TypeScanOptions {
+        deadline,
+        work: cognivium_common::SharedResourceBudget::new(
+            ResourceBudget::new(27, 1024 * 1024, deadline),
+            &memory,
+        )
+        .unwrap(),
+    };
+    let mut batch = Vec::new();
+    current
+        .visit_evidence_batch_bounded(
             "t",
             &[
                 claim.evidence_ids[0].clone(),
                 "missing".into(),
                 claim.evidence_ids[0].clone(),
             ],
-            Deadline::after(Duration::from_secs(1)),
+            4096,
+            &options,
+            &memory,
+            &mut |slot, value| {
+                assert_eq!(slot, batch.len());
+                batch.push(value.map(|value| value.id.clone()));
+                Ok(true)
+            },
         )
         .unwrap();
-    assert_eq!(batch[0].as_ref().unwrap().id, claim.evidence_ids[0]);
+    assert_eq!(batch[0].as_deref(), Some(claim.evidence_ids[0].as_str()));
     assert!(batch[1].is_none());
-    assert_eq!(batch[2].as_ref().unwrap().id, claim.evidence_ids[0]);
-    assert!(matches!(
-        current.evidences(
+    assert_eq!(batch[2].as_deref(), Some(claim.evidence_ids[0].as_str()));
+    let mut foreign_slots = 0;
+    current
+        .visit_evidence_batch_bounded(
             "other",
             &[claim.evidence_ids[0].clone()],
-            Deadline::after(Duration::from_secs(1)),
-        ),
-        Ok(values) if values.len() == 1 && values[0].is_none()
-    ));
+            4096,
+            &options,
+            &memory,
+            &mut |_, value| {
+                assert!(value.is_none());
+                foreign_slots += 1;
+                Ok(true)
+            },
+        )
+        .unwrap();
+    assert_eq!(foreign_slots, 1);
+    assert_eq!(options.work.snapshot().unwrap().remaining_candidates, 23);
     assert!(matches!(
-        current.evidences(
+        current.visit_evidence_batch_bounded(
             "t",
             &vec!["x".into(); 257],
-            Deadline::after(Duration::from_secs(1)),
+            4096,
+            &options,
+            &memory,
+            &mut |_, _| panic!("oversized batch must not read")
         ),
         Err(Error::InvalidInput(_))
     ));

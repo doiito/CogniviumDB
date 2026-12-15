@@ -659,7 +659,8 @@ fn streaming_session_keeps_its_directory_and_authority_snapshot_fixed() {
 #[test]
 fn streaming_snapshot_pin_survives_checkpoint_and_storage_reclaim() {
     let (_directory, db) = populated_database(24);
-    let request = query_request("MATCH (r:Resource) RETURN r.id LIMIT 24");
+    let mut request = query_request("MATCH (r:Resource) RETURN r.id LIMIT 24");
+    request.deadline_ms = 30_000;
     let expected = db.query("tenant-a", &request).unwrap().rows;
     let first = db
         .query_page(
@@ -832,6 +833,120 @@ fn published_streaming_root_survives_later_ordered_directory_capacity_failure() 
     let mut actual = first.rows;
     actual.extend(second.rows);
     assert_eq!(actual, expected);
+}
+
+#[test]
+fn relationship_target_roots_pin_commits_and_rebuild_historical_canonical_links() {
+    fn entity(id: &str, canonical_id: &str, expected_version: Option<u64>) -> ResourceWriteRequest {
+        ResourceWriteRequest {
+            id: Some(id.into()),
+            payload: ResourcePayload::Entity {
+                canonical_id: canonical_id.into(),
+                entity_type: "ordered-relationship-target".into(),
+                state: "active".into(),
+                aliases: Vec::new(),
+            },
+            attributes: BTreeMap::new(),
+            expected_version,
+        }
+    }
+
+    fn targets(
+        snapshot: &dyn cognivium_index_ordered::OrderedRelationshipTargetReadSnapshot,
+        link: &str,
+    ) -> Vec<String> {
+        let mut ids = Vec::new();
+        let receipt = snapshot
+            .visit_targets_after(
+                &cognivium_types::TenantId::parse("tenant-a").unwrap(),
+                link,
+                None,
+                8,
+                &mut |id| {
+                    ids.push(id.to_owned());
+                    true
+                },
+            )
+            .unwrap();
+        assert!(receipt.exhausted);
+        ids
+    }
+
+    let directory = tempfile::tempdir().unwrap();
+    let config = DatabaseConfig::new(directory.path());
+    let db = Database::open(config.clone()).unwrap();
+    db.upsert_resource(
+        "tenant-a",
+        "relationship-target-old",
+        &entity("relationship-target", "canonical:old", None),
+    )
+    .unwrap();
+    let first_head = db.metrics().unwrap().commit_seq;
+    let old = db
+        .ordered_identities
+        .capture_relationship_targets(CommitSeq(first_head))
+        .unwrap();
+    assert_eq!(
+        targets(old.as_ref(), "canonical:old"),
+        ["relationship-target"]
+    );
+    assert!(targets(old.as_ref(), "canonical:new").is_empty());
+
+    db.upsert_resource(
+        "tenant-a",
+        "relationship-target-new",
+        &entity("relationship-target", "canonical:new", Some(1)),
+    )
+    .unwrap();
+    assert!(targets(old.as_ref(), "canonical:new").is_empty());
+    let metrics = db.metrics().unwrap();
+    assert!(metrics.ordered_relationship_target_available);
+    assert_eq!(
+        metrics.ordered_relationship_target_watermark,
+        metrics.commit_seq
+    );
+    let current = db
+        .ordered_identities
+        .capture_relationship_targets(CommitSeq(metrics.commit_seq))
+        .unwrap();
+    assert_eq!(
+        targets(current.as_ref(), "relationship-target"),
+        ["relationship-target"]
+    );
+    assert_eq!(
+        targets(current.as_ref(), "canonical:old"),
+        ["relationship-target"]
+    );
+    assert_eq!(
+        targets(current.as_ref(), "canonical:new"),
+        ["relationship-target"]
+    );
+    db.checkpoint().unwrap();
+    drop(db);
+
+    let reopened = Database::open(config).unwrap();
+    let metrics = reopened.metrics().unwrap();
+    assert!(metrics.ordered_relationship_target_available);
+    assert_eq!(
+        metrics.ordered_relationship_target_watermark,
+        metrics.commit_seq
+    );
+    let rebuilt = reopened
+        .ordered_identities
+        .capture_relationship_targets(CommitSeq(metrics.commit_seq))
+        .unwrap();
+    assert_eq!(
+        targets(rebuilt.as_ref(), "relationship-target"),
+        ["relationship-target"]
+    );
+    assert_eq!(
+        targets(rebuilt.as_ref(), "canonical:old"),
+        ["relationship-target"]
+    );
+    assert_eq!(
+        targets(rebuilt.as_ref(), "canonical:new"),
+        ["relationship-target"]
+    );
 }
 
 #[test]

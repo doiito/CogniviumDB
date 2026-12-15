@@ -63,3 +63,6 @@ impl Iterator for Neighbors<'_> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

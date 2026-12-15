@@ -22,6 +22,9 @@ use super::{ReadBudget, corrupt, incompatible, limit};
 
 mod scrub;
 
+#[cfg(test)]
+mod posting_tests;
+
 const MAGIC: &[u8; 8] = b"CGFTDAT1";
 const PAGE_MAGIC: &[u8; 8] = b"CGFTPAG1";
 const MAJOR: u16 = 1;

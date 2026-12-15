@@ -7,13 +7,22 @@ use cognivium_types::ProviderId;
 
 use super::*;
 
+mod artifact_snapshot;
+mod captured_active;
+mod continuations;
+mod encrypted_binding;
 mod failed_discard;
+mod generation_match;
+mod limits;
 mod open_records;
 mod page_contracts;
 mod pages;
 mod reads;
 mod reclamation;
+mod reclamation_pages;
+mod resident_memory;
 mod statistics;
+mod switch;
 
 fn descriptor(generation: u64, config: &[u8]) -> RetentionDescriptor {
     RetentionDescriptor {
@@ -47,6 +56,7 @@ fn ready(generation: u64, target: u64, delta: u64) -> RetentionGenerationRecord 
         target_seq: CommitSeq(target),
         watermark,
         artifact: Some(RetentionArtifactBinding {
+            encryption: None,
             manifest_digest: Digest::blake3(format!("manifest-{generation}").as_bytes()),
             total_bytes: 4_096,
             verification: RetentionVerificationReport {

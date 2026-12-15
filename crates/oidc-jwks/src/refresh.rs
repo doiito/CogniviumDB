@@ -241,3 +241,7 @@ async fn refresh_issuer(
 fn clamp_refresh(value: Duration, config: &RefreshConfig) -> Duration {
     value.max(config.minimum()).min(config.maximum())
 }
+
+#[cfg(test)]
+#[path = "refresh/tests.rs"]
+mod tests;

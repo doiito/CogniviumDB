@@ -121,3 +121,6 @@ impl Candidates {
             .map(|(key, (length, _))| (key, length))
     }
 }
+
+#[cfg(test)]
+mod frequency_only;

@@ -104,6 +104,7 @@ impl Fixture {
                     valid_time: Some(VALID_TIME),
                     snapshot_seq: None,
                     mode: RetrievalMode::Strict,
+                    ..RetrievalRequest::default()
                 },
             )
             .unwrap()

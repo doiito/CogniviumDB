@@ -211,3 +211,5 @@ fn cleanup_bytes(
     bytes = add(bytes, digest(logical)?)?;
     add(bytes, digest(physical.encrypted_manifest_digest())?)
 }
+#[cfg(test)]
+mod tests;

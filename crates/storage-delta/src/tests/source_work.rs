@@ -234,3 +234,60 @@ fn visitor_cannot_turn_an_expired_success_into_a_valid_scan() {
         assert_eq!(error.code, "DEADLINE_EXCEEDED");
     }
 }
+
+#[test]
+fn owned_batches_can_be_partially_consumed_without_affecting_later_rows() {
+    let source = (0..7)
+        .map(|i| row(&format!("row-{i}"), 1, RowOperation::Put))
+        .collect::<Vec<_>>();
+    let (_, base) = SegmentReader::build(source.clone(), limits(10).columnar).unwrap();
+    assert!(base.is_unique_put_type_through("test", CommitSeq(1)));
+    let mut table = DeltaMemTable::new(limits(10)).unwrap();
+    table
+        .apply(&[typed_row("z", 1, "other", RowOperation::Put, 4)])
+        .unwrap();
+    for delta in [DeltaSnapshot::default(), table.snapshot()] {
+        for fail in [true, false] {
+            let budget = work(source.len() + delta.len() + 2, Deadline::unbounded());
+            let mut first = Vec::new();
+            let result = drain_visible_puts_of_type_readers_with_budget(
+                &[&base],
+                &delta,
+                "test",
+                CommitSeq(1),
+                3,
+                Some(TypeScanBudget {
+                    deadline: Deadline::unbounded(),
+                    work: &budget,
+                }),
+                &mut |mut batch| {
+                    let i = first.len() * 3;
+                    assert_eq!(batch.as_slice(), &source[i..(i + 3).min(source.len())]);
+                    let mut owned = batch.next().unwrap();
+                    first.push(owned.resource_id);
+                    owned.payload.fill(0);
+                    if fail {
+                        return Err(cognivium_common::StableError::new("STOP", "original error"));
+                    }
+                    Ok(true)
+                },
+            );
+            assert_eq!(budget.snapshot().unwrap().remaining_candidates, 0);
+            if fail {
+                assert_eq!(result.unwrap_err().code, "STOP");
+                assert_eq!(first.len(), 1);
+            } else {
+                result.unwrap();
+                assert!(
+                    first
+                        .iter()
+                        .eq(source.iter().step_by(3).map(|r| &r.resource_id))
+                );
+            }
+            assert_eq!(
+                visible_puts_of_type(Some(&base), &delta, "test", CommitSeq(1)).unwrap(),
+                source
+            );
+        }
+    }
+}

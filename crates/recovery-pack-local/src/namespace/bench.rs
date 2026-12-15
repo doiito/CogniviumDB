@@ -77,7 +77,12 @@ fn measure(
     let cpu_before = current_thread_schedstat().unwrap();
     let started = Instant::now();
     let found = if governed {
-        inventory(directory, config, governor, context, Some(counters)).unwrap()
+        inventory(
+            directory,
+            config,
+            RecoveryPackIo::unbounded(governor, context, Some(counters)),
+        )
+        .unwrap()
     } else {
         raw_inventory(directory, config.max_directory_entries)
     };
@@ -128,9 +133,7 @@ fn persistent_recovery_namespace_streaming_ab() {
                 inventory(
                     &directory,
                     &config,
-                    &governor,
-                    IoContext::maintenance(),
-                    None,
+                    RecoveryPackIo::unbounded(&governor, IoContext::maintenance(), None),
                 )
                 .unwrap(),
             );

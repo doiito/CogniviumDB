@@ -1,0 +1,12 @@
+{
+  "prepare_request": {"generation":18446744073709551615,"limits":{"deadline_ms":30000,"maximum_candidates":10000000,"maximum_logical_io_bytes":137438953472,"maximum_device_io_bytes":274877906944,"maximum_metadata_operations":1000000,"maximum_tail_commits":64}},
+  "session_request": {"session":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+  "session_response": {
+    "session":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "observation":{"generation":18446744073709551615,"state":"ready","base_seq":18446744073709551615,"catalog_revision":18446744073709551615,"observed_head":18446744073709551615,"full_artifact":true,"checked_artifacts":1,"checked_dependencies":0,"checked_pages":1,"checked_bytes":128,"examined_commits":0,"applied_commits":0,"applied_mutations":0,"examined_candidates":1,"logical_io_bytes":128,"device_read_bytes":128,"device_write_bytes":0,"device_metadata_operations":1}
+  },
+  "activate_request":{"session":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","expected_active":null},
+  "rollback_request":{"session":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","expected_active":1},
+  "write_response":{"generation":18446744073709551615,"state":"active","commit_seq":18446744073709551615,"trace_id":"catch-up-trace","idempotent_replay":false},
+  "cancel_response":{"released":true}
+}

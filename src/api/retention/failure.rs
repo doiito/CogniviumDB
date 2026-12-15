@@ -121,3 +121,6 @@ pub(super) fn fallback(contract: &Contract) -> Result<Response, ApiError> {
     *response.status_mut() = StatusCode::INTERNAL_SERVER_ERROR;
     Ok(response)
 }
+
+#[cfg(test)]
+mod tests;

@@ -112,3 +112,6 @@ fn minimum_entry_fee<T>() -> Result<usize> {
 fn contract(message: &str) -> Error {
     Error::Conflict(format!("RETRIEVAL_SOURCE_MEMORY_CONTRACT: {message}"))
 }
+
+#[cfg(test)]
+mod tests;

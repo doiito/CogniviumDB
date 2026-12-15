@@ -80,3 +80,6 @@ fn fields(value: &Value, allowed: &[&str], location: Location, deadline: Deadlin
     // Existing typed deserialization remains authoritative for non-object values.
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

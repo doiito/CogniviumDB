@@ -1,0 +1,13 @@
+{
+  "members": [
+    {
+      "test": "engine::encrypted_database::retention::tests::http::switch::encrypted_http_first_some_and_rollback_preserve_wire_body_ownership_and_reopen_replay"
+    },
+    {
+      "test": "engine::encrypted_database::retention::tests::http::switch::admissions::encrypted_http_switch_authorization_precedes_strict_input_and_cas_errors_refund_bounded_diagnostics"
+    },
+    {
+      "test": "engine::encrypted_database::retention::tests::http::switch::authorization::encrypted_http_switch_revocation_during_actual_artifact_key_open_refuses_final_commit_and_same_key_retries"
+    }
+  ]
+}

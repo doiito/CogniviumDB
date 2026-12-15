@@ -156,6 +156,9 @@ fn scratch_overflow() -> StableError {
     error("SHAPE_MEMORY_PLAN", "Shape RDF property scratch overflows")
 }
 
+#[cfg(test)]
+mod tests;
+
 pub(super) fn visit_values<'a>(
     object: &'a Map<String, Value>,
     deadline: Deadline,

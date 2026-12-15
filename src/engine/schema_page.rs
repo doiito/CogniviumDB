@@ -722,3 +722,6 @@ fn page_contract_error(reason: &str) -> Error {
         reason: reason.into(),
     }
 }
+
+#[cfg(test)]
+mod tests;

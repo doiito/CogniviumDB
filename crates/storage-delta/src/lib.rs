@@ -36,6 +36,7 @@ pub use selection::{PhysicalInput, RowSelection, SelectedSegmentCursor};
 #[cfg(test)]
 mod tests {
     mod source_work;
+    mod visible_key;
     use std::sync::Arc;
 
     use cognivium_storage_columnar::{

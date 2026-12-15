@@ -2,6 +2,8 @@
 use super::*;
 use crate::encrypted_manifest::retired::RetirementRecord;
 mod index;
+#[cfg(test)]
+pub(super) mod test_clock;
 pub(in crate::encrypted_manifest::files) use index::RetiredNamespace;
 pub(in crate::encrypted_manifest::files) const QUARANTINE_PREFIX_BYTES: usize = 30;
 

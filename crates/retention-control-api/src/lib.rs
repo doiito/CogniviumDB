@@ -167,3 +167,6 @@ pub struct RetentionHealthResponse {
     pub runtime_durable_head: Option<u64>,
     pub runtime_has_error: bool,
 }
+
+#[cfg(test)]
+mod tests;

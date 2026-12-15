@@ -7,6 +7,8 @@ repo_root="$(pwd -P)"
 mkdir -p target/client-sdk/npm-cache
 export npm_config_cache="${repo_root}/target/client-sdk/npm-cache"
 
+python3 scripts/check-typescript-grpc-schema.py
+
 if [[ ! -d sdk/typescript/node_modules ]]; then
   echo 'TypeScript SDK dependencies missing: run npm ci --prefix sdk/typescript --ignore-scripts' >&2
   exit 127

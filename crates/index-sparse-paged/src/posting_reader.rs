@@ -184,6 +184,8 @@ mod tests {
     use super::*;
     use crate::{PostingPageIdentity, encode_posting_page};
 
+    mod windowed;
+
     #[derive(Debug)]
     struct BytesSource {
         bytes: Vec<u8>,

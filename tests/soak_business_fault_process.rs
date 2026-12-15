@@ -399,8 +399,33 @@ fn wait_for_marker(child: &mut Child, marker: &Path) -> serde_json::Value {
             let children =
                 fs::read_to_string(format!("/proc/{}/task/{}/children", child.id(), child.id()))
                     .unwrap_or_else(|error| format!("unavailable: {error}"));
+            let pending = marker.parent().unwrap().join(format!(
+                ".{}.pending",
+                marker.file_name().unwrap().to_string_lossy()
+            ));
+            let pending_size = fs::metadata(&pending)
+                .map(|metadata| format!("{} bytes", metadata.len()))
+                .unwrap_or_else(|error| format!("unavailable: {error}"));
+            let worker_wait = children
+                .split_ascii_whitespace()
+                .filter_map(|pid| pid.parse::<u32>().ok())
+                .map(|pid| {
+                    let state = fs::read_to_string(format!("/proc/{pid}/status"))
+                        .ok()
+                        .and_then(|status| {
+                            status
+                                .lines()
+                                .find(|line| line.starts_with("State:"))
+                                .map(str::to_owned)
+                        })
+                        .unwrap_or_else(|| "State: unavailable".to_owned());
+                    let wait = fs::read_to_string(format!("/proc/{pid}/wchan"))
+                        .unwrap_or_else(|error| format!("unavailable: {error}"));
+                    format!("{pid} {state} wchan={}", wait.trim())
+                })
+                .collect::<Vec<_>>();
             panic!(
-                "fault rendezvous timed out; entries={entries:?}; supervisor_children={children:?}"
+                "fault rendezvous timed out; marker={marker:?}; entries={entries:?}; pending_size={pending_size}; supervisor_children={children:?}; worker_wait={worker_wait:?}"
             );
         }
         thread::sleep(Duration::from_millis(10));
@@ -471,7 +496,11 @@ fn shell_word(path: &Path) -> String {
 }
 
 fn matrix_guard() -> MutexGuard<'static, ()> {
-    MATRIX_LOCK.lock().unwrap()
+    // A failed case must not hide later independent cases behind PoisonError.
+    // Fixtures are private to each test; the mutex only serializes disk work.
+    MATRIX_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 #[test]

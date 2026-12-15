@@ -1,0 +1,25 @@
+{
+  "members": [
+    {
+      "test": "engine::retention_runtime::state::commit::owned::tests::owned_slot_cancel_unwind_and_old_nonce_refund_without_replacing_the_active_provider"
+    },
+    {
+      "test": "engine::retention_runtime::state::commit::owned::tests::owned_original_instance_record_head_and_catalog_are_revalidated_without_copying_config"
+    },
+    {
+      "test": "engine::retention_runtime::state::commit::owned::tests::owned_real_authority_tail_finishes_after_the_original_deadline_and_parent_is_full"
+    },
+    {
+      "test": "engine::retention_runtime::state::commit::owned::tests::durable_compact_proof_rejects_missing_or_drifted_authority_and_abandonment_fences"
+    },
+    {
+      "test": "engine::retention_runtime::state::commit::owned::tests::owned_original_memory_refusal_and_expiry_preserve_source_slot_and_provider_lineage"
+    },
+    {
+      "test": "engine::retention_projection::delta::after::tests::compact_after_proof_matches_actual_resource_evidence_claim_single_and_batch_authority"
+    },
+    {
+      "test": "engine::retention_projection::delta::after::tests::compact_after_proof_charges_utf8_points_and_ignores_unrelated_envelope_bytes"
+    }
+  ]
+}

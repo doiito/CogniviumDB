@@ -61,6 +61,7 @@ fn portable_scalar_quantized_ann_generations_activate_query_and_restart() {
             valid_time: Some(1),
             snapshot_seq: None,
             mode: RetrievalMode::Strict,
+            ..RetrievalRequest::default()
         };
         let result = db.retrieve("tenant-a", &request).unwrap();
         assert!(result.facts.iter().any(|fact| fact.claim.id == claim_id));
@@ -110,6 +111,7 @@ fn product_quantized_hot_ann_generations_activate_restart_and_restore() {
         valid_time: Some(1),
         snapshot_seq: None,
         mode: RetrievalMode::Strict,
+        ..RetrievalRequest::default()
     };
 
     for (offset, algorithm) in [

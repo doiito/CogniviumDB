@@ -44,3 +44,6 @@ impl Database {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

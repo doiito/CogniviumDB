@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "defaults": {
+    "limit": 16,
+    "maximum_output_bytes": 4194304,
+    "deadline_ms": 1000
+  },
+  "kinds": [
+    {"name":"context","path":"/v1/schema/contexts/pages","identity":"content_hash","generation":false},
+    {"name":"shape_set","path":"/v1/schema/shapes/pages","identity":"shape_set_id","generation":true},
+    {"name":"ontology","path":"/v1/schema/ontologies/pages","identity":"ontology_id","generation":true},
+    {"name":"projection_set","path":"/v1/schema/projections/pages","identity":"projection_set_id","generation":true}
+  ],
+  "valid_context": {
+    "continuation": "Ab_-09",
+    "limit": 2,
+    "maximum_output_bytes": 4096,
+    "deadline_ms": 30000,
+    "path_and_query": "/v1/schema/contexts/pages?limit=2&maximum_output_bytes=4096&deadline_ms=30000&continuation=Ab_-09",
+    "body": "{\"rows\":[{\"content_hash\":\"blake3:a\",\"future\":{\"ratio\":1.25,\"large\":9007199254740993}},{\"content_hash\":\"blake3:z\",\"future\":true}],\"revision\":18446744073709551615,\"examined\":2,\"continuation\":\"Ab_-09\"}"
+  },
+  "invalid_responses": [
+    {"name":"duplicate_envelope","body":"{\"rows\":[],\"revision\":0,\"revision\":1,\"examined\":0,\"continuation\":null}"},
+    {"name":"unknown_envelope","body":"{\"rows\":[],\"revision\":0,\"examined\":0,\"continuation\":null,\"future\":true}"},
+    {"name":"wrong_kind","body":"{\"rows\":[{\"shape_set_id\":\"shape-a\",\"generation\":1}],\"revision\":1,\"examined\":1,\"continuation\":null}"},
+    {"name":"descending_key","body":"{\"rows\":[{\"content_hash\":\"z\"},{\"content_hash\":\"a\"}],\"revision\":1,\"examined\":2,\"continuation\":null}"},
+    {"name":"bad_examined","body":"{\"rows\":[{\"content_hash\":\"a\"}],\"revision\":1,\"examined\":0,\"continuation\":null}"},
+    {"name":"empty_continuation","body":"{\"rows\":[],\"revision\":1,\"examined\":0,\"continuation\":\"Ab_-09\"}"},
+    {"name":"fractional_revision","body":"{\"rows\":[],\"revision\":1.5,\"examined\":0,\"continuation\":null}"},
+    {"name":"revision_overflow","body":"{\"rows\":[],\"revision\":18446744073709551616,\"examined\":0,\"continuation\":null}"}
+  ]
+}

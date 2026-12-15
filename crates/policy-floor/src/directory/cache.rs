@@ -396,3 +396,7 @@ impl PolicyFloorProvider for DirectorySecurityAnchors {
             .map(|snapshot| snapshot.floor)
     }
 }
+
+#[cfg(test)]
+#[path = "tests.rs"]
+mod tests;

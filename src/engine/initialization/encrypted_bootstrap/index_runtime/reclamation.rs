@@ -12,8 +12,14 @@ use super::*;
 use crate::engine::encrypted_index_commit::ReclamationFault;
 use crate::model::{IndexReclaimRequest, IndexReclaimResponse};
 mod capture;
+#[cfg(test)]
+mod clock_probe;
 mod identity;
+#[cfg(test)]
+mod ownership_probe;
 mod physical;
+#[cfg(test)]
+mod probes;
 use capture::{Candidate, FreshPlan};
 use physical::{ReplayBudget, ReplayWork};
 use std::ops::ControlFlow;

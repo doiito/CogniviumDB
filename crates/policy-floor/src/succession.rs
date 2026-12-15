@@ -223,3 +223,6 @@ pub fn verify_security_succession(
         _ownership: ownership,
     })
 }
+
+#[cfg(test)]
+mod tests;

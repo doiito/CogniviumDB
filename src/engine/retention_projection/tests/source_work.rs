@@ -9,6 +9,82 @@ fn work(memory: &SharedMemoryBudget, units: usize) -> SharedResourceBudget {
 }
 
 #[test]
+fn retention_replay_preflight_is_read_only_for_resident_and_checkpointed_source() {
+    for checkpointed in [false, true] {
+        let directory = persistent_directory();
+        let db = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+        db.upsert_resource(
+            "tenant",
+            "artifact",
+            &artifact_request("artifact", Some(5_000)),
+        )
+        .unwrap();
+        if checkpointed {
+            db.checkpoint().unwrap();
+        }
+        let memory = SharedMemoryBudget::new(16 * 1024 * 1024);
+        let budget = work(&memory, 2);
+        let source = capture_authority_retention_source(
+            &db.storage,
+            1,
+            &memory,
+            Deadline::unbounded(),
+            budget.clone(),
+        )
+        .unwrap();
+        let operation = db
+            .resource_governor
+            .device_io()
+            .observe_scoped_operation(
+                &memory,
+                DeviceIoOperationLimits {
+                    maximum_admitted_data_bytes: 64 * 1024 * 1024,
+                    maximum_metadata_operations: 100_000,
+                },
+                Deadline::unbounded(),
+            )
+            .unwrap();
+        let before = budget.snapshot().unwrap();
+        assert_eq!(before.remaining_candidates, 1);
+        operation
+            .run(|| source.preflight_replay(Deadline::unbounded()))
+            .unwrap();
+        assert_eq!(budget.snapshot().unwrap(), before);
+        // A successful lower-bound check is not a lease or the full plan.
+        assert_eq!(
+            operation
+                .run(|| source.scan_table(
+                    RetentionTable::Schedule,
+                    Deadline::unbounded(),
+                    &mut |_| panic!("denied scan emitted"),
+                ))
+                .unwrap_err()
+                .code,
+            "BUDGET_EXCEEDED"
+        );
+        assert_eq!(budget.snapshot().unwrap(), before);
+        budget
+            .with_budget(|budget| budget.consume_candidates(1))
+            .unwrap();
+        let exhausted = budget.snapshot().unwrap();
+        assert_eq!(
+            operation
+                .run(|| source.preflight_replay(Deadline::unbounded()))
+                .unwrap_err()
+                .code,
+            "BUDGET_EXCEEDED"
+        );
+        assert_eq!(budget.snapshot().unwrap(), exhausted);
+        assert_eq!(
+            operation.seal().unwrap(),
+            DeviceIoOperationReceipt::default()
+        );
+        drop((source, budget, operation));
+        assert_eq!(memory.usage().used, 0);
+    }
+}
+
+#[test]
 fn retention_source_work_bounds_resident_and_checkpointed_scans_without_output() {
     for checkpointed in [false, true] {
         let directory = persistent_directory();

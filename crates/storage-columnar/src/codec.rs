@@ -734,6 +734,9 @@ pub(crate) fn decode_authority_columns(
     Ok(rows)
 }
 
+#[cfg(test)]
+mod single_tests;
+
 pub(crate) fn decode_authority_headers(
     columns: [&[u8]; AUTHORITY_COLUMN_COUNT - 1],
     payload_bytes: usize,

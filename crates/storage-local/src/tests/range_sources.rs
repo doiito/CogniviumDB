@@ -3,6 +3,7 @@ use cognivium_storage_columnar::{PayloadCompression, PointFilterPolicy};
 
 #[test]
 fn concurrent_readers_never_capture_an_over_limit_or_partial_merge_view() {
+    let _durability_permit = crate::test_load_admission::physical_maintenance_permit();
     let dir = tempfile::tempdir().unwrap();
     let config = LocalStorageConfig {
         range_source_soft_limit: 2,
@@ -59,6 +60,7 @@ fn concurrent_readers_never_capture_an_over_limit_or_partial_merge_view() {
 
 #[test]
 fn many_disjoint_durable_files_do_not_consume_the_same_range_budget() {
+    let _durability_permit = crate::test_load_admission::physical_maintenance_permit();
     let dir = tempfile::tempdir().unwrap();
     let config = LocalStorageConfig {
         range_source_soft_limit: 1,
@@ -140,6 +142,7 @@ fn write(storage: &LocalStorage, seq: u64) {
 
 #[test]
 fn bounded_sources_preserve_history_pins_checkpoint_and_reopen() {
+    let _durability_permit = crate::test_load_admission::physical_maintenance_permit();
     for compression in [
         PayloadCompression::Raw,
         PayloadCompression::AdaptiveZstdLevel1,
@@ -201,6 +204,7 @@ fn bounded_sources_preserve_history_pins_checkpoint_and_reopen() {
 
 #[test]
 fn real_multilevel_runs_coalesce_without_level_promotion_or_coverage_loss() {
+    let _durability_permit = crate::test_load_admission::physical_maintenance_permit();
     let dir = tempfile::tempdir().unwrap();
     let mut config = LocalStorageConfig {
         compaction_fan_in: 2,
@@ -256,6 +260,7 @@ fn real_multilevel_runs_coalesce_without_level_promotion_or_coverage_loss() {
 
 #[test]
 fn unmergeable_freeze_and_prepared_admission_fail_without_losing_committed_rows() {
+    let _durability_permit = crate::test_load_admission::physical_maintenance_permit();
     let dir = tempfile::tempdir().unwrap();
     let mut config = maintenance_config(1);
     config.max_batch_rows = 1;
@@ -313,6 +318,7 @@ fn unmergeable_freeze_and_prepared_admission_fail_without_losing_committed_rows(
 
 #[test]
 fn tightening_source_limit_rejects_open_without_orphan_reconciliation() {
+    let _durability_permit = crate::test_load_admission::physical_maintenance_permit();
     let dir = tempfile::tempdir().unwrap();
     let config = LocalStorageConfig {
         compaction_fan_in: 32,

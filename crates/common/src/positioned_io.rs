@@ -104,6 +104,11 @@ impl PositionedRead for File {
     }
 }
 
+#[cfg(all(test, unix))]
+mod physical_len_tests;
+#[cfg(all(test, unix))]
+mod physical_metadata_tests;
+
 pub fn read_exact_at<R: PositionedRead + ?Sized>(
     reader: &R,
     offset: u64,

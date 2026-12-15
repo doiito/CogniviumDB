@@ -25,6 +25,10 @@ pub(in crate::engine) mod review_directory;
 mod wire;
 mod work;
 pub(crate) use derived::{DerivedRelationshipCandidate, MAXIMUM_DERIVED_RELATIONSHIP_BATCH};
+pub(crate) use wire::{AuthorizedPointWire, AuthorizedQueryPageWire, AuthorizedQueryWire};
+use work::QueryWork;
+#[cfg(test)]
+mod tests;
 pub use identity::{
     QueryIdentityAuthority, QueryIdentityGrant, QueryIdentityVerifier, SecurityQueryPrincipal,
 };
@@ -37,8 +41,6 @@ pub use relationship::{
 pub use resource::AuthorizedResource;
 pub(crate) use response::AuthorizedQueryPageWitness;
 pub use response::AuthorizedQueryResponse;
-pub(crate) use wire::{AuthorizedPointWire, AuthorizedQueryPageWire, AuthorizedQueryWire};
-use work::QueryWork;
 
 #[derive(Debug, Clone, Copy)]
 pub struct SecurityQueryOptions {

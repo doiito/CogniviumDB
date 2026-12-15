@@ -345,6 +345,8 @@ fn governor_error(error: StableError) -> Error {
 
 #[cfg(test)]
 mod performance;
+#[cfg(test)]
+mod scan_tests;
 
 #[cfg(test)]
 mod tests {

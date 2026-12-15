@@ -9,6 +9,10 @@ use std::{
 };
 use tracing::warn;
 
+#[cfg(test)]
+#[path = "security_anchor_runtime/tests.rs"]
+mod tests;
+
 pub(super) async fn prepare(
     db: Arc<Database>,
     path: PathBuf,

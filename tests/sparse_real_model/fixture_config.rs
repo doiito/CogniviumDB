@@ -69,5 +69,6 @@ pub fn request() -> RetrievalRequest {
         valid_time: Some(1),
         snapshot_seq: None,
         mode: RetrievalMode::Strict,
+        ..RetrievalRequest::default()
     }
 }

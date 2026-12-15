@@ -270,3 +270,6 @@ pub(in crate::engine) fn read_error(error: StableError) -> Error {
         _ => Error::InvalidInput(format!("{}: {}", error.code, error.message)),
     }
 }
+
+#[cfg(test)]
+pub(crate) mod tests;

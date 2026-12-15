@@ -184,3 +184,6 @@ impl Database {
             .physical)
     }
 }
+
+#[cfg(test)]
+mod tests;

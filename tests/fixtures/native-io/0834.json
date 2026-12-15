@@ -1,0 +1,19 @@
+{
+  "members": [
+    {
+      "test": "engine::initialization::encrypted_bootstrap::tests::retention_restore::reconciliation_preserves_authenticated_retention_generation"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::tests::retention_restore::real_encrypted_retention_replays_before_writable_and_readonly_handoff"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::tests::retention_restore::encrypted_restore_parent_pressure_precedes_key_io_and_exact_retry_queries_original_data"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::tests::retention_restore::corrupted_binding_key_or_payload_never_completes_runtime_handoff"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::tests::retention_restore::pending_backup_and_key_audit_owners_refuse_bound_inactive_retention"
+    }
+  ]
+}

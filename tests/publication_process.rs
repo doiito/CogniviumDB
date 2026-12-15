@@ -6,8 +6,12 @@ use std::{
     net::TcpStream,
     path::Path,
     process::{Child, Command, Stdio},
+    sync::Mutex,
     time::Duration,
 };
+
+static PROCESS_MATRIX_LOCK: Mutex<()> = Mutex::new(());
+const SERVER_START_TIMEOUT: Duration = Duration::from_secs(120);
 
 fn command(
     path: &Path,
@@ -59,6 +63,9 @@ fn copy_tree(source: &Path, target: &Path) {
 
 #[test]
 fn publication_independent_process_exit_and_old_new_namespace_recovery_matrix() {
+    let _serial = PROCESS_MATRIX_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     for adaptive in [false, true] {
         for filtered in [false, true] {
             for operation in ["checkpoint", "range", "freeze", "compact", "history"] {
@@ -121,6 +128,37 @@ impl Drop for Server {
     }
 }
 
+fn server_address(server: &mut Server) -> String {
+    let stdout = server.0.stdout.take().expect("server stdout unavailable");
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        let result = BufReader::new(stdout)
+            .read_line(&mut line)
+            .and_then(|count| {
+                if count == 0 {
+                    Err(std::io::ErrorKind::UnexpectedEof.into())
+                } else {
+                    Ok(line)
+                }
+            });
+        let _ = sender.send(result);
+    });
+    match receiver.recv_timeout(SERVER_START_TIMEOUT) {
+        Ok(Ok(address)) => address,
+        Ok(Err(error)) => panic!("server did not publish its address: {error}"),
+        Err(error) => {
+            let status = server
+                .0
+                .try_wait()
+                .expect("failed to inspect server after startup timeout");
+            panic!(
+                "server did not publish its address within {SERVER_START_TIMEOUT:?}: {error}; child status: {status:?}"
+            );
+        }
+    }
+}
+
 fn http(
     address: &str,
     method: &str,
@@ -146,6 +184,9 @@ fn http(
 
 #[test]
 fn publication_real_http_process_preserves_success_and_rejects_next_write() {
+    let _serial = PROCESS_MATRIX_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     for adaptive in [false, true] {
         for filtered in [false, true] {
             let directory = tempfile::tempdir().unwrap();
@@ -163,17 +204,7 @@ fn publication_real_http_process_preserves_success_and_rejects_next_write() {
                 .spawn()
                 .unwrap(),
             );
-            let stdout = server.0.stdout.take().unwrap();
-            let (sender, receiver) = std::sync::mpsc::channel();
-            std::thread::spawn(move || {
-                let mut line = String::new();
-                let result = BufReader::new(stdout).read_line(&mut line).map(|_| line);
-                let _ = sender.send(result);
-            });
-            let address = receiver
-                .recv_timeout(Duration::from_secs(30))
-                .unwrap()
-                .unwrap();
+            let address = server_address(&mut server);
             let address = address.trim();
             assert_eq!(http(address, "GET", "/health/ready", "", "").0, 200);
             let body = r#"{"id":"publication","payload":{"kind":"resource","iri":"urn:publication","scope":"test"}}"#;

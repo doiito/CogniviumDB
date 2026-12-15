@@ -7,6 +7,7 @@ fn context(document: serde_json::Value, context_id: &str) -> ContextRegistration
         context_id: context_id.into(),
         document,
         actor: "schema-admin".into(),
+        deadline_ms: 1_000,
     }
 }
 

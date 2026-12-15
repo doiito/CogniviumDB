@@ -7,8 +7,9 @@ if [[ "$#" -ne 1 || ! -d "$1" ]]; then
 fi
 
 backup_dir="$1"
-source ./scripts/lib/cargo-artifacts.sh
-server_binary="$(cognivium_cargo_artifact production cogniviumdb cogniviumd binary)"
+source ./scripts/lib/product-artifacts.sh
+server_binary="$(cognivium_product_executable \
+  COGNIVIUMD_BIN COGNIVIUMD_BIN_SHA256 production cogniviumdb cogniviumd)"
 test_parent="${TMPDIR:-/tmp}"
 test_root="$(mktemp -d "${test_parent%/}/cognivium-portable.XXXXXX")"
 server_pid=""
@@ -54,11 +55,11 @@ wait_for_ready() {
 
 integrity="$("${server_binary}" verify-backup --directory "${backup_dir}")"
 assert_contains "${integrity}" '"scope": "file-integrity"' 'immutable backup integrity'
-assert_contains "${integrity}" '"commit_seq": 56' 'immutable backup snapshot'
+assert_contains "${integrity}" '"commit_seq": 57' 'immutable backup snapshot'
 before="$(COGNIVIUM_POINT_FILTER=off "${server_binary}" verify --data-dir "${backup_dir}")"
-grep -q '"format_version": 5' "${backup_dir}/base/MANIFEST.json"
+grep -q '"format_version": 6' "${backup_dir}/base/MANIFEST.json"
 assert_contains "${before}" '"valid": true' 'initial verify'
-assert_contains "${before}" '"commit_seq": 56' 'commit sequence'
+assert_contains "${before}" '"commit_seq": 57' 'commit sequence'
 python3 -c 'import json,sys; manifest=json.load(open(sys.argv[1])); assert len(manifest["sealed"]) > 1, "portable fixture must include multiple sealed WAL segments"; assert manifest["format_version"] == 2 and manifest["current_frame_version"] == 2; assert all(s["frame_version"] == 2 for s in manifest["sealed"]), "peer fixture must exercise v2 coverage headers"' "${backup_dir}/wal/MANIFEST.json"
 
 COGNIVIUM_API_KEYS='integration-key=tenant-e2e,system-integration-key=system' \
@@ -84,8 +85,8 @@ graph="$(curl --fail --silent -X POST "http://127.0.0.1:${port}/v1/retrieval/gra
 assert_contains "${graph}" 'path:1' 'graph result'
 assert_contains "${graph}" '"graph_access_operator":"CsrCscGraphExpand"' 'graph generation operator'
 metrics="$(curl --fail --silent "http://127.0.0.1:${port}/metrics" -H 'authorization: Bearer integration-key')"
-assert_contains "${metrics}" '"storage_range_watermark_bands":3' 'nonuniform v5 coverage'
-assert_contains "${metrics}" '"storage_maximum_range_watermark":56' 'range watermark'
+assert_contains "${metrics}" '"storage_range_watermark_bands":3' 'nonuniform v6 coverage'
+assert_contains "${metrics}" '"storage_maximum_range_watermark":57' 'range watermark'
 assert_contains "${metrics}" '"resource_index_generation":2' 'scalar generation'
 assert_contains "${metrics}" '"claim_index_generation":5' 'text generation'
 assert_contains "${metrics}" '"claim_vector_index_generation":2' 'vector generation'
@@ -102,6 +103,6 @@ wait "${server_pid}"
 server_pid=""
 after="$("${server_binary}" verify --data-dir "${backup_dir}")"
 assert_contains "${after}" '"valid": true' 'final verify'
-assert_contains "${after}" '"commit_seq": 56' 'final commit sequence'
+assert_contains "${after}" '"commit_seq": 57' 'final commit sequence'
 
 echo "PORTABLE BACKUP PASS: source=${COGNIVIUM_PORTABLE_SOURCE:-unknown} consumer=$(uname -m)"

@@ -1,0 +1,16 @@
+{
+  "members": [
+    {
+      "test": "engine::encrypted_database::retention::tests::switch_visibility::no_active_public_replay_health_and_backup_observe_original_visibility_and_cancel_or_reopen"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::tests::retention_restore::online::switch_visibility::some_active_public_consumers_cancel_or_fence_the_root_and_authenticated_reopen_keeps_actual_history"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::tests::retention_restore::online::catch_up::identical_encrypted_history_shared_original_account_rejects_a_foreign_refresh_runtime"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::tests::retention_restore::online::catch_up::identical_ready_history_shared_account_rejects_foreign_temporary_registry_before_any_advance"
+    }
+  ]
+}

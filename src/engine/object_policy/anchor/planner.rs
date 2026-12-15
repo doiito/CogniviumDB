@@ -1,5 +1,7 @@
 //! One typed staged-binding plan for plaintext and authenticated encrypted hosts.
 use super::*;
+#[cfg(test)]
+mod tests;
 
 pub(in crate::engine) struct PreparedAnchorBinding {
     tenant: String,

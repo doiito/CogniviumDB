@@ -8,6 +8,8 @@ use cognivium_types::{ResourceId, TenantId};
 
 use super::*;
 
+mod task_memory;
+
 fn key(tenant: &str, id: &str) -> PointRouteKey {
     PointRouteKey::new(
         TenantId::parse(tenant).unwrap(),

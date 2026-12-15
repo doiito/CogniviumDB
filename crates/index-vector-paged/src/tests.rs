@@ -20,6 +20,8 @@ use cognivium_vector_segmented_exact::SegmentedExactFp32;
 
 use super::*;
 
+mod route_reuse;
+
 const DIMENSION: usize = 16;
 
 fn provider(query_memory_bytes: usize) -> PagedVectorIndexProvider {
@@ -397,6 +399,93 @@ fn format_1_3_external_build_publishes_six_files_and_reopens_queryable() {
         )
         .unwrap();
     assert_eq!(overlay.ids.iter().next().unwrap().as_str(), "overlay");
+}
+
+#[test]
+fn encrypted_external_build_publishes_six_files_and_reopens_queryable() {
+    let provider = provider(32 * 1024 * 1024);
+    provider
+        .resources
+        .partitioners
+        .register(Arc::new(PortableCentroidPartitioner::new()))
+        .unwrap();
+    let config = partitioned_config(PagedVectorCompression::AdaptiveLz4Fast);
+    let (normalized, digest) = normalized(&provider, &config);
+    let descriptor = descriptor_with_minor(&provider, digest, 31, 3);
+    let deltas = vec![
+        upsert(1, "tenant-alpha", "a", vector_dim(1, 64)),
+        upsert(2, "tenant-alpha", "b", vector_dim(2, 64)),
+        upsert(3, "tenant-alpha", "a", vector_dim(3, 64)),
+        delete(4, "tenant-alpha", "b"),
+        upsert(5, "tenant-beta", "c", vector_dim(4, 64)),
+    ];
+    let snapshot = CommitSeq(5);
+    let mut source = ExternalSource::new(deltas, snapshot);
+    let source_shape = source.shape();
+    let plan = provider
+        .external_build_plan_with_projection(
+            &descriptor,
+            &normalized,
+            source_shape,
+            source.projection(),
+        )
+        .unwrap();
+    let builder = provider
+        .create_external(descriptor.clone(), &normalized, plan)
+        .unwrap();
+    let runtime = IndexMemoryRuntime::isolated(256 * 1024 * 1024);
+    let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let store = crate::encrypted_test_support::store(root.path());
+    let watermark = IndexWatermark {
+        base_seq: snapshot,
+        delta_seq: snapshot,
+        schema_generation: Generation(1),
+        policy_generation: Generation(1),
+    };
+    let prepared = store
+        .publish_external_for_catalog(seed(&descriptor, watermark), &mut source, plan, builder)
+        .unwrap();
+    assert_eq!(prepared.output().receipt.source_records, 5);
+    assert_eq!(prepared.output().receipt.output_records, 2);
+    assert_eq!(prepared.receipt().logical_body().files.len(), 6);
+    let outer_digest = prepared.receipt().encrypted_manifest_digest().clone();
+    let logical_digest = prepared.receipt().logical_manifest_digest().clone();
+    let key = prepared.receipt().logical_body().seed.key.clone();
+    for name in [
+        crate::partition_model::PARTITION_MODEL_FILE_NAME,
+        crate::partition_quantization_model::PARTITION_QUANTIZATION_MODEL_FILE_NAME,
+        crate::partition_data::PARTITION_FP32_DATA_FILE_NAME,
+        crate::partition_data::PARTITION_QUANTIZED_DATA_FILE_NAME,
+        crate::partition_data::PARTITION_POINT_ROUTE_FILE_NAME,
+        crate::partition_generation::PARTITION_DIRECTORY_FILE_NAME,
+    ] {
+        assert!(
+            prepared.receipt().logical_body().files.contains_key(name),
+            "missing {name}"
+        );
+    }
+    let (output, usage) = prepared.begin_catalog_commit();
+    assert_eq!(usage.final_written_bytes, output.receipt.final_bytes);
+    let artifact = store.open_range(&key, &outer_digest).unwrap();
+    assert_eq!(artifact.manifest.manifest_digest, logical_digest);
+    let index = runtime
+        .open_range(&provider, descriptor, &normalized, artifact)
+        .unwrap();
+    let result = index
+        .search(
+            &query("tenant-alpha", vector_dim(3, 64), 1, snapshot),
+            &mut budget(),
+        )
+        .unwrap();
+    assert_eq!(result.ids.iter().next().unwrap().as_str(), "a");
+    let reranked = index
+        .search(
+            &rerank_query("tenant-alpha", vector_dim(3, 64), &["a"], 2, snapshot),
+            &mut budget(),
+        )
+        .unwrap();
+    assert_eq!(reranked.ids.len(), 1);
+    assert_eq!(reranked.ids.iter().next().unwrap().as_str(), "a");
 }
 
 #[test]

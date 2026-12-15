@@ -20,6 +20,35 @@ fn direct_replay_accepts_canonical_artifacts() {
 }
 
 #[test]
+fn legacy_v1_proof_digest_and_replay_remain_frozen() {
+    let (state, request) = fixture_state_and_request();
+    let (consolidation, memory) = memory_consolidation::build_test_legacy_v1_artifacts(
+        &state,
+        TENANT,
+        &request,
+        TARGET,
+        CONSOLIDATION,
+        EVALUATED_AT,
+        state.commit_seq + 1,
+    )
+    .unwrap();
+    assert_eq!(consolidation.policy_version, 1);
+    assert!(consolidation.feedback_adjudication_ids.is_empty());
+    assert_eq!(
+        consolidation.proof_digest.value,
+        "1ff78eaa4cf39707f84039cb1eef1565e040ddeb40d3fcce59b615481668e5cb"
+    );
+    memory_consolidation_replay::validate(
+        &state,
+        TENANT,
+        state.commit_seq + 1,
+        &consolidation,
+        &memory,
+    )
+    .unwrap();
+}
+
+#[test]
 fn direct_replay_rejects_every_consolidation_proof_field_drift() {
     let (state, consolidation, memory) = fixture();
 
@@ -278,6 +307,21 @@ fn replay_memory_exact_boundary_is_retryable_and_releases_parent() {
 }
 
 fn fixture() -> (State, MemoryConsolidationRecord, MemoryRecord) {
+    let (state, request) = fixture_state_and_request();
+    let (consolidation, memory) = memory_consolidation::build_test_artifacts(
+        &state,
+        TENANT,
+        &request,
+        TARGET,
+        CONSOLIDATION,
+        EVALUATED_AT,
+        state.commit_seq + 1,
+    )
+    .unwrap();
+    (state, consolidation, memory)
+}
+
+fn fixture_state_and_request() -> (State, MemoryConsolidationRequest) {
     let mut state = State::default();
     for (sequence, id) in [(1, "episode-a"), (2, "episode-b")] {
         let record = MemoryRecord {
@@ -356,17 +400,7 @@ fn fixture() -> (State, MemoryConsolidationRecord, MemoryRecord) {
         event_time: Some(200),
         deadline_ms: 5_000,
     };
-    let (consolidation, memory) = memory_consolidation::build_test_artifacts(
-        &state,
-        TENANT,
-        &request,
-        TARGET,
-        CONSOLIDATION,
-        EVALUATED_AT,
-        state.commit_seq + 1,
-    )
-    .unwrap();
-    (state, consolidation, memory)
+    (state, request)
 }
 
 fn reject_consolidation(

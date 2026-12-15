@@ -6,6 +6,8 @@ mod config;
 mod coordinator;
 pub use config::ArtifactPurgeConfig;
 pub(super) use coordinator::{Coordinator, PurgeCredit};
+#[cfg(test)]
+mod tests;
 
 impl Database {
     fn artifact_purge_guard(&self) -> Result<std::sync::MutexGuard<'_, Coordinator>> {

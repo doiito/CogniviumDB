@@ -1,0 +1,19 @@
+{
+  "members": [
+    {
+      "test": "engine::initialization::encrypted_bootstrap::index_runtime::retention_build::tests::real_storage_four_tables_and_empty_build_commit_some_ready_and_reopen_without_clear_scratch"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::index_runtime::retention_build::tests::actual_build_rejects_original_caps_expiry_and_busy_before_new_output_keys_or_ready"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::index_runtime::retention_build::tests::real_output_key_refusal_unwind_and_post_publish_errors_compensate_before_same_key_retry"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::index_runtime::retention_build::tests::real_escaped_reader_blocks_compensation_fences_and_authenticated_restart_rebuilds_original_target"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::index_runtime::retention_build::tests::real_final_ready_validation_spends_the_original_build_ledger_without_refilling"
+    }
+  ]
+}

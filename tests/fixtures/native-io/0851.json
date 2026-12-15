@@ -1,0 +1,19 @@
+{
+  "members": [
+    {
+      "test": "engine::encrypted_database::retention::tests::key_audit::public_ready_audit_and_read_only_inspection_preserve_original_some_artifacts"
+    },
+    {
+      "test": "engine::encrypted_database::retention::tests::key_audit::historical::historical_retention_files_are_separate_and_block_local_key_retirement"
+    },
+    {
+      "test": "engine::encrypted_database::retention::tests::key_audit::limits::original_metadata_pressure_work_caps_and_corrupt_manifest_refuse_without_mutation"
+    },
+    {
+      "test": "engine::encrypted_database::retention::tests::key_audit::concurrency::real_scanned_audit_releases_engine_and_rejects_concurrent_authority_change"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::tests::retention_restore::pending_backup_owner_refuses_bound_retention_while_authenticated_key_audit_succeeds"
+    }
+  ]
+}

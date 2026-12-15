@@ -24,6 +24,8 @@ fn complete_snapshot(catalog: &IndexCatalog) -> Vec<u8> {
     serde_json::to_vec(&(
         state.entries.values().collect::<Vec<_>>(),
         &state.active,
+        &state.ready,
+        &state.retired,
         state.live.snapshot(),
     ))
     .unwrap()
@@ -59,6 +61,20 @@ fn assert_independent_membership_oracle(catalog: &IndexCatalog) {
         .map(|((id, generation), _)| (id.clone(), *generation))
         .collect();
     assert_eq!(active, state.active);
+    let ready: BTreeSet<_> = state
+        .entries
+        .iter()
+        .filter(|(_, record)| record.state == LifecycleState::Ready)
+        .map(|(key, _)| key.clone())
+        .collect();
+    let retired: BTreeSet<_> = state
+        .entries
+        .iter()
+        .filter(|(_, record)| record.state == LifecycleState::Retired)
+        .map(|(key, _)| key.clone())
+        .collect();
+    assert_eq!(ready, state.ready);
+    assert_eq!(retired, state.retired);
 }
 
 #[test]
@@ -356,8 +372,8 @@ fn randomized_lifecycle_matches_authority_scan_after_every_operation() {
 }
 
 #[test]
-fn full_audit_detects_missing_wrong_extra_members_and_active_mapping() {
-    for corruption in 0..6 {
+fn full_audit_detects_missing_wrong_extra_members_and_derived_mappings() {
+    for corruption in 0..10 {
         let catalog = IndexCatalog::default();
         let id = IndexId::parse("audit").unwrap();
         catalog
@@ -391,8 +407,20 @@ fn full_audit_detects_missing_wrong_extra_members_and_active_mapping() {
                 4 => {
                     state.active.insert(id.clone(), Generation(2));
                 }
-                _ => {
+                5 => {
                     state.entries.get_mut(&key).unwrap().descriptor.generation = Generation(2);
+                }
+                6 => {
+                    state.ready.insert(key);
+                }
+                7 => {
+                    state.retired.insert(key);
+                }
+                8 => {
+                    state.entries.get_mut(&key).unwrap().state = LifecycleState::Ready;
+                }
+                _ => {
+                    state.entries.get_mut(&key).unwrap().state = LifecycleState::Retired;
                 }
             }
         }
@@ -412,7 +440,7 @@ fn full_audit_detects_missing_wrong_extra_members_and_active_mapping() {
 }
 
 #[test]
-fn all_invalid_lifecycle_operations_leave_both_derived_maps_unchanged() {
+fn all_invalid_lifecycle_operations_leave_all_derived_authorities_unchanged() {
     let catalog = IndexCatalog::default();
     let id = IndexId::parse("lifecycle").unwrap();
     for generation in 1..=3 {

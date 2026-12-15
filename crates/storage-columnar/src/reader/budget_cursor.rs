@@ -72,3 +72,6 @@ impl BudgetedLazyRowCursor {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -4,10 +4,14 @@ mod evidence;
 mod evidence_batch;
 mod evidence_point;
 #[cfg(test)]
+mod evidence_probe;
+#[cfg(test)]
 pub(in crate::engine) use evidence_probe::{
     attempts as evidence_payload_read_attempts, with_hook as with_evidence_read_hook,
 };
 mod observation;
+#[cfg(test)]
+mod point_budget_tests;
 mod retention_point;
 
 pub(in crate::engine) struct LocalAuthoritySnapshot {

@@ -103,12 +103,14 @@ pub(in crate::engine) use prepared::PreparedCommit;
 mod retention_generation;
 #[cfg(unix)]
 mod retention_registration;
-#[cfg(all(test, feature = "fault-injection"))]
-pub(in crate::engine) use prepared_clock_probe::{PreparedClockProbe, PreparedClockScope};
 #[cfg(unix)]
 pub(in crate::engine) use retention_generation::PreparedRetentionGenerationCommit;
 #[cfg(unix)]
 pub(in crate::engine) use retention_registration::RetentionRegistrationPlanning;
+#[cfg(all(test, feature = "fault-injection"))]
+mod prepared_clock_probe;
+#[cfg(all(test, feature = "fault-injection"))]
+pub(in crate::engine) use prepared_clock_probe::{PreparedClockProbe, PreparedClockScope};
 mod semantic_commit;
 pub(in crate::engine) use semantic_commit::{
     OwnedSemanticRecord, PreparedSemanticDocumentCommit, PreparedSemanticManagementCommit,

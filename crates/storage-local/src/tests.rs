@@ -5,7 +5,10 @@ use cognivium_types::ResourceId;
 
 use super::*;
 
+mod bounded_point;
 mod deferred_open;
+mod failure_root;
+mod governed_range;
 mod history;
 mod id_range;
 mod inventory;
@@ -16,6 +19,7 @@ mod range_checkpoint;
 mod range_coverage;
 mod range_sources;
 mod retained;
+mod type_delivery;
 mod typed_manifest;
 
 fn maintenance_config(freeze_rows: usize) -> LocalStorageConfig {
@@ -851,7 +855,7 @@ fn checkpoint_ahead_of_durable_preserves_uncheckpointed_tail_for_wal_replay() {
 
 #[test]
 fn hard_run_limit_keeps_committed_rows_in_memory_then_backpressures_atomically() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = failure_root::RetainedRoot::new();
     let mut config = maintenance_config(2);
     config.memtable_hard_rows = 4;
     config.max_active_runs = 2;

@@ -22,7 +22,11 @@ fn input(value: &str) -> ObservationInput {
     }
 }
 
-fn create_claim(db: &Database, ordinal: usize, value: &str) -> ContradictionClaimRef {
+pub(in crate::engine) fn create_claim(
+    db: &Database,
+    ordinal: usize,
+    value: &str,
+) -> ContradictionClaimRef {
     let response = db
         .ingest("tenant-a", &format!("claim-{ordinal}"), input(value))
         .unwrap();
@@ -32,7 +36,7 @@ fn create_claim(db: &Database, ordinal: usize, value: &str) -> ContradictionClai
     }
 }
 
-fn open_request(
+pub(in crate::engine) fn open_request(
     db: &Database,
     first: ContradictionClaimRef,
     second: ContradictionClaimRef,
@@ -142,6 +146,10 @@ fn open_resolve_history_idempotency_and_reopen_are_durable() {
         .open_contradiction("tenant-a", "open-1", &request)
         .unwrap();
     assert_eq!(opened.commit_seq, 3);
+    let legacy_open = db.test_management_record(opened.commit_seq).unwrap();
+    assert_eq!(legacy_open.format_version, 1);
+    assert_eq!(legacy_open.outbox.event_type, "contradiction.opened");
+    assert!(legacy_open.outbox.hook.is_none());
     let replay = db
         .open_contradiction("tenant-a", "open-1", &request)
         .unwrap();
@@ -165,6 +173,7 @@ fn open_resolve_history_idempotency_and_reopen_are_durable() {
                 valid_time: Some(1),
                 snapshot_seq: None,
                 mode: RetrievalMode::Strict,
+                ..RetrievalRequest::default()
             },
         )
         .unwrap();
@@ -205,6 +214,10 @@ fn open_resolve_history_idempotency_and_reopen_are_durable() {
         )
         .unwrap();
     assert_eq!(resolved.commit_seq, 4);
+    let legacy_resolve = db.test_management_record(resolved.commit_seq).unwrap();
+    assert_eq!(legacy_resolve.format_version, 1);
+    assert_eq!(legacy_resolve.outbox.event_type, "contradiction.resolved");
+    assert!(legacy_resolve.outbox.hook.is_none());
     let current = db
         .contradiction_relation("tenant-a", &relation.id, None)
         .unwrap();
@@ -257,6 +270,101 @@ fn open_resolve_history_idempotency_and_reopen_are_durable() {
             .status,
         ContradictionStatus::Resolved
     );
+}
+
+#[test]
+fn contradiction_history_admits_all_three_versions_before_wal() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut config = DatabaseConfig::new(directory.path());
+    config.history_directory_memory_hard_bytes = Some(2 * 1024);
+    let db = Database::open(config.clone()).unwrap();
+    let first = create_claim(&db, 1, "online");
+    let second = create_claim(&db, 2, "offline");
+    let request = open_request(&db, first, second);
+    let before = db.metrics().unwrap().commit_seq;
+    assert!(matches!(
+        db.open_contradiction("tenant-a", "open-after-budget", &request),
+        Err(Error::Backpressure { ref code, .. }) if code == "HISTORY_DIRECTORY_MEMORY"
+    ));
+    assert_eq!(db.metrics().unwrap().commit_seq, before);
+    assert!(
+        db.state
+            .read()
+            .unwrap()
+            .knowledge
+            .contradiction_versions
+            .is_empty()
+    );
+    drop(db);
+
+    config.history_directory_memory_hard_bytes = Some(5 * 1024);
+    let db = Database::open(config).unwrap();
+    let opened = db
+        .open_contradiction("tenant-a", "open-after-budget", &request)
+        .unwrap();
+    assert!(!opened.idempotent_replay);
+    assert_eq!(opened.commit_seq, before + 1);
+    assert_eq!(
+        db.state
+            .read()
+            .unwrap()
+            .knowledge
+            .contradiction_versions
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn indexed_relation_predecessor_rejects_old_start_and_unindexed_vector() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+    let first = create_claim(&db, 1, "online");
+    let second = create_claim(&db, 2, "offline");
+    let request = open_request(&db, first, second);
+    db.open_contradiction("tenant-a", "open-indexed", &request)
+        .unwrap();
+    let mut state = db.state.write().unwrap();
+    let current = state
+        .knowledge
+        .contradictions
+        .values()
+        .next()
+        .unwrap()
+        .clone();
+    let ordinal = state
+        .knowledge
+        .open_contradiction_ordinal("tenant-a", &current.id, Some(current.system_from))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        state.knowledge.contradiction_versions[ordinal].id,
+        current.id
+    );
+    assert!(
+        state
+            .knowledge
+            .open_contradiction_ordinal("tenant-a", &current.id, None)
+            .is_err()
+    );
+    assert!(
+        state
+            .knowledge
+            .open_contradiction_ordinal("tenant-a", &current.id, Some(current.system_from + 1))
+            .is_err()
+    );
+    let current_id = current.id.clone();
+    let current_from = current.system_from;
+    let mut forged = current;
+    forged.id = "unindexed".into();
+    forged.system_to = Some(10);
+    state.knowledge.contradiction_versions.push(forged);
+    assert!(matches!(
+        state
+            .knowledge
+            .open_contradiction_ordinal("tenant-a", &current_id, Some(current_from)),
+        Err(Error::Corruption { .. })
+    ));
 }
 
 #[test]
@@ -372,10 +480,15 @@ fn page_continuation_is_endpoint_bounded_and_does_not_repeat_relations() {
         max_materialized_bytes: 1024 * 1024,
         deadline_ms: 5_000,
     };
+    let retained_before = db.resource_governor.retained_memory().usage().used;
     let first_page = db
         .contradictions_for_claim("tenant-a", &request(None))
         .unwrap();
     assert_eq!(first_page.relations.len(), 1);
+    assert!(
+        db.resource_governor.retained_memory().usage().used > retained_before,
+        "the response must retain its complete page reservation"
+    );
     assert!(first_page.read.operation.resident_calls + first_page.read.operation.source_calls <= 3);
     let second_page = db
         .contradictions_for_claim("tenant-a", &request(first_page.next_after.clone()))
@@ -394,6 +507,12 @@ fn page_continuation_is_endpoint_bounded_and_does_not_repeat_relations() {
         },
     );
     assert!(matches!(outside, Err(Error::InvalidInput(_))));
+    drop(first_page);
+    drop(second_page);
+    assert_eq!(
+        db.resource_governor.retained_memory().usage().used,
+        retained_before
+    );
 }
 
 #[test]
@@ -430,12 +549,30 @@ fn invalid_links_cas_reopen_policy_resolution_and_backup_are_fail_closed() {
     ));
     assert_eq!(db.metrics().unwrap().commit_seq, 2);
 
-    let opened = db
-        .open_contradiction(
+    let valid = open_request(&db, first.clone(), second.clone());
+    let mut forged = {
+        let state = db.state.read().unwrap();
+        contradiction::prepare_open_contradiction(
+            &state,
             "tenant-a",
-            "context-open",
-            &open_request(&db, first.clone(), second.clone()),
+            "forged-envelope",
+            &valid,
+            hook_rules::ManagementEventAdmission {
+                committed_at: now_millis(),
+                event: None,
+            },
         )
+        .unwrap()
+    };
+    forged.audit.outcome = "forged".into();
+    assert!(matches!(
+        contradiction::validate_durable_envelope(&forged),
+        Err(Error::Corruption { .. })
+    ));
+    assert_eq!(db.metrics().unwrap().commit_seq, 2);
+
+    let opened = db
+        .open_contradiction("tenant-a", "context-open", &valid)
         .unwrap();
     let relation = db
         .contradiction_relation("tenant-a", &opened.resource_id, None)

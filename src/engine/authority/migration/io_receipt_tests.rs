@@ -78,6 +78,10 @@ fn attempts_removal_or_old_wrapper_count_cannot_forge_complete_cleanup() {
             ..valid
         },
         ExternalSortIoStats {
+            recomputable_run_sync_skips: 1,
+            ..valid
+        },
+        ExternalSortIoStats {
             codec: ExternalSortCodecStats {
                 encoded_crc_calls: 2,
                 ..valid.codec

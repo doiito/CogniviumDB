@@ -388,6 +388,26 @@ impl RetentionDeltaTarget for ArrayTarget {
 }
 
 #[test]
+fn unsupported_pre_durable_target_refuses_without_applying_or_retaining_batch() {
+    let memory = SharedMemoryBudget::new(8 * 1024 * 1024);
+    let target = ArrayTarget::new(&memory);
+    let baseline = memory.usage().used;
+    let dynamic: &dyn RetentionDeltaTarget = &target;
+    assert_eq!(
+        dynamic
+            .prepare_publication(
+                prepare(&batch(four_tables()), &memory),
+                Deadline::unbounded()
+            )
+            .unwrap_err()
+            .code,
+        "RETENTION_DELTA_PREPARE_UNSUPPORTED"
+    );
+    assert_eq!(dynamic.watermark(), CommitSeq(0));
+    assert_eq!(memory.usage().used, baseline);
+}
+
+#[test]
 fn object_safe_spi_runs_independent_array_with_snapshot_ownership() {
     let memory = SharedMemoryBudget::new(8 * 1024 * 1024);
     let target = ArrayTarget::new(&memory);

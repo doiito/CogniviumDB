@@ -39,6 +39,22 @@ async fn observation_ttl_requires_knowledge_manage_before_body_parsing() {
         app.clone().oneshot(denied).await.unwrap().status(),
         StatusCode::FORBIDDEN
     );
+    let budget_refusal = Request::builder()
+        .method("POST")
+        .uri("/v1/knowledge/observations/maintenance/reap-expired")
+        .header("content-type", "application/json")
+        .header("authorization", "Bearer manager-key")
+        .body(Body::from(format!(
+            "{{\"cutoff\":{cutoff},\"max_items\":1,\"max_schedule_materialized_bytes\":1}}"
+        )))
+        .unwrap();
+    let refused = app.clone().oneshot(budget_refusal).await.unwrap();
+    assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let error: serde_json::Value =
+        serde_json::from_slice(&to_bytes(refused.into_body(), 16_384).await.unwrap()).unwrap();
+    assert_eq!(error["code"], "OBSERVATION_EXPIRY_LIMIT");
+    assert_eq!(error["retryable"], true);
+    assert_eq!(db.metrics().unwrap().commit_seq, staged.commit_seq);
     let allowed = Request::builder()
         .method("POST")
         .uri("/v1/knowledge/observations/maintenance/reap-expired")

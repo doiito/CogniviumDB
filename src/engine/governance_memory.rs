@@ -175,3 +175,6 @@ fn memory_error(_: cognivium_common::StableError) -> Error {
         message: "governance planning memory is unavailable".into(),
     }
 }
+
+#[cfg(test)]
+mod tests;

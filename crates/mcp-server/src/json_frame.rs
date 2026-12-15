@@ -8,6 +8,8 @@ use std::{
 use tokio::io::{AsyncBufRead, AsyncRead, BufReader, ReadBuf};
 
 mod check;
+#[cfg(test)]
+mod tests;
 
 /// Production stdio admission, including decoded duplicate keys and JSON shape.
 /// Invalid input cancels the connection; no bytes of that frame are exposed.
@@ -155,4 +157,9 @@ pub(crate) fn validate_json_bytes(
     maximum_nodes: usize,
 ) -> Result<(), serde_json::Error> {
     check::validate(bytes, maximum_depth, maximum_nodes)
+}
+
+#[cfg(feature = "fuzzing")]
+pub(crate) fn validate_fuzz_frame(bytes: &[u8], depth: usize, nodes: usize) -> bool {
+    check::validate(bytes, depth, nodes).is_ok()
 }

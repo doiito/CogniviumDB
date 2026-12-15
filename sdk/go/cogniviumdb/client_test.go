@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -70,6 +71,37 @@ func TestQueryPageEndpoint(t *testing.T) {
 	}
 }
 
+func TestEncryptedIndexEndpoints(t *testing.T) {
+	build := BuildIndexGenerationEndpoint()
+	if build.method != http.MethodPost || build.pathAndQuery != "/v1/indexes/generations" || !build.requiresIdempotency || build.bodyPolicy != bodyRequired {
+		t.Fatalf("unexpected index build endpoint: %#v", build)
+	}
+	active, err := ActiveIndexGenerationEndpoint("claim/fulltext")
+	if err != nil || active.pathAndQuery != "/v1/indexes/claim%2Ffulltext/active-generation" || active.method != http.MethodGet || active.bodyPolicy != bodyForbidden {
+		t.Fatalf("unexpected active index endpoint: %#v %v", active, err)
+	}
+	exact, err := IndexGenerationEndpoint("claim-fulltext", ^uint64(0))
+	if err != nil || exact.pathAndQuery != "/v1/indexes/claim-fulltext/generations/18446744073709551615" {
+		t.Fatalf("unexpected exact index endpoint: %#v %v", exact, err)
+	}
+	if _, err := IndexGenerationEndpoint("claim-fulltext", 0); err == nil {
+		t.Fatal("zero index generation accepted")
+	}
+	if _, err := ActiveIndexGenerationEndpoint("bad\nindex"); err == nil {
+		t.Fatal("control character in index ID accepted")
+	}
+	for name, resolve := range map[string]func(string) (Endpoint, error){
+		"activate": ActivateIndexGenerationEndpoint,
+		"rollback": RollbackIndexGenerationEndpoint,
+		"reclaim":  ReclaimIndexGenerationsEndpoint,
+	} {
+		endpoint, err := resolve("claim-fulltext")
+		if err != nil || endpoint.method != http.MethodPost || !endpoint.requiresIdempotency || endpoint.pathAndQuery != "/v1/indexes/claim-fulltext/"+name {
+			t.Fatalf("unexpected %s endpoint: %#v %v", name, endpoint, err)
+		}
+	}
+}
+
 func loadGolden(t *testing.T) goldenContract {
 	t.Helper()
 	data, err := os.ReadFile("../../contract/v1-golden.json")
@@ -81,6 +113,37 @@ func loadGolden(t *testing.T) goldenContract {
 		t.Fatal(err)
 	}
 	return golden
+}
+
+func TestSharedBearerCredentialOracle(t *testing.T) {
+	data, err := os.ReadFile("../../contract/v1-credentials.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var contract struct {
+		SchemaVersion int `json:"schema_version"`
+		Cases         []struct {
+			Name   string `json:"name"`
+			Value  string `json:"value"`
+			Repeat int    `json:"repeat"`
+			Valid  bool   `json:"valid"`
+		} `json:"cases"`
+	}
+	if err := json.Unmarshal(data, &contract); err != nil {
+		t.Fatal(err)
+	}
+	if contract.SchemaVersion != 1 {
+		t.Fatalf("credential schema version %d", contract.SchemaVersion)
+	}
+	for _, testCase := range contract.Cases {
+		repeat := testCase.Repeat
+		if repeat == 0 {
+			repeat = 1
+		}
+		if actual := validBearerCredential(strings.Repeat(testCase.Value, repeat)); actual != testCase.Valid {
+			t.Errorf("credential case %q: got %t, want %t", testCase.Name, actual, testCase.Valid)
+		}
+	}
 }
 
 func TestGoldenPathsAndConfiguration(t *testing.T) {
@@ -98,6 +161,38 @@ func TestGoldenPathsAndConfiguration(t *testing.T) {
 	}
 	if endpoint := SearchMemoriesEndpoint(); endpoint.method != http.MethodPost || endpoint.pathAndQuery != "/v1/memories/search" || endpoint.requiresIdempotency {
 		t.Fatalf("memory search endpoint: %#v", endpoint)
+	}
+	if endpoint := RecordMemoryFeedbackEndpoint(); endpoint.method != http.MethodPost || endpoint.pathAndQuery != "/v1/memory-feedback" || !endpoint.requiresIdempotency || endpoint.bodyPolicy != bodyRequired {
+		t.Fatalf("memory feedback write endpoint: %#v", endpoint)
+	}
+	if endpoint := RecordReviewedMemoryFeedbackEndpoint(); endpoint.pathAndQuery != "/v1/memory-feedback/reviewed" || !endpoint.requiresIdempotency {
+		t.Fatalf("reviewed memory feedback endpoint: %#v", endpoint)
+	}
+	if endpoint := SearchMemoryFeedbackEndpoint(); endpoint.pathAndQuery != "/v1/memory-feedback/search" || endpoint.requiresIdempotency {
+		t.Fatalf("memory feedback search endpoint: %#v", endpoint)
+	}
+	feedback, err := GetMemoryFeedbackEndpoint("feedback/a?b")
+	if err != nil || feedback.method != http.MethodGet || feedback.pathAndQuery != "/v1/memory-feedback/feedback%2Fa%3Fb" || feedback.bodyPolicy != bodyForbidden {
+		t.Fatalf("memory feedback point endpoint: %#v %v", feedback, err)
+	}
+	adjudicate, err := AdjudicateMemoryFeedbackEndpoint("feedback/a?b")
+	if err != nil || adjudicate.method != http.MethodPost || adjudicate.pathAndQuery != "/v1/memory-feedback/feedback%2Fa%3Fb/adjudications" || !adjudicate.requiresIdempotency || adjudicate.bodyPolicy != bodyRequired {
+		t.Fatalf("memory feedback adjudication endpoint: %#v %v", adjudicate, err)
+	}
+	current, err := GetMemoryFeedbackAdjudicationEndpoint("feedback/a?b")
+	if err != nil || current.method != http.MethodGet || current.pathAndQuery != "/v1/memory-feedback/feedback%2Fa%3Fb/adjudication" || current.requiresIdempotency || current.bodyPolicy != bodyForbidden {
+		t.Fatalf("memory feedback adjudication current endpoint: %#v %v", current, err)
+	}
+	history, err := SearchMemoryFeedbackAdjudicationsEndpoint("feedback/a?b")
+	if err != nil || history.method != http.MethodPost || history.pathAndQuery != "/v1/memory-feedback/feedback%2Fa%3Fb/adjudications/search" || history.requiresIdempotency || history.bodyPolicy != bodyRequired {
+		t.Fatalf("memory feedback adjudication history endpoint: %#v %v", history, err)
+	}
+	if endpoint := ConsolidateMemoryEndpoint(); endpoint.pathAndQuery != "/v1/memory-consolidations" || !endpoint.requiresIdempotency {
+		t.Fatalf("memory consolidation endpoint: %#v", endpoint)
+	}
+	consolidation, err := GetMemoryConsolidationEndpoint("proof/a?b")
+	if err != nil || consolidation.pathAndQuery != "/v1/memory-consolidations/proof%2Fa%3Fb" || consolidation.bodyPolicy != bodyForbidden {
+		t.Fatalf("memory consolidation point endpoint: %#v %v", consolidation, err)
 	}
 	if endpoint := ReapExpiredMemoriesEndpoint(); endpoint.method != golden.MemoryTTLReapPath.Method || endpoint.pathAndQuery != golden.MemoryTTLReapPath.PathAndQuery || endpoint.requiresIdempotency != golden.MemoryTTLReapPath.RequiresIdempotency {
 		t.Fatalf("memory TTL reaper endpoint: %#v", endpoint)
@@ -242,30 +337,39 @@ func TestRequestContractErrorAndBounds(t *testing.T) {
 }
 
 func TestDeletionApprovalHeaderAndOptionBoundary(t *testing.T) {
-	var approvalSeen atomic.Bool
-	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		if request.Header.Get("Authorization") != "Bearer primary-token" || request.Header.Get("X-Cognivium-Approval-Authorization") != "Bearer approval-token" {
+	maximum := strings.Repeat("a", maximumBearerBytes)
+	var calls atomic.Int32
+	transport := roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		calls.Add(1)
+		if request.Header.Get("Authorization") != "Bearer "+maximum || request.Header.Get("X-Cognivium-Approval-Authorization") != "Bearer "+maximum {
 			t.Error("deletion governance credentials mismatch")
 		}
-		approvalSeen.Store(true)
-		writer.Header().Set(ProtocolVersionHeader, ProtocolVersion)
-		writer.Header().Set("Content-Type", "application/json")
-		_, _ = writer.Write([]byte(`{}`))
-	}))
-	defer server.Close()
-	client, err := NewClient(Config{BaseURL: server.URL, BearerToken: "primary-token", AllowInsecureLoopback: true})
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header: http.Header{
+				ProtocolVersionHeader: []string{ProtocolVersion},
+				"Content-Type":        []string{"application/json"},
+			},
+			Body: io.NopCloser(strings.NewReader(`{}`)),
+		}, nil
+	})
+	client, err := NewClient(Config{BaseURL: "https://db.example", BearerToken: maximum, Transport: transport})
 	if err != nil {
 		t.Fatal(err)
 	}
 	endpoint, _ := EstablishDeletionHoldEndpoint("deletion:1:abc")
-	_, err = client.Do(context.Background(), endpoint, map[string]any{"reason": "secret"}, RequestOptions{ApprovalBearerToken: "approval-token"})
-	if err != nil || !approvalSeen.Load() {
+	_, err = client.Do(context.Background(), endpoint, map[string]any{"reason": "secret"}, RequestOptions{ApprovalBearerToken: maximum})
+	if err != nil || calls.Load() != 1 {
 		t.Fatalf("approval request failed: %v", err)
 	}
 	_, err = client.Do(context.Background(), QueryEndpoint(), map[string]string{"cypher": "RETURN 1"}, RequestOptions{ApprovalBearerToken: "approval-token"})
 	var clientError *ClientError
 	if !errors.As(err, &clientError) || clientError.Kind != FailureInvalidRequest {
 		t.Fatalf("approval token accepted by ordinary endpoint: %#v", err)
+	}
+	_, err = client.Do(context.Background(), endpoint, map[string]any{"reason": "secret"}, RequestOptions{ApprovalBearerToken: "approval=token"})
+	if !errors.As(err, &clientError) || clientError.Kind != FailureInvalidRequest || calls.Load() != 1 {
+		t.Fatalf("invalid approval token reached transport: %#v", err)
 	}
 }
 

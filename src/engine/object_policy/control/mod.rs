@@ -20,6 +20,8 @@ mod operations;
 mod query;
 pub(in crate::engine) use encrypted::prepare_control_for_encrypted;
 pub(in crate::engine) use query::ControlQueryBinding;
+#[cfg(test)]
+mod tests;
 
 pub struct ObjectSecurityAnchorControl {
     config: config::Document,

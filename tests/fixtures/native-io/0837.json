@@ -1,0 +1,10 @@
+{
+  "members": [
+    {
+      "test": "engine::initialization::encrypted_bootstrap::root_upgrade_process_tests::actual_upgrade_term_and_kill_at_every_persistent_boundary_recover_original_records"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::root_upgrade_process_tests::actual_authenticated_cleanup_term_and_kill_preserve_legacy_and_current_roots"
+    }
+  ]
+}

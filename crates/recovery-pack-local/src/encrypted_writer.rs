@@ -301,6 +301,9 @@ mod tests {
     use cognivium_resource_governor::{DeviceIoGovernor, IoContext, IoGovernorConfig};
     use zeroize::Zeroizing;
 
+    #[cfg(target_os = "linux")]
+    mod source_ownership;
+
     const KEY_ID: &str = "arn:aws:kms:local:key/recovery-pack-test";
     const DATABASE_ID: [u8; 16] = [41; 16];
     const DOMAIN: [u8; 16] = [42; 16];

@@ -35,6 +35,9 @@ mod source;
 mod succession;
 mod validation;
 
+#[cfg(test)]
+mod tests;
+
 pub(in crate::engine) use active::current_active_anchor_for_host;
 pub(in crate::engine) use active::floor_error as data_floor_error;
 pub use active::{

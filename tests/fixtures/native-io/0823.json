@@ -1,0 +1,13 @@
+{
+  "members": [
+    {
+      "test": "engine::encrypted_database::observation_state_tests::plain_original_metadata_budget_refusal_leaves_wal_and_state_unchanged_and_retries_exact_key"
+    },
+    {
+      "test": "engine::encrypted_database::observation_state_tests::plain_persisted_review_observation_keeps_payload_out_of_resident_state"
+    },
+    {
+      "test": "engine::encrypted_database::observation_state_tests::encrypted_persisted_review_observation_keeps_payload_out_of_resident_state"
+    }
+  ]
+}

@@ -78,8 +78,13 @@ fn measure(
     let started = Instant::now();
     for _ in 0..iterations {
         let allocation_unit = if governed {
-            let guard = reserve_namespace(root, 1, governor, context, Some(counters))
-                .expect("namespace capacity guard");
+            let guard = reserve_namespace(
+                root,
+                1,
+                RecoveryPackIo::unbounded(governor, context, None),
+                Some(counters),
+            )
+            .expect("namespace capacity guard");
             let unit = guard.allocation_unit_bytes();
             black_box(&guard);
             unit
@@ -94,8 +99,14 @@ fn measure(
                 RecoveryPackGrowthCapacityPlan::new(logical, shape.write_bytes, allocation_unit)
                     .unwrap();
             if governed {
-                let permit = reserve_growth(root, plan, 1, governor, context, Some(counters))
-                    .expect("governed growth capacity");
+                let permit = reserve_growth(
+                    root,
+                    plan,
+                    1,
+                    RecoveryPackIo::unbounded(governor, context, None),
+                    Some(counters),
+                )
+                .expect("governed growth capacity");
                 black_box(permit.reserved_bytes());
                 drop(permit);
             } else {

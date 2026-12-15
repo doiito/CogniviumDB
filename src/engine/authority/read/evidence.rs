@@ -102,3 +102,6 @@ pub(super) fn memory_limit() -> Error {
         message: "original query memory cannot admit Evidence input and decoder".into(),
     }
 }
+
+#[cfg(test)]
+mod tests;

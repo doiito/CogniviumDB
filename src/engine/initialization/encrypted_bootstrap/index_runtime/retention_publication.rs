@@ -15,6 +15,9 @@ use cognivium_resource_governor::DeviceIoGovernor;
 use cognivium_retention_catalog::{RetentionGenerationRecord, RetentionOpenState};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 
+#[cfg(test)]
+mod tests;
+
 pub(in crate::engine) struct ReadyRetentionRequest<'a> {
     pub authorization: Option<&'a dyn crate::QueryIdentityVerifier>,
     pub source: &'a Arc<EncryptedLocalArtifactStore>,

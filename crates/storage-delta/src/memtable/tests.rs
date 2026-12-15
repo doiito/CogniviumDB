@@ -1,6 +1,27 @@
 use super::*;
 use cognivium_storage_columnar::{LazyPhysicalRow, RowOperation};
 
+#[test]
+fn empty_snapshot_keeps_original_account_without_nodes_or_fresh_pool() {
+    let memory = SharedMemoryBudget::new(128);
+    let occupied = memory.reserve(128).unwrap();
+    let before = memory.usage();
+    let empty = DeltaSnapshot::empty_with_memory(memory.clone());
+    assert!(empty.is_empty());
+    assert_eq!(empty.logical_bytes(), 0);
+    assert!(empty.rows.budget().shares_account(&memory));
+    assert_eq!(memory.usage(), before);
+    assert!(
+        empty
+            .visible(&ResourceId::parse("absent").unwrap(), CommitSeq(1))
+            .is_none()
+    );
+    drop(empty);
+    assert_eq!(memory.usage(), before);
+    drop(occupied);
+    assert_eq!(memory.usage().used, 0);
+}
+
 pub(super) fn row(id: usize, seq: u64, bytes: usize) -> PhysicalRow {
     PhysicalRow {
         resource_id: ResourceId::parse(format!("r-{id:05}")).unwrap(),
@@ -52,6 +73,57 @@ fn snapshot_and_point_share_payloads_and_preserve_every_version() {
     assert!(table.retained_usage().used > 0);
     drop(old);
     assert_eq!(table.retained_usage().used, 0);
+}
+
+#[test]
+fn borrowed_and_shared_lookups_match_long_key_versions_for_pinned_roots() {
+    let ids = (0..8)
+        .map(|n| ResourceId::parse(format!("{}{n:02}", "中".repeat(42))).unwrap())
+        .collect::<Vec<_>>();
+    assert!(ids.iter().all(|id| id.as_str().len() == 128));
+    let mut table = DeltaMemTable::new(DeltaLimits::default()).unwrap();
+    let empty = table.snapshot();
+    let mut rows = Vec::new();
+    for i in [2, 4, 6] {
+        for seq in [1, 3, 6] {
+            let mut item = row(i, seq, 4);
+            item.resource_id = ids[i].clone();
+            if seq == 3 {
+                item.operation = RowOperation::Delete;
+                item.payload.clear();
+            }
+            rows.push(item);
+        }
+    }
+    table.apply(&rows).unwrap();
+    let pinned = table.snapshot();
+    table.remove_through(CommitSeq(3)).unwrap();
+    let current = table.snapshot();
+    let usage = table.retained_usage();
+    for (root, removed) in [(&empty, u64::MAX), (&pinned, 0), (&current, 3)] {
+        for id in &ids {
+            for seq in [0, 1, 2, 3, 5, 6, u64::MAX] {
+                let snapshot = CommitSeq(seq);
+                let expected = rows
+                    .iter()
+                    .filter(|r| {
+                        &r.resource_id == id
+                            && r.commit_seq > CommitSeq(removed)
+                            && r.commit_seq <= snapshot
+                    })
+                    .max_by_key(|r| r.commit_seq);
+                let borrowed = root.visible(id, snapshot);
+                let shared = root.visible_shared(id, snapshot);
+                assert_eq!(borrowed, expected);
+                match (borrowed, shared) {
+                    (Some(a), Some(b)) => assert!(std::ptr::eq(a, &**b)),
+                    (None, None) => {}
+                    _ => panic!("inconsistent point lookup for {id:?} at {seq}"),
+                }
+            }
+        }
+    }
+    assert_eq!(table.retained_usage(), usage);
 }
 
 #[test]

@@ -235,3 +235,7 @@ pub fn decode<'a>(
         },
     })
 }
+
+#[cfg(test)]
+#[path = "format_tests.rs"]
+mod tests;

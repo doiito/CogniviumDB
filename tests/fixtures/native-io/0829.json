@@ -1,0 +1,10 @@
+{
+  "members": [
+    {
+      "test": "engine::artifact_retention::points_tests::worker_checks_every_evidence_binding_when_historical_version_is_cached"
+    },
+    {
+      "test": "engine::artifact_retention::points_tests::worker_original_budget_refusal_preserves_wal_and_exact_key_retries_and_reopens"
+    }
+  ]
+}

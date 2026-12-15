@@ -144,6 +144,10 @@ fn lesson_consolidation_is_atomic_provenanced_idempotent_and_recovered() {
         MemoryConsolidationMode::DeriveLesson,
         &["episode-2", "episode-1"],
     );
+    assert!(matches!(
+        db.consolidate_memory("tenant-a", "source-one", &request, &manager),
+        Err(Error::Conflict(_))
+    ));
     let response = db
         .consolidate_memory("tenant-a", "derive-lesson", &request, &manager)
         .unwrap();
@@ -153,6 +157,36 @@ fn lesson_consolidation_is_atomic_provenanced_idempotent_and_recovered() {
     assert_eq!(replay.id, response.id);
     assert_eq!(replay.commit_seq, response.commit_seq);
     assert!(replay.idempotent_replay);
+    let mut invalid_deadline = request.clone();
+    invalid_deadline.deadline_ms = u64::MAX;
+    assert!(matches!(
+        db.consolidate_memory("tenant-a", "derive-lesson", &invalid_deadline, &manager,),
+        Err(Error::InvalidInput(_))
+    ));
+    let mut drifted = request.clone();
+    drifted.text.push_str(" changed");
+    assert!(matches!(
+        db.consolidate_memory("tenant-a", "derive-lesson", &drifted, &manager),
+        Err(Error::Conflict(_))
+    ));
+    let identity_snapshot = authority::AuthorityRepository::capture_authority(
+        &db.storage,
+        response.commit_seq,
+        response.commit_seq,
+    )
+    .unwrap();
+    let identity = identity_snapshot
+        .object_identity(
+            "tenant-a",
+            cognivium_policy::ObjectKind::Memory,
+            "lesson-1",
+            Deadline::after(Duration::from_secs(30)),
+        )
+        .unwrap();
+    assert_eq!(
+        (identity.version, identity.commit_seq, identity.deleted),
+        (1, response.commit_seq, false)
+    );
 
     let proof = db.memory_consolidation("tenant-a", &response.id).unwrap();
     assert_eq!(proof.target_memory_id, "lesson-1");
@@ -169,6 +203,11 @@ fn lesson_consolidation_is_atomic_provenanced_idempotent_and_recovered() {
         lesson.source_digest,
         Some(format!("blake3:{}", proof.proof_digest.value))
     );
+    {
+        let state = db.state.read().unwrap();
+        assert!(state.resource.memory_current_owner_bytes("lesson-1") > 0);
+        assert!(state.resource.memory_history_owner_bytes().len() >= 3);
+    }
     let derivation = lesson.derivation.as_ref().unwrap();
     assert_eq!(derivation.consolidation_id, proof.id);
     assert_eq!(derivation.proof_digest, proof.proof_digest);
@@ -213,6 +252,11 @@ fn lesson_consolidation_is_atomic_provenanced_idempotent_and_recovered() {
             .iter()
             .any(|memory| memory.id == "lesson-1" && memory.derivation.is_some())
     );
+    {
+        let state = reopened.state.read().unwrap();
+        assert!(state.resource.memory_current_owner_bytes("lesson-1") > 0);
+        assert!(state.resource.memory_history_owner_bytes().len() >= 3);
+    }
     reopened.verify().unwrap();
     let verified_metrics = reopened.metrics().unwrap();
     assert_eq!(
@@ -234,6 +278,137 @@ fn lesson_consolidation_is_atomic_provenanced_idempotent_and_recovered() {
             .iter()
             .any(|memory| memory.id == "lesson-1" && memory.derivation.is_some())
     );
+}
+
+#[test]
+fn consolidation_planning_and_proof_read_have_exact_boundaries() {
+    let directory = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let db = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+    for (key, id) in [("boundary-one", "episode-1"), ("boundary-two", "episode-2")] {
+        db.upsert_memory("tenant-a", key, &memory(id, MemoryKind::Episodic))
+            .unwrap();
+    }
+    let actor = MemoryFeedbackPrincipal::authenticated("boundary-user", 1, [1; 32]).unwrap();
+    db.record_memory_feedback(
+        "tenant-a",
+        "boundary-feedback",
+        &feedback(
+            target("episode-1"),
+            MemoryFeedbackSignal::Helpful,
+            Vec::new(),
+            None,
+        ),
+        &actor,
+    )
+    .unwrap();
+    let manager = MemoryFeedbackPrincipal::reviewed("boundary-manager", 2, [2; 32]).unwrap();
+    let request = consolidation(
+        "boundary-lesson",
+        MemoryConsolidationMode::DeriveLesson,
+        &["episode-1", "episode-2"],
+    );
+    let state = db.state.read().unwrap();
+    let parent = cognivium_common::SharedMemoryBudget::new(32 * 1024 * 1024);
+    let planning = memory_consolidation_memory::MemoryConsolidationMemory::new(parent.clone());
+    let admission =
+        memory_consolidation::validate_memory_consolidation_request(&request, &manager, &planning)
+            .unwrap();
+    let plan = memory_consolidation::plan_memory_consolidation(
+        &state,
+        "tenant-a",
+        &request,
+        &manager,
+        now_millis(),
+        state.commit_seq + 1,
+        None,
+        admission,
+    )
+    .unwrap();
+    let required = planning.snapshot().memory.peak;
+    assert!(required > 1);
+    drop(plan);
+    assert_eq!(parent.usage().used, 0);
+
+    let short_parent = cognivium_common::SharedMemoryBudget::new(required - 1);
+    let short = memory_consolidation_memory::MemoryConsolidationMemory::new(short_parent.clone());
+    let admission =
+        memory_consolidation::validate_memory_consolidation_request(&request, &manager, &short)
+            .unwrap();
+    let error = memory_consolidation::plan_memory_consolidation(
+        &state,
+        "tenant-a",
+        &request,
+        &manager,
+        now_millis(),
+        state.commit_seq + 1,
+        None,
+        admission,
+    )
+    .err()
+    .unwrap();
+    assert!(matches!(
+        error,
+        Error::Backpressure { ref code, .. } if code == "MEMORY_CONSOLIDATION_MEMORY"
+    ));
+    assert_eq!(short_parent.usage().used, 0);
+
+    let exact_parent = cognivium_common::SharedMemoryBudget::new(required);
+    let exact = memory_consolidation_memory::MemoryConsolidationMemory::new(exact_parent.clone());
+    let admission =
+        memory_consolidation::validate_memory_consolidation_request(&request, &manager, &exact)
+            .unwrap();
+    let plan = memory_consolidation::plan_memory_consolidation(
+        &state,
+        "tenant-a",
+        &request,
+        &manager,
+        now_millis(),
+        state.commit_seq + 1,
+        None,
+        admission,
+    )
+    .unwrap();
+    drop(plan);
+    assert_eq!(exact_parent.usage().used, 0);
+    drop(state);
+
+    let response = db
+        .consolidate_memory("tenant-a", "boundary-consolidate", &request, &manager)
+        .unwrap();
+    let state = db.state.read().unwrap();
+    let query_memory = cognivium_common::SharedMemoryBudget::new(1024 * 1024);
+    let proof = memory_consolidation::governed_memory_consolidation(
+        &state,
+        "tenant-a",
+        &response.id,
+        &query_memory,
+    )
+    .unwrap();
+    let proof_bytes = query_memory.usage().peak;
+    drop(proof);
+    assert_eq!(query_memory.usage().used, 0);
+    let proof_short = cognivium_common::SharedMemoryBudget::new(proof_bytes - 1);
+    assert!(matches!(
+        memory_consolidation::governed_memory_consolidation(
+            &state,
+            "tenant-a",
+            &response.id,
+            &proof_short,
+        ),
+        Err(Error::Backpressure { ref code, .. })
+            if code == "MEMORY_CONSOLIDATION_RESPONSE_MEMORY"
+    ));
+    assert_eq!(proof_short.usage().used, 0);
+    let proof_exact = cognivium_common::SharedMemoryBudget::new(proof_bytes);
+    let proof = memory_consolidation::governed_memory_consolidation(
+        &state,
+        "tenant-a",
+        &response.id,
+        &proof_exact,
+    )
+    .unwrap();
+    drop(proof);
+    assert_eq!(proof_exact.usage().used, 0);
 }
 
 #[test]

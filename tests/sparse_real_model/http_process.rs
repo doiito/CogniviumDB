@@ -83,24 +83,30 @@ fn read_bounded(path: &Path) -> Vec<u8> {
     bytes
 }
 
-fn ready_event(bytes: &[u8], address: &str) -> bool {
+fn listening_event(bytes: &[u8], address: &str) -> bool {
     bytes.split(|byte| *byte == b'\n').any(|line| {
         serde_json::from_slice::<Value>(line).is_ok_and(|value| {
             value["target"] == "cogniviumd"
-                && value["fields"]["message"] == "CogniviumDB is ready"
+                && value["fields"]["message"] == "CogniviumDB is listening"
                 && value["fields"]["address"] == address
         })
     })
 }
 
 #[test]
-fn readiness_requires_the_owned_process_event_and_exact_address() {
-    let valid = br#"{"target":"cogniviumd","fields":{"message":"CogniviumDB is ready","address":"127.0.0.1:18001"}}"#;
-    assert!(ready_event(valid, "127.0.0.1:18001"));
-    assert!(!ready_event(valid, "127.0.0.1:18002"));
-    assert!(!ready_event(&valid[..valid.len() - 1], "127.0.0.1:18001"));
-    assert!(!ready_event(br#"{"status":"ready"}"#, "127.0.0.1:18001"));
-    assert!(!ready_event(br#"{"target":"other","fields":{"message":"CogniviumDB is ready","address":"127.0.0.1:18001"}}"#, "127.0.0.1:18001"));
+fn listener_requires_the_owned_process_event_and_exact_address() {
+    let valid = br#"{"target":"cogniviumd","fields":{"message":"CogniviumDB is listening","address":"127.0.0.1:18001"}}"#;
+    assert!(listening_event(valid, "127.0.0.1:18001"));
+    assert!(!listening_event(valid, "127.0.0.1:18002"));
+    assert!(!listening_event(
+        &valid[..valid.len() - 1],
+        "127.0.0.1:18001"
+    ));
+    assert!(!listening_event(
+        br#"{"status":"ready"}"#,
+        "127.0.0.1:18001"
+    ));
+    assert!(!listening_event(br#"{"target":"other","fields":{"message":"CogniviumDB is listening","address":"127.0.0.1:18001"}}"#, "127.0.0.1:18001"));
 }
 
 pub struct Process {
@@ -231,7 +237,7 @@ impl Daemon {
         let deadline = Instant::now() + STARTUP_LIMIT;
         loop {
             daemon.process.require_alive();
-            if ready_event(&read_bounded(&daemon.process.output), &address.to_string())
+            if listening_event(&read_bounded(&daemon.process.output), &address.to_string())
                 && let Ok(response) = daemon
                     .http
                     .get(format!("{}/health/ready", daemon.base))

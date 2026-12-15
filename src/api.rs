@@ -1356,8 +1356,14 @@ mod tests {
     use axum::http::Request;
     use tower::ServiceExt;
 
+    mod authorization_reload_tests;
     mod index_idempotency_tests;
+    mod resource_write_identity_tests;
     mod retrieval_budget_tests;
+    mod schema_list_wire_tests;
+    mod semantic_derived_tests;
+    mod semantic_process_tests;
+    mod transport_tests;
     mod ttl_authorization_tests;
 
     const EXPLAIN_QUERY: &str =

@@ -6,7 +6,7 @@ use cognivium_common::Deadline;
 use super::*;
 use crate::{DeviceIoOperationLimits, DeviceIoScopedOperation};
 
-fn root(entries: usize) -> tempfile::TempDir {
+pub(super) fn root(entries: usize) -> tempfile::TempDir {
     let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
     for entry in 0..entries {
         fs::write(root.path().join(format!("file-{entry:04}")), []).unwrap();
@@ -14,7 +14,7 @@ fn root(entries: usize) -> tempfile::TempDir {
     root
 }
 
-fn operation(
+pub(super) fn operation(
     governor: &DeviceIoGovernor,
     metadata: u64,
     deadline: Deadline,

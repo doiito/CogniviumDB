@@ -424,7 +424,7 @@ mod tests {
 
     #[test]
     fn query_and_checkpoint_fixture_is_verified_and_atomically_published() {
-        let temporary = tempfile::tempdir_in("target").unwrap();
+        let temporary = tempfile::tempdir().unwrap();
         let root = fs::canonicalize(temporary.path()).unwrap();
         let workspace = root.join("workspace");
         fs::create_dir(&workspace).unwrap();

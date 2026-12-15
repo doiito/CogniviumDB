@@ -9,6 +9,10 @@ license = "Apache-2.0"
 default = []
 metadata-tail-validation = ["cognivium-storage-columnar/metadata-tail"]
 
+[[test]]
+name = "metadata_tail"
+required-features = ["metadata-tail-validation"]
+
 [dependencies]
 blake3 = "1.8.5"
 cognivium-common = { path = "../common" }

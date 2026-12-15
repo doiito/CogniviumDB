@@ -16,6 +16,8 @@ use cognivium_types::{CommitSeq, Generation, IndexId, ProviderId, ResourceId, Te
 
 use super::*;
 
+mod reuse;
+
 #[derive(Debug)]
 struct WireCursor {
     records: Vec<(Vec<u8>, Vec<u8>)>,
@@ -523,6 +525,74 @@ fn local_workspace_publishes_scrubs_and_reopens_point_route_without_buffering_it
 
     let snapshot = store
         .open_range(&key, &published.manifest.manifest_digest)
+        .unwrap();
+    let file = snapshot.files.get("point-route.bin").unwrap();
+    let index = PointRouteIndex::open(
+        file.source.clone(),
+        maximum_node_bytes,
+        wire_identity(),
+        PointRouteMetrics::default(),
+    )
+    .unwrap();
+    let keys = [records[17].key.clone(), records[4_999].key.clone()];
+    let mut query_budget = ResourceBudget::new(
+        keys.len(),
+        file.metadata.bytes,
+        Deadline::after(Duration::from_secs(10)),
+    );
+    let located = index.locate(&keys, &mut query_budget).unwrap();
+    assert_eq!(located[0], Some(records[17].locator));
+    assert_eq!(located[1], Some(records[4_999].locator));
+}
+
+#[test]
+fn encrypted_workspace_preserves_real_point_route_backlinks_and_queries() {
+    let records = (0..5_000)
+        .map(|index| wire_record("tenant", &format!("resource-{index:08}"), index))
+        .collect::<Vec<_>>();
+    let maximum_node_bytes = 16 * 1024;
+    let plan = plan_point_route_build(
+        PointRouteBuildShape::from_records(&records).unwrap(),
+        maximum_node_bytes,
+    )
+    .unwrap();
+    let producer = PointRouteWorkspaceProducer {
+        records: records.clone(),
+        maximum_node_bytes,
+        identity: wire_identity(),
+        plan,
+    };
+    let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let store = crate::encrypted_test_support::store(root.path());
+    let key = cognivium_index_api::ArtifactKey {
+        index_id: IndexId::parse("encrypted-point-route-workspace").unwrap(),
+        generation: Generation(1),
+    };
+    let published = store
+        .publish_workspace(
+            cognivium_index_api::ArtifactManifestSeed {
+                format: FormatVersion { major: 1, minor: 3 },
+                key: key.clone(),
+                provider: ProviderId::parse("builtin.vector.point-route-test").unwrap(),
+                descriptor_digest: Digest::blake3(b"point-route-descriptor"),
+                config_digest: Digest::blake3(b"point-route-config"),
+                watermark: IndexWatermark {
+                    base_seq: CommitSeq(5_000),
+                    delta_seq: CommitSeq(5_000),
+                    schema_generation: Generation(1),
+                    policy_generation: Generation(1),
+                },
+            },
+            Box::new(producer),
+        )
+        .unwrap();
+    assert_eq!(published.publication.logical_body().files.len(), 1);
+    assert_eq!(published.workspace.scratch_write_calls, 1);
+    assert_eq!(published.workspace.scratch_remove_calls, 1);
+    assert_eq!(published.output.verification.checked_entries, 5_000);
+
+    let snapshot = store
+        .open_range(&key, published.publication.encrypted_manifest_digest())
         .unwrap();
     let file = snapshot.files.get("point-route.bin").unwrap();
     let index = PointRouteIndex::open(

@@ -202,3 +202,80 @@ fn startup_provider_pressure_preserves_active_artifact_and_retry_succeeds() {
     let reopened = Database::open(DatabaseConfig::new(directory.path())).unwrap();
     assert_eq!(reopened.metrics().unwrap().claim_index_generation, 2);
 }
+
+#[test]
+fn distinct_chinese_bm25_build_publishes_and_reopens_under_udkp_quotas() {
+    let distinct: String = (0..288)
+        .map(|i| char::from_u32(0x4e00 + i).unwrap())
+        .collect();
+    for (total, index) in [(16_usize, 12_usize), (24, 20)] {
+        for (text, query) in [("公开样本".repeat(72), "公开"), (distinct.clone(), "一丁")] {
+            let root = tempfile::tempdir().unwrap();
+            let mut config = DatabaseConfig::new(root.path());
+            config.resources.retained_memory_hard_bytes = total << 30;
+            config.resources.index_provider_memory_hard_bytes = index << 30;
+            let db = Database::open(config.clone()).unwrap();
+            let mut observation = input();
+            observation.text = format!("record 259\n项目记录\n{text}");
+            let claim = db
+                .ingest("tenant-a", "body", observation)
+                .unwrap()
+                .claim_ids[0]
+                .clone();
+            let build = IndexBuildRequest {
+                index_id: "claim-fulltext".into(),
+                provider: "builtin.bm25".into(),
+                config: serde_json::json!({}),
+            };
+            let built = db
+                .build_index_generation("system", "build", &build)
+                .unwrap();
+            db.activate_index_generation(
+                "system",
+                "claim-fulltext",
+                "activate",
+                &IndexActivationRequest {
+                    generation: 2,
+                    expected_active_generation: None,
+                },
+            )
+            .unwrap();
+            let request = RetrievalRequest {
+                query: query.into(),
+                query_vector: vec![1.0, 0.0],
+                max_candidates: 10,
+                max_evidence: 10,
+                valid_time: Some(1),
+                mode: RetrievalMode::Strict,
+                ..RetrievalRequest::default()
+            };
+            let result = db.retrieve("tenant-a", &request).unwrap();
+            assert!(result.facts.iter().any(|fact| fact.claim.id == claim));
+            assert_eq!(result.trace.text_index_generation, 2);
+            assert!(db.retrieve("tenant-b", &request).unwrap().facts.is_empty());
+            assert_eq!(
+                db.metrics()
+                    .unwrap()
+                    .index_provider_memory_contract_violations,
+                0
+            );
+            drop(db);
+            let reopened = Database::open(config).unwrap();
+            let replay = reopened
+                .build_index_generation("system", "build", &build)
+                .unwrap();
+            assert_eq!(replay.commit_seq, built.commit_seq);
+            assert!(replay.idempotent_replay);
+            let result = reopened.retrieve("tenant-a", &request).unwrap();
+            assert!(result.facts.iter().any(|fact| fact.claim.id == claim));
+            assert_eq!(result.trace.text_index_generation, 2);
+            assert_eq!(
+                reopened
+                    .metrics()
+                    .unwrap()
+                    .index_provider_memory_contract_violations,
+                0
+            );
+        }
+    }
+}

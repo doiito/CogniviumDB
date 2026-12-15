@@ -150,5 +150,15 @@ fn encrypted_error(error: io::Error) -> StableError {
     }
 }
 
+#[cfg(test)]
+mod tests;
+
 #[cfg(feature = "metadata-read-scope")]
 mod read_scope;
+
+#[cfg(all(
+    test,
+    feature = "metadata-read-scope",
+    feature = "metadata-tail-validation"
+))]
+mod cost_comparison;

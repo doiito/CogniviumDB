@@ -26,3 +26,6 @@ fn nullable_progress<'de, D: Deserializer<'de>>(
 ) -> Result<Option<RetentionTerminalProgress>, D::Error> {
     Option::deserialize(deserializer)
 }
+
+#[cfg(test)]
+mod tests;

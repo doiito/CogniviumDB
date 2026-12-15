@@ -126,3 +126,6 @@ fn invalid() -> StableError {
         "owned page must fit its row cap and have positive logical progress",
     )
 }
+
+#[cfg(test)]
+mod tests;

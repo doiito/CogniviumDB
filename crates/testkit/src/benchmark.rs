@@ -1,11 +1,12 @@
 //! Shared, non-production reporting for opt-in CPU/component experiments.
 pub mod block_device;
 pub mod native_architecture;
+pub mod process_memory;
 pub mod replication_hdd;
 pub mod replication_hdd_operational;
 
 use std::fs::{File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -45,6 +46,86 @@ pub fn process_io_counters() -> Option<ProcessIoCounters> {
 pub struct ProcessIoCounters {
     pub storage_bytes: [u64; 2],
     pub read_write_calls: [u64; 2],
+}
+
+/// A bounded snapshot of Linux pressure-stall information for the I/O class.
+/// Percentages are point-in-time kernel observations, not process attribution.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct IoPressureSnapshot {
+    pub some: IoPressureLine,
+    pub full: IoPressureLine,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct IoPressureLine {
+    pub avg10: f64,
+    pub avg60: f64,
+    pub avg300: f64,
+    pub total_micros: u64,
+}
+
+impl IoPressureSnapshot {
+    pub fn capture() -> io::Result<Self> {
+        let mut text = String::new();
+        std::fs::File::open("/proc/pressure/io")?
+            .take(4097)
+            .read_to_string(&mut text)?;
+        Self::parse(&text)
+    }
+
+    pub fn parse(text: &str) -> io::Result<Self> {
+        if text.len() > 4096 {
+            return Err(invalid_pressure());
+        }
+        let mut lines = text.lines();
+        let some = parse_pressure_line(lines.next(), "some")?;
+        let full = parse_pressure_line(lines.next(), "full")?;
+        if lines.next().is_some() {
+            return Err(invalid_pressure());
+        }
+        Ok(Self { some, full })
+    }
+}
+
+fn parse_pressure_line(line: Option<&str>, expected: &str) -> io::Result<IoPressureLine> {
+    let mut fields = line.ok_or_else(invalid_pressure)?.split_whitespace();
+    if fields.next() != Some(expected) {
+        return Err(invalid_pressure());
+    }
+    let mut number = |name: &str| -> io::Result<f64> {
+        let field = fields.next().ok_or_else(invalid_pressure)?;
+        let value = field
+            .strip_prefix(name)
+            .ok_or_else(invalid_pressure)?
+            .parse::<f64>()
+            .map_err(|_| invalid_pressure())?;
+        if !value.is_finite() || !(0.0..=100.0).contains(&value) {
+            return Err(invalid_pressure());
+        }
+        Ok(value)
+    };
+    let avg10 = number("avg10=")?;
+    let avg60 = number("avg60=")?;
+    let avg300 = number("avg300=")?;
+    let total = fields
+        .next()
+        .and_then(|field| field.strip_prefix("total="))
+        .ok_or_else(invalid_pressure)?
+        .parse::<u64>()
+        .map_err(|_| invalid_pressure())?;
+    if fields.next().is_some() {
+        return Err(invalid_pressure());
+    }
+    Ok(IoPressureLine {
+        avg10,
+        avg60,
+        avg300,
+        total_micros: total,
+    })
+}
+
+fn invalid_pressure() -> io::Error {
+    io::Error::other("I/O pressure observation is absent, invalid or oversized")
 }
 
 /// Linux current-thread CPU execution and scheduler delay counters.
@@ -249,6 +330,27 @@ mod tests {
         assert!(
             parse_io_counters(&text.replace("read_bytes: 4096", "unavailable: 4096")).is_none()
         );
+    }
+
+    #[test]
+    fn io_pressure_parser_is_closed_bounded_and_preserves_full_avg60() {
+        let value = IoPressureSnapshot::parse(
+            "some avg10=1.25 avg60=2.50 avg300=3.75 total=42\n\
+             full avg10=4.25 avg60=5.00 avg300=6.75 total=24\n",
+        )
+        .unwrap();
+        assert_eq!(value.some.total_micros, 42);
+        assert_eq!(value.full.avg60, 5.0);
+        for invalid in [
+            "",
+            "some avg10=1 avg60=2 avg300=3 total=4\n",
+            "full avg10=1 avg60=2 avg300=3 total=4\nsome avg10=1 avg60=2 avg300=3 total=4\n",
+            "some avg10=101 avg60=2 avg300=3 total=4\nfull avg10=1 avg60=2 avg300=3 total=4\n",
+            "some avg10=1 avg60=2 avg300=3 total=4 extra=1\nfull avg10=1 avg60=2 avg300=3 total=4\n",
+        ] {
+            assert!(IoPressureSnapshot::parse(invalid).is_err(), "{invalid}");
+        }
+        assert!(IoPressureSnapshot::parse(&"x".repeat(4097)).is_err());
     }
 
     #[test]

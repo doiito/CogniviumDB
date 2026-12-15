@@ -1,0 +1,16 @@
+{
+  "members": [
+    {
+      "test": "engine::encrypted_database::retention::tests::aggregate::process::public_encrypted_build_immediate_interruption_recovers_original_generation_and_key"
+    },
+    {
+      "test": "engine::encrypted_database::retention::tests::aggregate::process::public_encrypted_build_batched_interruption_recovers_original_generation_and_key"
+    },
+    {
+      "test": "engine::encrypted_database::retention::tests::aggregate::memory::actual_publication_pressure_uses_original_ancestor_and_prepaid_compensation"
+    },
+    {
+      "test": "engine::encrypted_database::retention::tests::aggregate::memory::actual_durable_ready_tail_needs_no_new_parent_admission_and_keeps_original_response_fee"
+    }
+  ]
+}

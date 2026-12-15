@@ -33,6 +33,7 @@ fn request(snapshot_seq: Option<u64>) -> RetrievalRequest {
         valid_time: Some(1),
         snapshot_seq,
         mode: RetrievalMode::Strict,
+        ..RetrievalRequest::default()
     }
 }
 

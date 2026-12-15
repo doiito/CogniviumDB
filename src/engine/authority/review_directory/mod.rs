@@ -71,3 +71,6 @@ fn memory_error() -> Error {
 fn plan_error() -> Error {
     corrupt_message("review locator projection allocation plan overflows or is inconsistent")
 }
+
+#[cfg(test)]
+mod tests;

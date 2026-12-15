@@ -17,6 +17,10 @@ mod metrics;
 mod refresh;
 mod schedule;
 
+#[cfg(feature = "fuzzing")]
+#[doc(hidden)]
+pub mod fuzzing;
+
 pub use compose::{ComposedTrust, compose_trust};
 pub use config::{AddressScope, IssuerConfig, NetworkConfig, OidcConfig, RefreshConfig};
 pub use discovery::{DiscoveredJwks, validate_discovery};
@@ -34,6 +38,8 @@ pub const MAXIMUM_CA_BYTES: usize = 1_048_576;
 pub const MAXIMUM_DISCOVERY_BYTES: usize = 65_536;
 pub const MAXIMUM_JWKS_BYTES: usize = 1_048_576;
 
+#[cfg(test)]
+mod tests;
 pub use cache::{
     CachePublishPoint, CacheRecord, CacheStore, CacheTrustState, CachedIssuer, PreparedCacheRecord,
     StaleCacheTrust, prepare_cache_record,

@@ -5,6 +5,8 @@ mod authority_plan;
 mod build;
 mod config;
 mod distance;
+#[cfg(test)]
+mod encrypted_test_support;
 mod memory;
 mod metrics;
 mod model;

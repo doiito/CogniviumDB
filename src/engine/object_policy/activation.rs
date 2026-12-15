@@ -4,6 +4,8 @@ use cognivium_common::SharedMemoryBudget;
 use cognivium_policy_floor::directory::{AnchorError, DirectorySecurityAnchors};
 mod host;
 pub(in crate::engine) use host::{activate_anchor, bootstrap_anchor, open_anchor_source};
+#[cfg(test)]
+mod tests;
 
 /// Explicit bootstrap privilege, never decoded from tenant requests or inferred
 /// from an ordinary management principal. Bound to this database instance.

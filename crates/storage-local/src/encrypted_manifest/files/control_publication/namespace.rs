@@ -64,3 +64,6 @@ fn digest(path: &Path) -> [u8; 32] {
     }
     *hash.finalize().as_bytes()
 }
+
+#[cfg(test)]
+mod tests;

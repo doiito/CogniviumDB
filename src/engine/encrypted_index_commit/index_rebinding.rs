@@ -3,6 +3,8 @@ use super::index_plan::OwnedIndexRecord;
 use super::*;
 use cognivium_types::{Generation, IndexId};
 use std::marker::PhantomData;
+#[cfg(test)]
+mod replay_probe;
 
 pub(in crate::engine) struct IndexRebindingContract;
 pub(in crate::engine) struct RebindingPrepared<O> {

@@ -190,6 +190,91 @@ fn complete_cache_path_retains_hot_reads_and_checks_shadowed_duplicates() {
     );
 }
 
+fn version_readers(cached: bool, count: u64) -> Vec<SegmentReader> {
+    (1..=count)
+        .map(|seq| {
+            let item = row("a", seq, RowOperation::Put);
+            if cached {
+                SegmentReader::build(vec![item], ColumnarLimits::default())
+                    .unwrap()
+                    .1
+            } else {
+                build(vec![item], PayloadCompression::Raw)
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn small_point_merges_check_every_source_before_returning_memory() {
+    let mut table = DeltaMemTable::new(DeltaLimits::default()).unwrap();
+    let winner = row("a", 4, RowOperation::Delete);
+    table.apply(std::slice::from_ref(&winner)).unwrap();
+    let delta = table.snapshot();
+    let id = ResourceId::parse("a").unwrap();
+    for cached in [false, true] {
+        let readers = version_readers(cached, 3);
+        assert!(
+            readers
+                .iter()
+                .all(|r| r.point_working_set_fits_cache() == cached)
+        );
+        let refs = readers.iter().collect::<Vec<_>>();
+        for count in 1..=3 {
+            for _ in 0..32 {
+                let found = visible_row_readers(&refs[..count], &delta, &id, CommitSeq(4)).unwrap();
+                assert_eq!(found.as_ref(), Some(&winner));
+            }
+        }
+        for r in &readers {
+            assert_eq!(r.lazy_usage().payload_materializations, 0);
+            if cached {
+                assert!(r.cache_usage().unwrap().hits >= 31);
+            } else {
+                assert_eq!(r.lazy_usage().payload_read_extents, 0);
+            }
+        }
+    }
+}
+
+#[test]
+fn duplicates_across_the_small_merge_boundary_include_all_older_commits() {
+    let id = ResourceId::parse("a").unwrap();
+    for cached in [false, true] {
+        let readers = version_readers(cached, 16);
+        let refs = readers.iter().collect::<Vec<_>>();
+        for count in [3, 4, 5, 16] {
+            let snapshot = CommitSeq(count as u64);
+            let empty = DeltaSnapshot::default();
+            let valid = &refs[..count];
+            assert_eq!(
+                visible_row_readers(valid, &empty, &id, snapshot).unwrap(),
+                Some(row("a", snapshot.0, RowOperation::Put))
+            );
+            for index in [0, count - 2, count - 1] {
+                let mut repeated = valid.to_vec();
+                repeated.push(valid[index]);
+                assert_eq!(
+                    visible_row_readers(&repeated, &empty, &id, snapshot)
+                        .unwrap_err()
+                        .code,
+                    "DELTA_MERGE_CORRUPT"
+                );
+                let mut table = DeltaMemTable::new(DeltaLimits::default()).unwrap();
+                table
+                    .apply(&[row("a", index as u64 + 1, RowOperation::Delete)])
+                    .unwrap();
+                assert_eq!(
+                    visible_row_readers(valid, &table.snapshot(), &id, snapshot)
+                        .unwrap_err()
+                        .code,
+                    "DELTA_MERGE_CORRUPT"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn randomized_histories_match_an_independent_oracle_at_every_snapshot() {
     for compression in [

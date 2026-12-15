@@ -266,6 +266,7 @@ fn all_six_commit_paths_reject_admission_without_mutating_wal_or_idempotency() {
         context_id: "urn:context:admission:v1".into(),
         document: serde_json::json!({"@context":{"name":"urn:field:name"}}),
         actor: "test".into(),
+        deadline_ms: 1_000,
     };
     let shape: ShapeSetRegistrationRequest = serde_json::from_value(serde_json::json!({
         "shape_set_id":"admission-shapes", "actor":"test", "document":{"shapes":[{"shape_id":"admission", "target":"entity", "properties":[{"path":"state", "min_count":1, "max_count":1, "datatype":"string"}]}]}

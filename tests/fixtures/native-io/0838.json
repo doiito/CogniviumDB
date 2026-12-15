@@ -1,0 +1,7 @@
+{
+  "members": [
+    {
+      "test": "engine::initialization::encrypted_bootstrap::root_upgrade_backup_tests::real_backup_and_private_restore_preserve_pre_upgrade_rollback_and_durable_v3"
+    }
+  ]
+}

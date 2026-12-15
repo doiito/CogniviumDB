@@ -1,0 +1,25 @@
+{
+  "members": [
+    {
+      "test": "engine::encrypted_database::retention::tests::backup::public_some_backup_verify_restore_and_reopen_preserve_empty_and_populated_generations"
+    },
+    {
+      "test": "engine::encrypted_database::retention::tests::backup::real_backup_kms_reentry_advances_source_but_restores_the_original_captured_head"
+    },
+    {
+      "test": "engine::encrypted_database::retention::tests::backup::original_backup_parent_deadline_plan_failure_and_last_owner_release_are_enforced"
+    },
+    {
+      "test": "engine::encrypted_database::retention::tests::backup::backup_rejects_denied_missing_and_corrupt_some_files_without_repairing_source"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::tests::retention_restore::backup::existing_some_active_retired_and_failed_histories_backup_and_replay_all_original_files"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::tests::retention_restore::backup::reserved_and_durable_wal_windows_refuse_before_installing_any_retention_pin"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::tests::retention_restore::bound_retention_backup_preserves_all_files_while_authenticated_key_audit_succeeds"
+    }
+  ]
+}

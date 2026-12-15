@@ -148,3 +148,6 @@ pub(super) fn finish(
         input_owner,
     ))
 }
+
+#[cfg(test)]
+mod tests;

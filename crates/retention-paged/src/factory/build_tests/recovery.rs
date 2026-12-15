@@ -101,7 +101,17 @@ fn recover(fixture: &Fixture, preserved: &ArtifactManifest) {
 
 #[test]
 fn exhausted_metadata_builds_leave_owned_debt_then_reconcile_under_a_new_account() {
-    let reference = super::scoped_io::build_receipt();
+    for external in [false, true] {
+        metadata_cutoff_matrix(external);
+    }
+}
+
+fn metadata_cutoff_matrix(external: bool) {
+    let reference = super::scoped_io::build_receipt_for(Fixture::with_sort_mode(
+        false,
+        64 * 1024 * 1024,
+        external,
+    ));
     let limits = (1..=32)
         .chain([64, 128, 256, reference.metadata_operations - 1])
         .filter(|limit| *limit < reference.metadata_operations)
@@ -110,7 +120,7 @@ fn exhausted_metadata_builds_leave_owned_debt_then_reconcile_under_a_new_account
     let mut scratch_seen = false;
     let mut published_seen = false;
     for metadata in limits {
-        let fixture = Fixture::new(false, 64 * 1024 * 1024);
+        let fixture = Fixture::with_sort_mode(false, 64 * 1024 * 1024, external);
         let preserved = preserve_generation(&fixture);
         let operation = fixture
             .governor
@@ -133,9 +143,10 @@ fn exhausted_metadata_builds_leave_owned_debt_then_reconcile_under_a_new_account
         drop((result, operation, fixture));
         assert_eq!(memory.usage().used, 0, "cutoff {metadata}");
     }
-    assert!(
-        staging_seen && scratch_seen,
-        "exercise actual owned cleanup debt, not only preflight failures"
+    assert!(staging_seen, "exercise actual staging cleanup debt");
+    assert_eq!(
+        scratch_seen, external,
+        "actual multi-run debt must remain covered; resident sort creates none"
     );
     assert!(
         published_seen,
@@ -148,6 +159,7 @@ struct DelayedReplay {
     source: Arc<Source>,
     calls: AtomicUsize,
     expiry: OnceLock<Deadline>,
+    trace: crate::test_stage_trace::TestStageTrace,
 }
 
 impl RetentionGenerationSource for DelayedReplay {
@@ -165,9 +177,12 @@ impl RetentionGenerationSource for DelayedReplay {
     ) -> Result<()> {
         if self.calls.fetch_add(1, Ordering::Relaxed) == 4 {
             let expiry = self.expiry.get().expect("set after profile");
+            self.trace.event("first_replay", Some(*expiry), 5, None);
             while expiry.check().is_ok() {
                 std::thread::sleep(Duration::from_millis(10));
             }
+            self.trace
+                .event("replay_wait_expired", Some(*expiry), 5, None);
         }
         self.source.scan_table(table, deadline, sink)
     }
@@ -175,12 +190,23 @@ impl RetentionGenerationSource for DelayedReplay {
 
 #[test]
 fn actual_build_scope_expiry_keeps_debt_recoverable_without_extending_the_old_deadline() {
-    let fixture = Fixture::new(false, 64 * 1024 * 1024);
+    for external in [false, true] {
+        scope_expiry(external);
+    }
+}
+
+fn scope_expiry(external: bool) {
+    let fixture = Fixture::with_sort_mode(false, 64 * 1024 * 1024, external);
     let preserved = preserve_generation(&fixture);
     let source = Arc::new(DelayedReplay {
         source: fixture.source.clone(),
         calls: AtomicUsize::new(0),
         expiry: OnceLock::new(),
+        trace: crate::test_stage_trace::TestStageTrace::new(
+            "factory::build_tests::recovery::actual_build_scope_expiry_keeps_debt_recoverable_without_extending_the_old_deadline",
+            if external { "external" } else { "resident" },
+            fixture._root.path(),
+        ),
     });
     let mut request = fixture.request();
     request.source = source.clone();
@@ -189,21 +215,50 @@ fn actual_build_scope_expiry_keeps_debt_recoverable_without_extending_the_old_de
         .prepare_build(request, fixture.verification.clone())
         .unwrap();
     assert_eq!(source.calls.load(Ordering::Relaxed), 4);
+    source.trace.event("profile_complete", None, 4, None);
     let deadline = Deadline::after(Duration::from_secs(1));
     source.expiry.set(deadline).unwrap();
+    source.trace.event("scope_start", Some(deadline), 4, None);
     let operation = fixture
         .governor
         .observe_scoped_operation(&fixture.memory, limits(100_000), deadline)
         .unwrap();
     let result = operation.run(|| prepared.publish_and_open(&fixture.store));
+    source.trace.event(
+        "publication_return",
+        Some(deadline),
+        source.calls.load(Ordering::Relaxed),
+        result.as_ref().err().map(|error| error.code.as_str()),
+    );
+    if source.trace.enabled() {
+        let receipt = operation.receipt();
+        let receipt = serde_json::json!({
+            "root": fixture._root.path(),
+            "receipt": receipt.as_ref().ok(),
+            "error": receipt.as_ref().err().map(|error| error.code.as_str()),
+        });
+        eprintln!("RETENTION_TEST_RECEIPT {receipt}");
+    }
     assert!(result.is_err());
+    let error = result.as_ref().unwrap_err();
+    assert_eq!(error.code, "IO_OPERATION_DEADLINE");
+    assert!(error.retryable);
     assert!(source.calls.load(Ordering::Relaxed) > 4);
     let original: DeviceIoOperationReceipt = operation.seal().unwrap();
     assert!(original.metadata_operations > 0);
     assert!(debt(&fixture._root.path().join("artifacts/staging"), "build-") > 0);
-    assert!(debt(&fixture._root.path().join("scratch"), ".cognivium-sort-") > 0);
+    assert_eq!(
+        debt(&fixture._root.path().join("scratch"), ".cognivium-sort-") > 0,
+        external
+    );
     assert!(!fixture.store.contains(&fixture.seed.key).unwrap());
     recover(&fixture, &preserved);
+    source.trace.event(
+        "recovery_complete",
+        Some(deadline),
+        source.calls.load(Ordering::Relaxed),
+        None,
+    );
     assert_eq!(operation.receipt().unwrap(), original);
     let memory = fixture.memory.clone();
     drop((source, result, operation, fixture));

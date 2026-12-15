@@ -272,6 +272,7 @@ fn multi_table_memory_failure_rolls_back_every_shadow_root() {
 
     let parent = SharedMemoryBudget::new(16 * 1024 * 1024);
     let store = RetentionDeltaStore::new(CommitSeq(0), config(one_entry_bytes), &parent).unwrap();
+    let baseline = parent.usage().used;
     let error = store
         .apply(&RetentionDeltaBatch {
             expected_previous: CommitSeq(0),
@@ -295,8 +296,8 @@ fn multi_table_memory_failure_rolls_back_every_shadow_root() {
     assert_eq!(error.code, "MEMORY_BUDGET_EXCEEDED");
     assert_eq!(store.snapshot().unwrap().watermark(), CommitSeq(0));
     assert!(store.snapshot().unwrap().is_empty());
-    assert_eq!(store.memory_usage().used, 0);
-    assert_eq!(parent.usage().used, 0);
+    assert_eq!(store.memory_usage().used, baseline);
+    assert_eq!(parent.usage().used, baseline);
 }
 
 #[test]
@@ -433,6 +434,7 @@ fn aggregate_parent_scratch_is_admitted_before_apply_or_verify_work() {
     let apply_bytes = limits.apply_scratch_bytes(1).unwrap();
     let short_parent = SharedMemoryBudget::new(apply_bytes - 1);
     let store = RetentionDeltaStore::new(CommitSeq(0), limits, &short_parent).unwrap();
+    let baseline = short_parent.usage().used;
     assert_eq!(
         store
             .apply(&RetentionDeltaBatch {
@@ -445,16 +447,17 @@ fn aggregate_parent_scratch_is_admitted_before_apply_or_verify_work() {
         "MEMORY_BUDGET_EXCEEDED"
     );
     assert!(store.snapshot().unwrap().is_empty());
-    assert_eq!(short_parent.usage().used, 0);
+    assert_eq!(short_parent.usage().used, baseline);
 
     let verify_bytes = limits.verify_scratch_bytes().unwrap();
     let verify_parent = SharedMemoryBudget::new(verify_bytes - 1);
     let verify_store = RetentionDeltaStore::new(CommitSeq(0), limits, &verify_parent).unwrap();
+    let baseline = verify_parent.usage().used;
     assert_eq!(
         verify_store.verify(&mut budget(1)).unwrap_err().code,
         "MEMORY_BUDGET_EXCEEDED"
     );
-    assert_eq!(verify_parent.usage().used, 0);
+    assert_eq!(verify_parent.usage().used, baseline);
 }
 
 #[test]

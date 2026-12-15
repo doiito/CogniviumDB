@@ -392,6 +392,44 @@ fn absent_difference_reports_fall_back_to_safe_whole_file_replacement() {
 #[test]
 fn manifest_transition_and_plan_tampering_fail_closed() {
     let fixture = fixture();
+    let context_basis = ReplicaGenerationManifest::new_v4(
+        None,
+        fixture.basis.receiver.clone(),
+        fixture.basis.files.clone(),
+        Digest::blake3(b"basis-validation-context"),
+    )
+    .unwrap();
+    let changed_context_source = ReplicaGenerationManifest::new_v4(
+        Some(context_basis.generation_digest.clone()),
+        fixture.source.receiver.clone(),
+        fixture.source.files.clone(),
+        Digest::blake3(b"source-validation-context"),
+    )
+    .unwrap();
+    plan_generation_repair(
+        &context_basis,
+        &changed_context_source,
+        fixture.differences.clone(),
+        fixture.limits,
+    )
+    .unwrap();
+    let context_downgrade = ReplicaGenerationManifest::new_v2(
+        Some(context_basis.generation_digest.clone()),
+        fixture.source.receiver.clone(),
+        fixture.source.files.clone(),
+    )
+    .unwrap();
+    assert_eq!(
+        plan_generation_repair(
+            &context_basis,
+            &context_downgrade,
+            fixture.differences.clone(),
+            fixture.limits,
+        )
+        .unwrap_err()
+        .code,
+        "REPLICA_REPAIR_CONFLICT"
+    );
     let plan = plan_generation_repair(
         &fixture.basis,
         &fixture.source,

@@ -1,0 +1,16 @@
+{
+  "members": [
+    {
+      "test": "engine::evidence_authority_tests::directory::plain_evidence_admission_refuses_before_wal_and_retries_the_original_key"
+    },
+    {
+      "test": "engine::evidence_authority_tests::directory::plain_large_evidence_body_stays_on_disk_across_reopen"
+    },
+    {
+      "test": "engine::encrypted_database::evidence_state_tests::encrypted_evidence_admission_refuses_before_wal_and_retries_original_key"
+    },
+    {
+      "test": "engine::encrypted_database::evidence_state_tests::encrypted_large_evidence_body_stays_on_disk_across_reopen"
+    }
+  ]
+}

@@ -7,6 +7,8 @@ use crate::engine::indexes::artifact_open::{
 use cognivium_index_artifact_local::PreparedEncryptedArtifactReencryption;
 use std::ops::ControlFlow;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+#[cfg(test)]
+mod probes;
 
 pub(super) struct RebindingWork<'a> {
     reader: Option<OpenedGenerationDropOwner>,

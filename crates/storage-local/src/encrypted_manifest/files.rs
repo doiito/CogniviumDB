@@ -960,4 +960,6 @@ mod unpublished_run;
 pub(crate) use reencryption::{ReencryptedStoragePublication, ReencryptionPreparation};
 pub(crate) use resident_control::ResidentControlVersion;
 pub(crate) use retirement::RetirementAdmission;
+#[cfg(test)]
+mod tests;
 pub(crate) mod usage;

@@ -3,15 +3,25 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 mod budget_cursor;
+#[cfg(test)]
+mod cursor_test_support;
 mod governed_cursor;
 #[cfg(feature = "metadata-tail")]
 mod metadata_tail;
 pub use governed_cursor::{GovernedLazyPhysicalRow, GovernedLazyRowCursor};
 #[cfg(test)]
+mod combined_bench;
+#[cfg(test)]
 mod deferred_tests;
+#[cfg(test)]
+mod directory_tests;
+#[cfg(test)]
+mod fence_tests;
 #[cfg(test)]
 mod filter_tests;
 mod point;
+#[cfg(test)]
+mod scan_tests;
 mod scan_window;
 mod source_open;
 mod visible_scan;

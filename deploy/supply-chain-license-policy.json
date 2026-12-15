@@ -36,13 +36,6 @@
       "version": "0.8.0"
     },
     {
-      "checksum": "5b6317cd8c13e3ec9033cf2aa5aa92cd743f0f4f8a93cddc42ea0ae6ce3b8898",
-      "license": "Apache-2.0",
-      "name": "rmcp",
-      "reason": "The locked crates.io package does not contain a top-level license text.",
-      "version": "3.4.1"
-    },
-    {
       "checksum": "5c3082ca00d5a5ef149bb8b555a72ae84c9c59f7250f013ac822ac2e49b19c64",
       "license": "MIT",
       "name": "vsimd",

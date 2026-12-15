@@ -71,7 +71,7 @@ fn unknown_optional_membership_algorithm_is_verified_but_not_used() {
     let block = encode_group_columns(&rows, columns, &config).unwrap();
     let parsed = parse_block(&block, &config, &codecs, 0, 0, None).unwrap();
     assert_eq!(parsed.rows, rows);
-    let GroupStorage::V3(layout) = parsed.metadata.storage else {
+    let GroupStorage::V3(layout) = parsed.metadata.unwrap().into_raw().unwrap().storage else {
         unreachable!()
     };
     assert!(layout.membership_digest.is_none());

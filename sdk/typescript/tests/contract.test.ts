@@ -19,14 +19,23 @@ import {
   SEARCH_MEMORY_FEEDBACK,
   UPSERT_MEMORY,
   UPSERT_SEMANTIC_DOCUMENT,
+  adjudicateMemoryFeedback,
   deleteMemory,
+  establishDeletionHold,
+  getDeletionRecord,
   getMemoryConsolidation,
   getMemoryFeedback,
+  getMemoryFeedbackAdjudication,
   listMemories,
   outbox,
+  releaseDeletionHold,
   semanticExport,
+  searchMemoryFeedbackAdjudications,
   type Endpoint,
 } from "../src/endpoints.js";
+import { isBearerCredential } from "../src/credentials.js";
+import { schemaPageEndpoint } from "../src/schema-page.js";
+import { projectionRowsPageEndpoint, semanticDerivedPageEndpoint } from "../src/semantic-page.js";
 
 interface ManifestRecord {
   readonly name: string;
@@ -53,6 +62,12 @@ test("endpoint manifest is exactly implemented", async () => {
     QUERY_PAGE,
     GRAPH_RAG,
     REGISTER_CONTEXT,
+    schemaPageEndpoint("context"),
+    schemaPageEndpoint("shape_set"),
+    schemaPageEndpoint("ontology"),
+    schemaPageEndpoint("projection_set"),
+    semanticDerivedPageEndpoint("{id}"),
+    projectionRowsPageEndpoint("{id}"),
     UPSERT_SEMANTIC_DOCUMENT,
     UPSERT_MEMORY,
     listMemories(),
@@ -63,6 +78,9 @@ test("endpoint manifest is exactly implemented", async () => {
     RECORD_REVIEWED_MEMORY_FEEDBACK,
     SEARCH_MEMORY_FEEDBACK,
     getMemoryFeedback("{id}"),
+    adjudicateMemoryFeedback("{id}"),
+    getMemoryFeedbackAdjudication("{id}"),
+    searchMemoryFeedbackAdjudications("{id}"),
     CONSOLIDATE_MEMORY,
     getMemoryConsolidation("{id}"),
     outbox(),
@@ -112,6 +130,41 @@ test("configuration is secure, explicit and redacted", () => {
   assert.equal(loaded.baseUrl, "http://localhost:8080");
 });
 
+test("shared bearer credential oracle is exact", async () => {
+  const path = resolve(process.cwd(), "../contract/v1-credentials.json");
+  const contract = JSON.parse(await readFile(path, "utf8")) as {
+    schema_version: number;
+    cases: Array<{
+      readonly name: string;
+      readonly value: string;
+      readonly repeat?: number;
+      readonly valid: boolean;
+    }>;
+  };
+  assert.equal(contract.schema_version, 1);
+  for (const item of contract.cases) {
+    assert.equal(isBearerCredential(item.value.repeat(item.repeat ?? 1)), item.valid, item.name);
+  }
+});
+
+test("governance endpoints match the golden paths", async () => {
+  const path = resolve(process.cwd(), "../contract/v1-golden.json");
+  const golden = JSON.parse(await readFile(path, "utf8")) as {
+    deletion_hold_paths: { readonly id: string; readonly establish: string; readonly release: string };
+  };
+  const hold = golden.deletion_hold_paths;
+  const deletion = (golden as unknown as {
+    deletion_record_path: { readonly id: string; readonly path_and_query: string };
+  }).deletion_record_path;
+  assert.equal(getDeletionRecord(deletion.id).pathAndQuery, deletion.path_and_query);
+  const establish = establishDeletionHold(hold.id);
+  const release = releaseDeletionHold(hold.id);
+  assert.equal(establish.pathAndQuery, hold.establish);
+  assert.equal(release.pathAndQuery, hold.release);
+  assert.equal(establish.requiresApproval, true);
+  assert.equal(release.requiresApproval, true);
+});
+
 test("path, query and endpoint limits fail before transport", () => {
   assert.equal(listMemories("agent/a").pathAndQuery, "/v1/memories?agent_id=agent%2Fa");
   assert.equal(deleteMemory("memory/a?b").pathAndQuery, "/v1/memories/memory%2Fa%3Fb");
@@ -119,7 +172,20 @@ test("path, query and endpoint limits fail before transport", () => {
     getMemoryFeedback("feedback/a?b").pathAndQuery,
     "/v1/memory-feedback/feedback%2Fa%3Fb",
   );
+  assert.equal(
+    adjudicateMemoryFeedback("feedback/a?b").pathAndQuery,
+    "/v1/memory-feedback/feedback%2Fa%3Fb/adjudications",
+  );
+  assert.equal(
+    getMemoryFeedbackAdjudication("feedback/a?b").pathAndQuery,
+    "/v1/memory-feedback/feedback%2Fa%3Fb/adjudication",
+  );
+  assert.equal(
+    searchMemoryFeedbackAdjudications("feedback/a?b").pathAndQuery,
+    "/v1/memory-feedback/feedback%2Fa%3Fb/adjudications/search",
+  );
   assert.throws(() => outbox({ limit: 0 }), InvalidRequestError);
   assert.throws(() => semanticExport("document", { maximumBytes: 0 }), InvalidRequestError);
   assert.throws(() => getMemoryConsolidation(""), InvalidRequestError);
+  assert.throws(() => adjudicateMemoryFeedback(""), InvalidRequestError);
 });

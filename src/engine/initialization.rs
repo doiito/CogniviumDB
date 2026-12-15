@@ -53,6 +53,10 @@ pub(super) struct DatabaseLock {
     _lock: DatabaseLockOwner,
 }
 
+#[cfg(test)]
+#[path = "initialization/root_lease_tests.rs"]
+mod root_lease_tests;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum DatabaseLockMode {
     WritableOwner,

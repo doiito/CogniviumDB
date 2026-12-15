@@ -1,6 +1,7 @@
 use super::*;
 use cognivium_storage_columnar::{PhysicalRow, RowOperation};
 use cognivium_types::{CommitSeq, ResourceId};
+mod hard_limits;
 
 fn run(min: &str, max: &str, seq: u64, level: u8) -> Arc<ImmutableRun> {
     let ids = if min == max {

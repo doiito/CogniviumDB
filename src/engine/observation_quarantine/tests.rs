@@ -7,6 +7,9 @@ use cognivium_types::CommitSeq;
 
 use super::super::*;
 
+#[path = "budget_tests.rs"]
+mod budget_tests;
+
 fn input(confidence: f32, valid_to: Option<i64>) -> ObservationInput {
     ObservationInput {
         subject: "entity:quarantine".into(),
@@ -209,6 +212,9 @@ fn due_page_is_committed_as_one_bounded_atomic_batch() {
         (3, 3, 0)
     );
     assert_eq!(result.last_commit_seq, Some(4));
+    let legacy = db.test_management_record(4).unwrap();
+    assert_eq!(legacy.format_version, 1);
+    assert!(legacy.outbox.hook.is_none());
     let state = db.state.read().unwrap();
     assert!(ids.iter().all(|id| {
         state
@@ -249,10 +255,19 @@ fn stale_member_is_filtered_without_blocking_the_rest_of_the_batch() {
         max_items: 2,
         ..ObservationQuarantineReapRequest::default()
     };
-    let page = db
-        .select_observation_expiry_candidates("tenant", expiry, None, &request)
+    let mut page = db
+        .select_observation_expiry_candidates(
+            "tenant",
+            expiry,
+            None,
+            &request,
+            std::time::Instant::now(),
+        )
         .unwrap();
     assert_eq!(page.candidates.len(), 2);
+    let original_deadline = page.work.deadline();
+    let io_before = db.resource_governor.device_io().snapshot();
+    let promotion_started = std::time::Instant::now();
     db.promote(
         "tenant",
         &first.external_observation_id,
@@ -264,9 +279,24 @@ fn stale_member_is_filtered_without_blocking_the_rest_of_the_batch() {
         },
     )
     .unwrap();
+    let promotion_ms = promotion_started.elapsed().as_millis();
+    let expiry_started = std::time::Instant::now();
     let outcome = db
-        .expire_observation_candidates("tenant", expiry, &page.candidates)
-        .unwrap();
+        .expire_observation_candidates(
+            "tenant",
+            expiry,
+            &page.candidates,
+            Deadline::after(Duration::from_secs(30)),
+            &mut page.work,
+        )
+        .unwrap_or_else(|error| {
+            panic!(
+                "stale-expiry phase=filtered-commit original_endpoint_expired={} promotion_ms={promotion_ms} expiry_ms={} io_before={io_before:?} io_after={:?} error={error:?}",
+                original_deadline.check().is_err(),
+                expiry_started.elapsed().as_millis(),
+                db.resource_governor.device_io().snapshot()
+            )
+        });
     assert_eq!((outcome.reaped, outcome.concurrent_skips), (1, 1));
     assert_eq!(outcome.commit_seq, Some(4));
     let state = db.state.read().unwrap();
@@ -357,8 +387,14 @@ fn stale_selected_candidate_cannot_expire_a_promoted_observation() {
         max_items: 1,
         ..ObservationQuarantineReapRequest::default()
     };
-    let page = db
-        .select_observation_expiry_candidates("tenant", expiry, None, &request)
+    let mut page = db
+        .select_observation_expiry_candidates(
+            "tenant",
+            expiry,
+            None,
+            &request,
+            std::time::Instant::now(),
+        )
         .unwrap();
     assert_eq!(page.candidates.len(), 1);
     db.promote(
@@ -373,7 +409,7 @@ fn stale_selected_candidate_cannot_expire_a_promoted_observation() {
     )
     .unwrap();
     assert_eq!(
-        db.expire_observation_candidate("tenant", expiry, &page.candidates[0])
+        db.expire_observation_candidate("tenant", expiry, &page.candidates[0], &mut page.work)
             .unwrap(),
         None
     );
@@ -431,14 +467,8 @@ fn schedule_payload_and_key_tampering_fail_closed() {
     let db = Database::open(short_ttl_config(directory.path())).unwrap();
     let staged = db.ingest("tenant", "stage", input(0.7, None)).unwrap();
     let observation = db
-        .state
-        .read()
-        .unwrap()
-        .knowledge
-        .observations
-        .get(&staged.external_observation_id)
-        .unwrap()
-        .clone();
+        .test_current_observation(&staged.external_observation_id)
+        .unwrap();
     let mut mutations = Vec::new();
     super::format::append_schedule_transition(None, &observation, &mut mutations).unwrap();
     let mutation = mutations.pop().unwrap();
@@ -486,8 +516,10 @@ fn batch_validation_is_bounded_and_envelope_tampering_fails_closed() {
     reversed.reverse();
     assert!(super::batch::validate_batch_shape(11, &reversed).is_err());
     assert!(super::batch::validate_batch_shape(9, &transitions).is_err());
-    assert_eq!(super::batch::maximum_batch_size(770).unwrap(), 256);
-    assert_eq!(super::batch::maximum_batch_size(302).unwrap(), 100);
+    assert_eq!(super::batch::maximum_batch_size(770).unwrap(), 191);
+    assert_eq!(super::batch::maximum_batch_size(302).unwrap(), 74);
+    assert_eq!(super::batch::maximum_batch_size(1027).unwrap(), 256);
+    assert_eq!(super::batch::maximum_batch_size(1026).unwrap(), 255);
     assert!(super::batch::maximum_batch_size(4).is_err());
 
     let batch_id = super::batch::batch_resource_id("tenant", 11, &transitions).unwrap();
@@ -496,7 +528,7 @@ fn batch_validation_is_bounded_and_envelope_tampering_fails_closed() {
         commit_seq: 3,
         committed_at: 11,
         tenant_id: "tenant".into(),
-        idempotency_key: format!("{}fixture", super::internal_idempotency_prefix()),
+        idempotency_key: super::batch::expiry_batch_idempotency_key("tenant", 11, &transitions),
         operation: ManagementOperation::ExpireObservationBatch {
             cutoff: 11,
             transitions: transitions.clone(),
@@ -510,6 +542,7 @@ fn batch_validation_is_bounded_and_envelope_tampering_fails_closed() {
             outcome: "expired".into(),
             timestamp: 11,
             commit_seq: 3,
+            hook: None,
         },
         outbox: OutboxEvent {
             id: "outbox".into(),
@@ -518,9 +551,14 @@ fn batch_validation_is_bounded_and_envelope_tampering_fails_closed() {
             aggregate_id: batch_id,
             commit_seq: 3,
             created_at: 11,
+            hook: None,
         },
     };
     super::batch::validate_batch_envelope(&record).unwrap();
+    let original_key = record.idempotency_key.clone();
+    record.idempotency_key = format!("{}fixture", super::internal_idempotency_prefix());
+    assert!(super::batch::validate_batch_envelope(&record).is_err());
+    record.idempotency_key = original_key;
     record.outbox.event_type = "observation.expired".into();
     assert!(super::batch::validate_batch_envelope(&record).is_err());
 }
@@ -565,4 +603,28 @@ fn batch_state_apply_prevalidates_every_member_before_mutation() {
             .all(|observation| observation.status == ObservationStatus::ReviewRequired)
     );
     assert_eq!(state.commit_seq, 2);
+
+    transitions[1].expected_commit_seq -= 1;
+    let expected: Vec<_> = transitions
+        .iter()
+        .map(|transition| {
+            let current = &state.knowledge.observations[&transition.observation_id];
+            (
+                current.id.as_ptr(),
+                current.tenant_id.as_ptr(),
+                current.created_at,
+            )
+        })
+        .collect();
+    super::batch::apply_expiry_batch(&mut state, "tenant", 3, cutoff, &transitions).unwrap();
+    for (transition, (original_id, original_tenant, created_at)) in transitions.iter().zip(expected)
+    {
+        let current = &state.knowledge.observations[&transition.observation_id];
+        assert_eq!(current.id.as_ptr(), original_id);
+        assert_eq!(current.tenant_id.as_ptr(), original_tenant);
+        assert_eq!(current.created_at, created_at);
+        assert_eq!(current.status, ObservationStatus::Expired);
+        assert_eq!(current.commit_seq, 3);
+        assert!(current.quarantine.is_none());
+    }
 }

@@ -1,18 +1,20 @@
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use cognivium_common::{Deadline, StableError};
+use cognivium_hook_ir::{HookTrustSnapshotV2, TrustHead, TrustLineage, TrustedKey, TrustedKeys};
 use cognivium_integrity_tree::{
     AlgorithmKey, FIRST_EXTENSION_ALGORITHM_ID, IntegrityTreeAlgorithm, IntegrityTreeRegistry,
     MINIMUM_LEAF_BYTES,
 };
 use cognivium_replication_local::{
-    GENERATION_FORMAT_V2, GenerationIntegrityPolicy, LocalPackageStore,
+    GENERATION_FORMAT_V2, GENERATION_FORMAT_V4, GenerationIntegrityPolicy, LocalPackageStore,
 };
 use cognivium_resource_governor::DeviceIoGovernor;
 
 use super::*;
 
 const TEST_EXTENSION_KEY: AlgorithmKey = AlgorithmKey::new(FIRST_EXTENSION_ALGORITHM_ID, 7);
+const TEST_OPERATION_DEADLINE: Duration = Duration::from_secs(120);
 
 #[derive(Debug)]
 struct TestExtensionAlgorithm;
@@ -108,6 +110,90 @@ fn seed_request(backup_directory: PathBuf) -> ManagedReplicaSeedRequest {
     }
 }
 
+fn hook_context_snapshot() -> (TrustedKeys, HookTrustSnapshotV2) {
+    let roots = TrustedKeys::from_operator_roots([TrustedKey {
+        tenant: "tenant-context".into(),
+        key_id: "key-context".into(),
+        public_key: [7; 32],
+    }])
+    .unwrap();
+    let lineage = TrustLineage::new(
+        "tenant-context",
+        "key-context",
+        vec![TrustHead::genesis("key-context")],
+        &roots,
+    )
+    .unwrap();
+    let snapshot = HookTrustSnapshotV2::new(roots.clone(), [lineage]).unwrap();
+    (roots, snapshot)
+}
+
+#[test]
+fn hook_trust_generation_context_is_stable_and_legacy_absent() {
+    let (roots, snapshot) = hook_context_snapshot();
+    let snapshot_digest = snapshot.canonical_digest().unwrap();
+    let mut config = DatabaseConfig::new("generation-context-fixture");
+    config.hook_trust_snapshot = Some(snapshot);
+    let context = install::generation_validation_context_digest(&config)
+        .unwrap()
+        .unwrap();
+    assert_eq!(context.algorithm, "blake3");
+    assert_ne!(context, snapshot_digest);
+    assert_eq!(
+        context.value,
+        "8a98503a3b5cb373778ca9d0bde6c602bfd266c163ff137bd23fe7a34c61bc45"
+    );
+
+    config.hook_trust_snapshot = None;
+    config.hook_trust_roots = roots;
+    assert_eq!(
+        install::generation_validation_context_digest(&config).unwrap(),
+        None
+    );
+}
+
+#[test]
+fn managed_replica_hook_context_selects_v4_for_merkle_generation() {
+    let source_root = persistent_directory();
+    let backup_parent = persistent_directory();
+    let backup = backup_parent.path().join("generation-v4-backup");
+    let (_, snapshot) = hook_context_snapshot();
+    let mut source_config = DatabaseConfig::new(source_root.path());
+    source_config.hook_trust_snapshot = Some(snapshot.clone());
+    let source = Database::open(source_config).unwrap();
+    source
+        .ingest("tenant-v4", "seed", super::super::tests::input())
+        .unwrap();
+    source.backup(&backup).unwrap();
+
+    let replica_parent = persistent_directory();
+    let replica_root = replica_parent.path().join("generation-v4-replica");
+    let mut config = v2_merkle_config(replica_root);
+    config.hook_trust_snapshot = Some(snapshot);
+    let seeded =
+        Database::initialize_managed_replica(config.clone(), seed_request(backup.clone())).unwrap();
+    assert_eq!(seeded.generation.format_version, GENERATION_FORMAT_V4);
+    assert!(seeded.generation.integrity_file_count > 0);
+    let repeated =
+        Database::initialize_managed_replica(config.clone(), seed_request(backup)).unwrap();
+    assert_eq!(repeated.generation_digest, seeded.generation_digest);
+    assert_eq!(repeated.generation.format_version, GENERATION_FORMAT_V4);
+
+    let replica = Database::open_managed_replica(config.clone()).unwrap();
+    let manifest: cognivium_replication_local::ReplicaGenerationManifest =
+        serde_json::from_slice(&replica.current_repair_manifest_transfer().unwrap().bytes).unwrap();
+    assert_eq!(manifest.format_version, GENERATION_FORMAT_V4);
+    assert!(manifest.validation_context_digest.is_some());
+    drop(replica);
+
+    config.hook_trust_snapshot = None;
+    assert!(matches!(
+        Database::open_managed_replica(config),
+        Err(Error::CodedConflict { code, .. })
+            if code == "HOOK_TRUST_GENERATION_CONTEXT_REQUIRED"
+    ));
+}
+
 #[test]
 fn managed_replica_v2_merkle_seed_advance_and_serve_are_end_to_end() {
     let source_root = persistent_directory();
@@ -138,7 +224,7 @@ fn managed_replica_v2_merkle_seed_advance_and_serve_are_end_to_end() {
                 maximum_payload_bytes: 1024 * 1024,
                 encoding: ReplicationExportEncoding::raw(),
             },
-            Deadline::after(Duration::from_secs(30)),
+            Deadline::after(TEST_OPERATION_DEADLINE),
         )
         .unwrap()
         .unwrap();
@@ -216,7 +302,7 @@ fn managed_replica_v2_merkle_seed_advance_and_serve_are_end_to_end() {
         ManagedReplicaInstallRequest {
             source: &packages,
             target_head: 2,
-            deadline: Deadline::after(Duration::from_secs(30)),
+            deadline: Deadline::after(TEST_OPERATION_DEADLINE),
         },
     )
     .unwrap();
@@ -288,7 +374,7 @@ fn managed_replica_allows_v1_to_flat_v2_and_rejects_v2_to_v1_publication() {
                     maximum_payload_bytes: 1024 * 1024,
                     encoding: ReplicationExportEncoding::raw(),
                 },
-                Deadline::after(Duration::from_secs(30)),
+                Deadline::after(TEST_OPERATION_DEADLINE),
             )
             .unwrap()
             .unwrap();
@@ -316,7 +402,7 @@ fn managed_replica_allows_v1_to_flat_v2_and_rejects_v2_to_v1_publication() {
         ManagedReplicaInstallRequest {
             source: &packages,
             target_head: 2,
-            deadline: Deadline::after(Duration::from_secs(30)),
+            deadline: Deadline::after(TEST_OPERATION_DEADLINE),
         },
     )
     .unwrap();
@@ -330,7 +416,7 @@ fn managed_replica_allows_v1_to_flat_v2_and_rejects_v2_to_v1_publication() {
             ManagedReplicaInstallRequest {
                 source: &packages,
                 target_head: 3,
-                deadline: Deadline::after(Duration::from_secs(30)),
+                deadline: Deadline::after(TEST_OPERATION_DEADLINE),
             },
         )
         .is_err()

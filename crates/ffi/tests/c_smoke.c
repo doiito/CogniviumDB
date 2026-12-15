@@ -7,7 +7,15 @@
 _Static_assert(COGNIVIUM_STATUS_PANIC == 255, "status constants changed");
 _Static_assert(COGNIVIUM_OPERATION_ACK_OUTBOX == 13, "operation constants changed");
 _Static_assert(COGNIVIUM_OPERATION_SEARCH_MEMORIES == 14, "operation constants changed");
+_Static_assert(COGNIVIUM_OPERATION_GET_MEMORY_CONSOLIDATION == 25,
+               "existing operation constants changed");
+_Static_assert(COGNIVIUM_OPERATION_ADJUDICATE_MEMORY_FEEDBACK == 26,
+               "adjudication operation is not tail-appended");
+_Static_assert(COGNIVIUM_OPERATION_SEARCH_MEMORY_FEEDBACK_ADJUDICATIONS == 28,
+               "adjudication operations are not contiguous");
 _Static_assert(sizeof(CogniviumHandle) == sizeof(uint64_t), "handle width changed");
+_Static_assert(sizeof(struct ArrowArrayStream) == 5u * sizeof(void *),
+               "Arrow C Stream layout changed");
 _Static_assert(COGNIVIUM_V1_MAX_EXECUTE_INPUT_BYTES == 16777216u,
                "execute input limit changed");
 
@@ -76,6 +84,26 @@ int main(int argc, char **argv) {
     }
 
     CogniviumHandle handle = open_database(argv[1]);
+    static const char arrow_request[] =
+        "{\"initiator_bearer_token\":\"reader-key\",\"request\":{\"cypher\":\"MATCH (r:Resource) RETURN r.id LIMIT 1\",\"deadline_ms\":30000}}";
+    struct ArrowArrayStream arrow_stream = COGNIVIUM_ARROW_STREAM_INIT;
+    CogniviumBuffer arrow_error = COGNIVIUM_BUFFER_INIT;
+    require_status(cognivium_v1_query_arrow(handle, (const uint8_t *)arrow_request,
+                                            strlen(arrow_request), &arrow_stream, &arrow_error),
+                   COGNIVIUM_STATUS_INVALID_ARGUMENT,
+                   "Arrow query requires configured security", &arrow_error);
+    if (arrow_stream.release != NULL || !contains(&arrow_error, "SECURITY_REQUIRED")) {
+        (void)fputs("unauthenticated Arrow stream was published\n", stderr);
+        return 1;
+    }
+    require_status(cognivium_v1_buffer_free(&arrow_error), COGNIVIUM_STATUS_OK,
+                   "free Arrow error", &arrow_error);
+    CogniviumBuffer unsupported_refresh = COGNIVIUM_BUFFER_INIT;
+    require_status(cognivium_v1_refresh_security(handle, &unsupported_refresh),
+                   COGNIVIUM_STATUS_INVALID_ARGUMENT,
+                   "refresh without configured security", &unsupported_refresh);
+    require_status(cognivium_v1_buffer_free(&unsupported_refresh),
+                   COGNIVIUM_STATUS_OK, "free refresh error", NULL);
     static const char write_request[] =
         "{\"tenant\":\"tenant-c\",\"idempotency_key\":\"c-resource-1\","
         "\"request\":{\"id\":\"c-resource\",\"payload\":{\"kind\":\"resource\","

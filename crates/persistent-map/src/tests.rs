@@ -41,6 +41,31 @@ fn compare(map: &PersistentMap<u32, u32>, oracle: &BTreeMap<u32, u32>) {
 }
 
 #[test]
+fn borrowed_pair_floor_matches_ordered_predecessors_without_clone() {
+    #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+    struct Part(u64);
+
+    let budget = SharedMemoryBudget::new(64 * 1024);
+    let mut map = PersistentMap::new(budget.clone());
+    let mut oracle = BTreeMap::new();
+    assert!(map.floor_pair(&Part(0), &Part(0)).is_none());
+    for (a, b) in [(3, 5), (1, 0), (1, 6), (3, 1), (5, u64::MAX)] {
+        map.try_insert_with((Part(a), Part(b)), 0, || (a, b))
+            .unwrap();
+        oracle.insert((a, b), (a, b));
+    }
+    let before = budget.usage();
+    for a in 0..=6 {
+        for b in [0, 1, 2, 4, 5, 6, 7, u64::MAX] {
+            let found = map.floor_pair(&Part(a), &Part(b));
+            let expected = oracle.range(..=(a, b)).next_back().map(|(_, v)| *v);
+            assert_eq!(found.map(|entry| entry.value), expected);
+        }
+    }
+    assert_eq!(before, budget.usage());
+}
+
+#[test]
 fn randomized_insert_replace_delete_floor_and_old_roots() {
     let budget = SharedMemoryBudget::new(16 * 1024 * 1024);
     let mut map = PersistentMap::new(budget.clone());

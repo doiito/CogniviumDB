@@ -1,0 +1,20 @@
+{
+  "format": "cognivium.object-policy.v1",
+  "tenant": "tenant-a",
+  "generation": 7,
+  "rules": [
+    {
+      "id": "reviewed-claims",
+      "effect": "allow",
+      "actions": ["knowledge.read"],
+      "selector": {
+        "subjects": ["subject-a"],
+        "purposes": ["answer"],
+        "workspaces": ["workspace-a"],
+        "kinds": ["claim"],
+        "labels": {"review": "approved"}
+      },
+      "fields": {"all": false, "names": ["title", "body"]}
+    }
+  ]
+}

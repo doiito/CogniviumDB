@@ -50,6 +50,46 @@ fn publication_backup_roundtrip_is_exclusive_and_readonly_verifier_detects_corru
 }
 
 #[test]
+fn supplied_manifest_verifies_only_exact_unpublished_staging_bytes() {
+    let root = tempfile::tempdir().unwrap();
+    let backup = root.path().join("backup");
+    let manifest = publish(plan(root.path()), &backup, 7, 1, |_| Ok(())).unwrap();
+    let staging = root.path().join("staging");
+    fs::create_dir_all(staging.join("nested/deep")).unwrap();
+    for name in manifest.files.keys() {
+        fs::copy(backup.join(name), staging.join(name)).unwrap();
+    }
+    let governor = default_governor().unwrap();
+    let verify = || {
+        verify_files_without_manifest_with_governor(
+            &staging,
+            &manifest,
+            &BackupLimits::default(),
+            &governor,
+            cognivium_resource_governor::IoContext::maintenance(),
+        )
+    };
+    verify().unwrap();
+    let payload = staging.join("nested/deep/payload");
+    let original = fs::read(&payload).unwrap();
+    fs::write(&payload, b"A backup payload").unwrap();
+    assert!(verify().is_err());
+    fs::write(&payload, original).unwrap();
+    fs::write(staging.join("extra"), b"extra").unwrap();
+    assert!(verify().is_err());
+    fs::remove_file(staging.join("extra")).unwrap();
+    fs::write(staging.join("LOCK"), b"123\n").unwrap();
+    assert!(verify().is_err());
+    fs::remove_file(staging.join("LOCK")).unwrap();
+    fs::copy(backup.join(MANIFEST), staging.join(MANIFEST)).unwrap();
+    assert!(verify().is_err());
+    fs::remove_file(staging.join(MANIFEST)).unwrap();
+    fs::remove_file(staging.join("empty")).unwrap();
+    assert!(verify().is_err());
+    assert!(!staging.join(MANIFEST).exists());
+}
+
+#[test]
 fn publication_backup_every_boundary_error_and_unwind_preserves_source_and_partial_output() {
     for (point, occurrence) in FaultPoint::ALL
         .into_iter()
@@ -172,7 +212,7 @@ fn publication_backup_validation_and_source_proof_fail_before_marker() {
 fn governed_backup_separates_device_roles_and_preserves_exact_bytes() {
     use cognivium_resource_governor::{DeviceIoGovernor, IoClass, IoContext, IoGovernorConfig};
 
-    let root = tempfile::tempdir().unwrap();
+    let root = super::pinned_input_tests::FailureRoot::new();
     let baseline = root.path().join("baseline");
     let governed = root.path().join("governed");
     let expected = publish(plan(root.path()), &baseline, 7, 1, |_| Ok(())).unwrap();
@@ -204,7 +244,9 @@ fn governed_backup_separates_device_roles_and_preserves_exact_bytes() {
         destination_bulk.completed_bytes_total,
         2 * 16 + manifest_bytes
     );
-    assert_eq!(source_bulk.metadata_admitted_total, 0);
+    // Two actual source files: one preflight and one copy-open each. Source
+    // path metadata is governed just like original positioned inputs.
+    assert_eq!(source_bulk.metadata_admitted_total, 4);
     assert!(destination_bulk.metadata_admitted_total > 0);
     let filesystem = cognivium_resource_governor::filesystem_capacity(root.path()).unwrap();
     let expected_capacity = BackupCapacityPlan::new(

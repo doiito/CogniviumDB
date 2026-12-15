@@ -306,6 +306,7 @@ pub(crate) fn provider_config(
 
 #[test]
 fn typed_retention_generation_publishes_atomically_and_reopens_from_persistent_media() {
+    let _physical_build_permit = crate::test_load_admission::physical_build_permit();
     let root = tempfile::Builder::new()
         .prefix(".cognivium-retention-publication-test-")
         .tempdir_in(std::env::current_dir().unwrap())

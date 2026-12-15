@@ -48,7 +48,8 @@ use crate::model::{ArtifactRetentionReapRequest, ResourcePayload, ResourceWriteR
 use super::{ActiveRetentionRuntime, RetentionRuntimeConfig};
 
 mod build_diagnostics;
-mod candidate_open;
+pub(in crate::engine) mod candidate_open;
+mod operation_admission;
 
 fn govern_deletion_over_http(
     db: Arc<Database>,
@@ -338,6 +339,7 @@ fn active_catalog(codec: PageCodecKey) -> RetentionCatalog {
             delta_seq: CommitSeq(1),
         },
         artifact: Some(RetentionArtifactBinding {
+            encryption: None,
             manifest_digest: Digest::blake3(b"manifest"),
             total_bytes: 1,
             verification: RetentionVerificationReport {
@@ -387,7 +389,7 @@ fn sort_policies() -> RetentionExternalGenerationPolicies {
     }
 }
 
-fn artifact_request(id: &str, retention_until: i64) -> ResourceWriteRequest {
+pub(in crate::engine) fn artifact_request(id: &str, retention_until: i64) -> ResourceWriteRequest {
     ResourceWriteRequest {
         id: Some(id.into()),
         payload: ResourcePayload::Artifact {
@@ -555,6 +557,7 @@ fn persistent_artifact_is_scrubbed_caught_up_installed_and_reused_without_second
 
     // Exercise actual persisted authority reads through already-open handles.
     db.checkpoint().unwrap();
+    build_diagnostics::write_sync_identity(root.path());
     let build_memory = SharedMemoryBudget::new(512 * 1024 * 1024);
     let deadline = Deadline::after(Duration::from_secs(10));
     let source_work =
@@ -572,7 +575,9 @@ fn persistent_artifact_is_scrubbed_caught_up_installed_and_reused_without_second
             deadline,
         )
         .unwrap();
-    let mut diagnostics = build_diagnostics::BuildDiagnostics::new(&build_memory).unwrap();
+    let mut diagnostics = build_diagnostics::BuildDiagnostics::new(&build_memory)
+        .unwrap()
+        .with_sync_root(root.path());
     let accounts = build_diagnostics::BuildAccounts {
         memory: &build_memory,
         deadline,
@@ -633,6 +638,7 @@ fn persistent_artifact_is_scrubbed_caught_up_installed_and_reused_without_second
                     maximum_read_bytes: 512 * 1024 * 1024,
                 },
                 emergency_reserve_bytes: 0,
+                source_recovery: cognivium_retention_paged::factory::RetentionBuildSourceRecovery::FixedAuthorityRestart,
             },
         )
         .unwrap();
@@ -723,6 +729,7 @@ fn persistent_artifact_is_scrubbed_caught_up_installed_and_reused_without_second
         })
         .unwrap();
     assert_eq!(exhausted_work.snapshot().unwrap().remaining_candidates, 0);
+    let before_exhausted_publish = io_operation.receipt().unwrap();
     assert_eq!(
         diagnostics
             .observe("exhausted-publish", exhausted_accounts, || {
@@ -732,6 +739,7 @@ fn persistent_artifact_is_scrubbed_caught_up_installed_and_reused_without_second
             .code,
         "BUDGET_EXCEEDED"
     );
+    assert_eq!(io_operation.receipt().unwrap(), before_exhausted_publish);
     assert!(!cognivium_index_api::ArtifactStore::contains(&db.artifact_store, &seed.key).unwrap());
     let published = diagnostics
         .observe("publish-open", accounts, || {
@@ -785,6 +793,7 @@ fn persistent_artifact_is_scrubbed_caught_up_installed_and_reused_without_second
             delta_seq: CommitSeq(3),
         },
         artifact: Some(RetentionArtifactBinding {
+            encryption: None,
             manifest_digest: manifest.manifest_digest,
             total_bytes: manifest.body.total_bytes,
             verification: receipt.verification,
@@ -872,6 +881,9 @@ fn persistent_artifact_is_scrubbed_caught_up_installed_and_reused_without_second
     assert_eq!(online.durable_head, Some(6));
     assert_eq!(online.catch_up_examined_commits, 3);
 
+    // An ongoing build/open admission must not serialize ordinary durable
+    // business delta commits, installed reads or bounded reaping.
+    let expensive_operation = db.retention_runtime.try_admit_operation().unwrap();
     db.upsert_resource(
         "tenant",
         "retention-runtime-online-delta",
@@ -917,6 +929,7 @@ fn persistent_artifact_is_scrubbed_caught_up_installed_and_reused_without_second
     assert_eq!((reaped.scanned, reaped.reaped), (1, 1));
     assert_eq!((reaped.deleted_chunks, reaped.expired_claims), (1, 1));
     assert_eq!(reaped.last_commit_seq, Some(8));
+    drop(expensive_operation);
     let deletion_id = reaped.deletion_ids.first().cloned().unwrap();
     assert_eq!(reaped.deletion_ids.len(), 1);
     let deletion = db.deletion_record("tenant", &deletion_id).unwrap();
@@ -1542,6 +1555,15 @@ fn persistent_artifact_is_scrubbed_caught_up_installed_and_reused_without_second
 #[test]
 fn runtime_configuration_rejects_underbudget_and_arithmetic_edges() {
     let default = RetentionRuntimeConfig::default();
+    assert!(!default.build_recomputable_sort_runs);
+    assert!(
+        RetentionRuntimeConfig {
+            build_recomputable_sort_runs: true,
+            ..default
+        }
+        .validate()
+        .is_ok()
+    );
     let config = RetentionRuntimeConfig {
         open_candidate_budget: default.open_candidate_budget - 1,
         ..default
@@ -1568,4 +1590,51 @@ fn runtime_configuration_rejects_underbudget_and_arithmetic_edges() {
         ..RetentionRuntimeConfig::default()
     };
     assert!(config.validate().is_err());
+}
+
+#[test]
+fn typed_io_failures_keep_retryable_codes_and_permanent_corruption() {
+    for code in [
+        "IO_OPERATION_DEADLINE",
+        "IO_OPERATION_LIMIT",
+        "IO_ADMISSION_TIMEOUT",
+        "DEVICE_CAPACITY_IO",
+        "ARTIFACT_RANGE_IO",
+        "PAGED_RETENTION_STREAM_IO",
+        "ARTIFACT_WRITE",
+    ] {
+        let mapped = super::runtime_error(cognivium_common::StableError {
+            code: code.into(),
+            message: "private component detail".into(),
+            retryable: true,
+        });
+        match mapped {
+            crate::Error::Backpressure {
+                code: actual,
+                message,
+            } => {
+                assert_eq!(actual, code);
+                assert_eq!(message, "private component detail");
+            }
+            other => panic!("typed retryable failure lost: {other:?}"),
+        }
+    }
+    for code in ["ARTIFACT_CORRUPTION", "ARTIFACT_RANGE_IO", "ARTIFACT_WRITE"] {
+        let mapped = super::runtime_error(cognivium_common::StableError {
+            code: code.into(),
+            message: "permanent component detail".into(),
+            retryable: false,
+        });
+        assert!(
+            matches!(mapped, crate::Error::Corruption { offset: 0, reason }
+            if reason == format!("{code}: permanent component detail"))
+        );
+    }
+    assert!(matches!(
+        super::runtime_error(cognivium_common::StableError::new(
+            "DEADLINE_EXCEEDED",
+            "expired"
+        )),
+        crate::Error::DeadlineExceeded
+    ));
 }

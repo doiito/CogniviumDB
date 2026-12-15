@@ -6,7 +6,67 @@ use cognivium_retention_runtime::{
     RetentionFactoryRegistryBuilder,
 };
 
-fn bounded_options(base_seq: u64) -> Vec<u8> {
+mod interrupted;
+mod reclamation;
+
+#[test]
+fn encrypted_physical_binding_is_refused_before_plaintext_open_or_parent_admission() {
+    let root = persistent_directory();
+    let store = LocalArtifactStore::open(root.path()).unwrap();
+    let memory = SharedMemoryBudget::new(512 * 1024 * 1024);
+    let runtime = runtime(&memory);
+    let mut record = active_catalog(PageCodecKey::raw())
+        .active()
+        .unwrap()
+        .unwrap();
+    let before_memory = memory.usage();
+    let before_reads = store.range_read_snapshot();
+    for version in [1, 2] {
+        record.artifact.as_mut().unwrap().encryption = Some(Box::new(
+            cognivium_retention_catalog::RetentionArtifactEncryption {
+                format_version: version,
+                encrypted_manifest_digest: Digest::blake3(b"original-encrypted-binding"),
+            },
+        ));
+        let mut budget = ResourceBudget::new(
+            100_000,
+            1024 * 1024 * 1024,
+            Deadline::after(Duration::from_secs(30)),
+        );
+        let original = (
+            budget.remaining_candidates(),
+            budget.remaining_io_bytes(),
+            budget.deadline(),
+        );
+        let error = open_candidate(
+            RetentionCandidateRequest {
+                record: &record,
+                expected: RetentionOpenState::Active,
+                durable_head: CommitSeq(2),
+                config: RetentionRuntimeConfig::default(),
+            },
+            &store,
+            &NeverAuthority,
+            runtime.factory_registry(),
+            &mut budget,
+        )
+        .unwrap_err();
+        assert!(matches!(error, crate::Error::Corruption { ref reason, .. }
+            if reason.contains("RETENTION_ENCRYPTED_ARTIFACT_REQUIRED")));
+        assert_eq!(
+            (
+                budget.remaining_candidates(),
+                budget.remaining_io_bytes(),
+                budget.deadline()
+            ),
+            original
+        );
+        assert_eq!(memory.usage(), before_memory);
+        assert_eq!(store.range_read_snapshot(), before_reads);
+    }
+}
+
+pub(in crate::engine) fn bounded_options(base_seq: u64) -> Vec<u8> {
     use cognivium_retention_paged::factory::{
         PagedRetentionOptions, RetentionDataOptions, RetentionLocatorOptions, RetentionTreeOptions,
     };
@@ -38,7 +98,10 @@ fn bounded_options(base_seq: u64) -> Vec<u8> {
     .unwrap()
 }
 
-fn registry(db: &Database, memory: &SharedMemoryBudget) -> RetentionFactoryRegistry {
+pub(in crate::engine) fn registry(
+    db: &Database,
+    memory: &SharedMemoryBudget,
+) -> RetentionFactoryRegistry {
     let codecs = PageCodecRuntime::with_builtins(memory.clone()).unwrap();
     let resources =
         cognivium_retention_paged::provider::PagedRetentionResources::new(memory.clone(), codecs)
@@ -54,6 +117,7 @@ fn registry(db: &Database, memory: &SharedMemoryBudget) -> RetentionFactoryRegis
                     maximum_read_bytes: 1024 * 1024 * 1024,
                 },
                 emergency_reserve_bytes: 0,
+                source_recovery: cognivium_retention_paged::factory::RetentionBuildSourceRecovery::FixedAuthorityRestart,
             },
         )
         .unwrap();
@@ -62,7 +126,7 @@ fn registry(db: &Database, memory: &SharedMemoryBudget) -> RetentionFactoryRegis
     builder.freeze()
 }
 
-fn build_ready(
+pub(in crate::engine) fn build_ready(
     db: &Database,
     registry: &RetentionFactoryRegistry,
     generation: u64,
@@ -162,6 +226,7 @@ fn build_ready(
                     delta_seq: CommitSeq(head),
                 },
                 artifact: Some(RetentionArtifactBinding {
+                    encryption: None,
                     manifest_digest: published.manifest().manifest_digest.clone(),
                     total_bytes: published.manifest().body.total_bytes,
                     verification: published.proof().verification,

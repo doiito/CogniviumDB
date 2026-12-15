@@ -554,3 +554,6 @@ fn increment(counter: &AtomicU64) {
 fn invalid(message: &str) -> Error {
     Error::InvalidInput(message.to_owned())
 }
+
+#[cfg(test)]
+mod tests;

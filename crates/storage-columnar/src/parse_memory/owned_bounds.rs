@@ -38,3 +38,6 @@ impl OwnedGroupMetadata {
         self.fields.with_fences(fences)
     }
 }
+
+#[cfg(test)]
+mod tests;

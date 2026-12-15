@@ -1,5 +1,8 @@
 //! Typed authenticated Resource planning for the encrypted owner.
 
+#[cfg(test)]
+mod ownership_probe;
+
 use std::sync::Arc;
 
 use crate::engine::encrypted_resource_write::control::EncryptedResourceWriteContext;

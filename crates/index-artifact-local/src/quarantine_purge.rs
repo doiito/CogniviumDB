@@ -30,3 +30,6 @@ pub(crate) fn map_error(mut error: cognivium_common::StableError) -> cognivium_c
     }
     error
 }
+
+#[cfg(test)]
+mod tests;

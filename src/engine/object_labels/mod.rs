@@ -23,6 +23,8 @@ pub(in crate::engine) use resource_write::{
     PreparedResourceWriteAuthorization, fingerprint as resource_write_fingerprint,
     prepare as prepare_resource_write_authorization,
 };
+#[cfg(test)]
+pub(in crate::engine) mod tests;
 mod transition;
 
 pub(in crate::engine) struct QueryLabels {

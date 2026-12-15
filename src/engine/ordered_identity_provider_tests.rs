@@ -187,6 +187,11 @@ fn injected_provider_builds_updates_streams_and_reports_its_identity() {
     assert_eq!(metrics.ordered_identity_provider_id, key.id().as_str());
     assert_eq!(metrics.ordered_identity_provider_version, 7);
     assert!(metrics.ordered_identity_available);
+    assert!(!metrics.ordered_relationship_target_available);
+    assert_eq!(
+        metrics.ordered_relationship_target_startup_degradations_total,
+        1
+    );
 }
 
 #[test]

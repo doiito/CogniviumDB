@@ -2,9 +2,10 @@
 set -euo pipefail
 source ./scripts/lib/gates.sh
 source ./scripts/lib/cargo-artifacts.sh
+configure_native_gcc_14_2
 readonly c_compiler="${CC:-cc}"
 readonly cxx_compiler="${CXX:-c++}"
-require_gate_tools awk cargo diff mkdir mktemp nm rm sort "${c_compiler}" "${cxx_compiler}"
+require_gate_tools awk cargo diff mkdir mktemp nm python3 rm sort "${c_compiler}" "${cxx_compiler}"
 echo "CLIENT ABI TOOLCHAIN: C=${c_compiler} CXX=${cxx_compiler}"
 
 cargo test --locked --offline -p cognivium-ffi
@@ -51,4 +52,16 @@ trap cleanup EXIT
 ASAN_OPTIONS="detect_leaks=${COGNIVIUM_ABI_LEAK_SANITIZER:-0}" UBSAN_OPTIONS=halt_on_error=1 \
   "${abi_target}/c-sanitized-smoke" "${sanitized_root}/data"
 
-echo "CLIENT ABI PASS: Rust tests, C11/C++17 header, symbol allowlist, shared/static link, ASan/UBSan; LSan=${COGNIVIUM_ABI_LEAK_SANITIZER:-0}"
+asan_runtime="$("${c_compiler}" -print-file-name=libasan.so)"
+if [[ ! -f "${asan_runtime}" ]]; then
+  echo "CLIENT ABI FAIL: ASan runtime not found: ${asan_runtime}" >&2
+  exit 1
+fi
+ffi_test_binary="$(cargo test --locked --offline -p cognivium-ffi --lib --no-run --message-format=json \
+  | python3 -c 'import json,sys; a=[json.loads(x) for x in sys.stdin if x.startswith("{")]; p=[x["executable"] for x in a if x.get("reason")=="compiler-artifact" and x.get("executable") and x.get("target",{}).get("name")=="cognivium_ffi"]; assert len(p)==1,p; print(p[0])')"
+COGNIVIUM_ARROW_CONSUMER_SANITIZE=1 LD_PRELOAD="${asan_runtime}" \
+  ASAN_OPTIONS="detect_leaks=${COGNIVIUM_ABI_LEAK_SANITIZER:-0}" UBSAN_OPTIONS=halt_on_error=1 \
+  "${ffi_test_binary}" \
+  --exact dispatch::tests::authenticated_arrow_stream_keeps_array_lease_after_stream_release
+
+echo "CLIENT ABI PASS: Rust tests, C11/C++17 header and authenticated Arrow consumers, symbol allowlist, shared/static link, ASan/UBSan; LSan=${COGNIVIUM_ABI_LEAK_SANITIZER:-0}"

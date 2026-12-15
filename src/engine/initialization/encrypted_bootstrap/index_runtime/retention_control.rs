@@ -9,6 +9,9 @@ use cognivium_retention_control_api::{RetentionLifecycleState, RetentionRegister
 use cognivium_retention_runtime::RetentionBindRequest;
 use cognivium_types::ProviderId;
 
+#[cfg(test)]
+pub(in crate::engine) mod test_support;
+
 impl EncryptedDatabaseRuntime {
     #[cfg(test)]
     pub(in crate::engine) fn test_retention_engine_available(&self) -> bool {

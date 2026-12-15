@@ -7,6 +7,12 @@ on:
 permissions:
   contents: read
 
+# Limit compiler output on hosted runners. Assertions and overflow checks stay enabled.
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+
 jobs:
   quality:
     name: quality-${{ matrix.architecture }}
@@ -58,6 +64,10 @@ jobs:
       - name: Install locked TypeScript SDK gate tools without lifecycle scripts
         run: npm ci --prefix sdk/typescript --ignore-scripts
       - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: cognivium-owned-v1
+      - name: Bind the Cargo output directory before building any targets
+        run: python3 scripts/lib/cargo_target_owner.py prepare '' --
       - name: Prepare locked dependencies for offline gates
         run: cargo fetch --locked
       - run: cargo fmt --all --check
@@ -91,6 +101,8 @@ jobs:
           ref: 3bc7c7e4275966c463da8f0452c25e3284d5ea40
           path: .legacy-writer
           persist-credentials: false
+      - name: Fetch the pinned writer's own dependencies for its offline build
+        run: cargo fetch --locked --manifest-path .legacy-writer/Cargo.toml
       - name: Verify actual previous writer rejects WAL v2 without mutation
         run: bash ./scripts/test-wal-legacy-writer.sh .legacy-writer
       - name: Run default E2E
@@ -184,6 +196,10 @@ jobs:
           COGNIVIUM_EXPECTED_NATIVE_ARCH: ${{ matrix.target }}
         run: ./scripts/check-native-architecture.sh
       - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: cognivium-owned-v1
+      - name: Bind the Cargo output directory before building any targets
+        run: python3 scripts/lib/cargo_target_owner.py prepare '' --
       - name: Download peer-architecture backup
         uses: actions/download-artifact@v4
         with:
@@ -241,7 +257,9 @@ jobs:
         run: cargo install cargo-audit --version 0.22.2 --locked
       - name: Record dependency auditor version
         run: cargo audit --version
-      - name: Audit locked dependencies
-        run: |
-          cargo audit --deny warnings --file Cargo.lock
-          cargo audit --deny warnings --file fuzz/Cargo.lock
+      - name: Audit workspace dependencies
+        id: audit_workspace
+        run: cargo audit --deny warnings --file Cargo.lock
+      - name: Audit fuzz dependencies
+        if: ${{ !cancelled() && steps.audit_workspace.outcome != 'skipped' }}
+        run: cargo audit --deny warnings --file fuzz/Cargo.lock

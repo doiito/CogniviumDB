@@ -621,7 +621,7 @@ mod tests {
 
     #[test]
     fn six_packages_are_deterministic_verified_and_atomically_published() {
-        let root = tempfile::tempdir_in("target").unwrap();
+        let root = tempfile::tempdir().unwrap();
         let workspace = root.path().join("workspace");
         fs::create_dir(&workspace).unwrap();
         let plan = FixturePlan {

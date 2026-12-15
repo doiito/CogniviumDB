@@ -1,0 +1,19 @@
+{
+  "members": [
+    {
+      "test": "engine::initialization::encrypted_bootstrap::tests::wal_owner::retention_switch::actual_original_head_and_expired_endpoint_refuse_without_wal_io_then_new_request_retries"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::tests::wal_owner::retention_switch::actual_original_segment_full_refusal_cancels_only_unwritten_visibility_and_can_rotate"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::tests::wal_owner::retention_switch::actual_durable_wal_receipt_keeps_root_pending_until_unfinished_owner_drop_fences"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::tests::wal_owner::retention_switch::actual_record_and_witness_errors_or_unwind_fence_both_owners_until_authenticated_reopen"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::tests::wal_owner::retention_switch::actual_exhausted_original_io_scope_does_not_become_safe_cancellation"
+    }
+  ]
+}

@@ -167,6 +167,7 @@ fn paged_vector_generation_activates_queries_and_reopens_from_range_artifact() {
         valid_time: Some(1),
         snapshot_seq: None,
         mode: RetrievalMode::Strict,
+        ..RetrievalRequest::default()
     };
     let result = db.retrieve("tenant-a", &request).unwrap();
     assert!(result.facts.iter().any(|fact| fact.claim.id == claim_id));
@@ -390,6 +391,7 @@ fn format_1_3_generation_backup_restores_reopens_and_fails_closed_on_damage() {
         valid_time: Some(1),
         snapshot_seq: None,
         mode: RetrievalMode::Strict,
+        ..RetrievalRequest::default()
     };
     assert!(
         db.retrieve("tenant-a", &request)
@@ -547,6 +549,7 @@ fn format_1_3_hyperbolic_generation_activates_and_restarts_through_engine_regist
             valid_time: Some(1),
             snapshot_seq: None,
             mode: RetrievalMode::Strict,
+            ..RetrievalRequest::default()
         };
         assert!(
             db.retrieve("tenant-a", &request)
@@ -671,6 +674,7 @@ fn format_1_3_extensible_quantizers_build_query_scrub_and_restart() {
             valid_time: Some(1),
             snapshot_seq: None,
             mode: RetrievalMode::Strict,
+            ..RetrievalRequest::default()
         };
         assert!(
             db.retrieve("tenant-a", &request)

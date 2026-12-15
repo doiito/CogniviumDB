@@ -107,3 +107,6 @@ pub struct RetentionReclamationPlanResponse<R = Vec<RetentionReclamationPlanRow>
     pub rows: R,
     pub continuation: Option<RetentionReclamationContinuation>,
 }
+
+#[cfg(test)]
+mod tests;

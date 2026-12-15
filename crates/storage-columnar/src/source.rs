@@ -97,6 +97,9 @@ pub trait ByteSource: Debug + Send + Sync {
     }
 }
 
+#[cfg(test)]
+mod physical_backup_tests;
+
 #[derive(Clone, Copy)]
 pub struct PhysicalBackupInput<'a> {
     pub input: &'a dyn PositionedRead,

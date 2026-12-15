@@ -83,4 +83,6 @@ fn default_governor() -> cognivium_common::Result<cognivium_resource_governor::D
 }
 
 #[cfg(test)]
+mod pinned_input_tests;
+#[cfg(test)]
 mod tests;

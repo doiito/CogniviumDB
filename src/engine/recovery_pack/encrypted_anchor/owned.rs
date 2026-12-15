@@ -210,6 +210,10 @@ impl PackOwnerAdmission {
     }
 }
 
+#[cfg(test)]
+#[path = "owned/tests.rs"]
+mod tests;
+
 impl PackVersion {
     pub(in crate::engine) fn descriptor(&self) -> &EncryptedPackDescriptor {
         &self.descriptor

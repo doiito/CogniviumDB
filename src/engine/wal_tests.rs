@@ -1,3 +1,4 @@
+use super::claim_lifecycle_tests::wal_bytes;
 use super::*;
 use cognivium_wal::{FaultAction, FaultPoint};
 
@@ -21,11 +22,13 @@ fn mutate(db: &Database, operation: usize, target: &str) -> Result<(u64, bool)> 
         3 => db.register_context("t", "candidate", &ContextRegistrationRequest {
             context_id: "urn:wal:context".into(), actor: "admin".into(),
             document: serde_json::json!({"@context":{"name":"https://schema.example/name"}}),
+            deadline_ms: 1_000,
         }).map(|r| (r.commit_seq, r.idempotent_replay)),
         4 => db.register_shape_set("t", "candidate", &ShapeSetRegistrationRequest {
             shape_set_id: "wal-shapes".into(), actor: "admin".into(),
             document: serde_json::json!({"shapes":[{"shape_id":"service", "target":"entity",
                 "properties":[{"path":"state", "min_count":1, "datatype":"string"}]}]}),
+            deadline_ms: 1_000,
         }).map(|r| (r.commit_seq, r.idempotent_replay)),
         5 => {
             let mut value = resource();
@@ -40,16 +43,6 @@ fn recovery<T: std::fmt::Debug>(result: Result<T>) {
     assert!(
         matches!(result.unwrap_err(), Error::RecoveryRequired { code, .. } if code == "WAL_RECOVERY_REQUIRED")
     );
-}
-
-fn wal_bytes(path: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
-    fs::read_dir(path.join("wal"))
-        .unwrap()
-        .map(|entry| {
-            let path = entry.unwrap().path();
-            (path.clone(), fs::read(path).unwrap())
-        })
-        .collect()
 }
 
 #[test]

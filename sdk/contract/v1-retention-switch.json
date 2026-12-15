@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "generation": "18446744073709551615",
+  "expected_active": "18446744073709551614",
+  "body": {"expected_active": 18446744073709551614},
+  "first_body": {"expected_active": null},
+  "active": {"generation": 18446744073709551615, "state": "active", "commit_seq": 18446744073709551615, "trace_id": "original-switch-trace", "idempotent_replay": true},
+  "defaults": {"deadline_ms": 30000, "maximum_candidates": 10000000, "maximum_logical_io_bytes": 137438953472, "maximum_device_io_bytes": 274877906944, "maximum_metadata_operations": 1000000, "maximum_tail_commits": 64},
+  "error": {"code": "RETENTION_SWITCH_CAS", "retryable": false, "message": "sensitive upstream detail", "trace_id": "switch-error-trace", "details": {"private": "credential/path/private"}}
+}

@@ -402,3 +402,6 @@ mod tests {
         assert!(!summary.definitely_excludes("anything", 1, 1));
     }
 }
+
+#[cfg(test)]
+mod reuse_tests;

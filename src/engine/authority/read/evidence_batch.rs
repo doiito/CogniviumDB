@@ -231,3 +231,6 @@ fn memory_limit() -> Error {
         message: "original query memory cannot admit an Evidence batch".into(),
     }
 }
+
+#[cfg(test)]
+mod tests;

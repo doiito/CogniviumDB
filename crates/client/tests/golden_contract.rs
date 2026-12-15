@@ -130,7 +130,7 @@ async fn shared_golden_contract_matches_paths_headers_and_server_errors() {
     let config = ClientConfig::builder("https://db.example", "secret-token")
         .build()
         .unwrap();
-    let client = Client::with_transport(config, transport);
+    let client = Client::with_transport(config, transport).unwrap();
     let error = client
         .execute(
             &Endpoint::query(),

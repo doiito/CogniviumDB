@@ -8,6 +8,7 @@ description = "Bounded inbound TLS and workload identity primitives for Cogniviu
 
 [features]
 default = []
+fuzzing = []
 
 [dependencies]
 cognivium-strict-json = { path = "../strict-json" }

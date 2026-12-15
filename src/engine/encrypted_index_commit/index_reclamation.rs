@@ -3,6 +3,8 @@ use super::index_plan::OwnedIndexRecord;
 use super::*;
 use cognivium_index_artifact_local::PreparedEncryptedArtifactReclamation;
 use std::marker::PhantomData;
+#[cfg(test)]
+mod replay_probe;
 
 pub(in crate::engine) struct IndexReclamationContract;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

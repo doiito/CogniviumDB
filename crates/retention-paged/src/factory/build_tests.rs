@@ -25,7 +25,13 @@ use crate::publication::tests::{
     generation_config, linked_records, policies, provider_config, provider_descriptor, seed,
 };
 
+mod crypto_publication;
+mod encrypted;
 mod frozen;
+mod interrupted;
+mod preflight;
+mod publication_adapter;
+mod publication_policy;
 mod recovery;
 mod scoped_io;
 
@@ -34,6 +40,7 @@ struct Source {
     authority: RetentionAuthorityBinding,
     memory: SharedMemoryBudget,
     empty: bool,
+    copies: usize,
     calls: AtomicUsize,
     _reservation: MemoryReservation,
 }
@@ -53,9 +60,23 @@ impl RetentionGenerationSource for Source {
         deadline.check()?;
         self.calls.fetch_add(1, Ordering::Relaxed);
         if !self.empty {
-            for record in linked_records(table) {
-                if !sink(record)? {
-                    break;
+            for copy in 0..self.copies {
+                for mut record in linked_records(table) {
+                    if copy != 0 {
+                        use crate::format::{RetentionKey, RetentionRecord};
+                        let (RetentionRecord::Schedule { key, .. }
+                        | RetentionRecord::Chunk { key, .. }
+                        | RetentionRecord::Evidence { key, .. }
+                        | RetentionRecord::Claim { key, .. }) = &mut record;
+                        let (RetentionKey::Schedule { tenant, .. }
+                        | RetentionKey::Chunk { tenant, .. }
+                        | RetentionKey::Evidence { tenant, .. }
+                        | RetentionKey::Claim { tenant, .. }) = key;
+                        *tenant = format!("tenant-{copy}");
+                    }
+                    if !sink(record)? {
+                        return Ok(());
+                    }
                 }
             }
         }
@@ -149,12 +170,25 @@ struct Fixture {
     wire: Vec<u8>,
     deadline: Deadline,
     _root: tempfile::TempDir,
+    _physical_build_permit: crate::test_load_admission::PhysicalBuildPermit,
 }
 impl Fixture {
     fn new(empty: bool, io_bytes: u64) -> Self {
+        Self::with_sort_mode(empty, io_bytes, false)
+    }
+    fn with_sort_mode(empty: bool, io_bytes: u64, external: bool) -> Self {
+        Self::with_sort_mode_in(empty, io_bytes, external, &std::env::current_dir().unwrap())
+    }
+    fn with_sort_mode_in(
+        empty: bool,
+        io_bytes: u64,
+        external: bool,
+        parent: &std::path::Path,
+    ) -> Self {
+        let physical_build_permit = crate::test_load_admission::physical_build_permit();
         let root = tempfile::Builder::new()
             .prefix(".retention-factory-")
-            .tempdir_in(std::env::current_dir().unwrap())
+            .tempdir_in(parent)
             .unwrap();
         let scratch_path = root.path().join("scratch");
         std::fs::create_dir(&scratch_path).unwrap();
@@ -163,18 +197,30 @@ impl Fixture {
             ScratchRoot::open(&scratch_path, governor.clone(), ScratchLimits::default()).unwrap();
         let memory = SharedMemoryBudget::new(256 * 1024 * 1024);
         let codecs = PageCodecRuntime::with_builtins(memory.child(16 * 1024 * 1024)).unwrap();
+        let mut policies = policies();
+        if external {
+            for policy in [
+                &mut policies.schedule,
+                &mut policies.chunk,
+                &mut policies.evidence,
+                &mut policies.claim,
+            ] {
+                policy.maximum_records_per_run = 1;
+            }
+        }
         let factory = PagedRetentionFactory::new(
             PagedRetentionResources::new(memory.clone(), codecs).unwrap(),
         )
         .unwrap()
         .with_build_services(PagedRetentionBuildServices {
             scratch,
-            policies: policies(),
+            policies,
             locator_reads: LocatorScratchReadLimits {
                 maximum_read_calls: 100_000,
                 maximum_read_bytes: 64 * 1024 * 1024,
             },
             emergency_reserve_bytes: 0,
+            source_recovery: super::RetentionBuildSourceRecovery::FixedAuthorityRestart,
         })
         .unwrap();
         let mut registry = RetentionFactoryRegistryBuilder::new(&memory).unwrap();
@@ -203,6 +249,7 @@ impl Fixture {
                 },
                 memory: memory.clone(),
                 empty,
+                copies: if external { 2 } else { 1 },
                 calls: AtomicUsize::new(0),
                 _reservation: memory.reserve(4096).unwrap(),
             }),
@@ -229,6 +276,7 @@ impl Fixture {
             wire,
             deadline,
             _root: root,
+            _physical_build_permit: physical_build_permit,
         }
     }
     fn request(&self) -> RetentionBuildRequest<'_> {
@@ -251,6 +299,44 @@ impl Fixture {
         self.registry
             .prepare_build(self.request(), self.verification.clone())
     }
+}
+
+#[test]
+fn recomputable_runs_require_an_explicit_fixed_authority_restart_contract() {
+    let _physical_build_permit = crate::test_load_admission::physical_build_permit();
+    let root = tempfile::Builder::new()
+        .prefix(".retention-recomputable-capability-")
+        .tempdir_in(std::env::current_dir().unwrap())
+        .unwrap();
+    let scratch_path = root.path().join("scratch");
+    std::fs::create_dir(&scratch_path).unwrap();
+    let scratch = ScratchRoot::open(
+        &scratch_path,
+        DeviceIoGovernor::new(IoGovernorConfig::default()).unwrap(),
+        ScratchLimits::default(),
+    )
+    .unwrap();
+    let mut policies = policies();
+    policies.claim.scratch_run_durability =
+        cognivium_external_sort::ScratchRunDurability::Recomputable;
+    let services = |source_recovery| PagedRetentionBuildServices {
+        scratch: scratch.clone(),
+        policies,
+        locator_reads: LocatorScratchReadLimits {
+            maximum_read_calls: 100,
+            maximum_read_bytes: 1024 * 1024,
+        },
+        emergency_reserve_bytes: 0,
+        source_recovery,
+    };
+
+    let error = services(super::RetentionBuildSourceRecovery::Unproven)
+        .validate()
+        .unwrap_err();
+    assert_eq!(error.code, "PAGED_RETENTION_BUILD_FACTORY_CONTRACT");
+    services(super::RetentionBuildSourceRecovery::FixedAuthorityRestart)
+        .validate()
+        .unwrap();
 }
 
 #[test]
@@ -281,11 +367,13 @@ fn registry_build_publishes_and_reads_back_real_four_table_artifacts() {
 #[test]
 fn empty_generation_requires_real_header_verification_without_fabricated_pages() {
     let fixture = Fixture::new(true, 64 * 1024 * 1024);
-    let candidate = fixture
-        .prepare()
-        .unwrap()
-        .publish_and_open(&fixture.store)
-        .unwrap();
+    let prepared = fixture.prepare().unwrap();
+    let workspace = prepared.plan().workspace;
+    // Eight v1 header-only files, and one header/footer locator file at a time.
+    assert_eq!(workspace.maximum_final_bytes, 8 * 128);
+    assert_eq!(workspace.maximum_scratch_bytes, 2 * 128);
+    assert_eq!(workspace.maximum_workspace_bytes, 10 * 128);
+    let candidate = prepared.publish_and_open(&fixture.store).unwrap();
     assert_eq!(candidate.manifest().body.files.len(), 8);
     assert_eq!(candidate.proof().verification.checked_pages, 0);
     assert!(candidate.opened().verification.checked_bytes > 0);
@@ -448,13 +536,14 @@ fn invalid_seed_limits_and_budget_identity_refuse_before_source_scans() {
             3 => request.deadline = Deadline::after(Duration::ZERO),
             _ => {}
         }
-        assert!(
-            fixture
-                .registry
-                .prepare_build(request, verification)
-                .is_err(),
-            "case {case}"
-        );
+        let error = fixture
+            .registry
+            .prepare_build(request, verification)
+            .unwrap_err();
+        if matches!(case, 1 | 2) {
+            assert_eq!(error.code, "RETENTION_OPEN_LIMIT", "case {case}");
+            assert!(error.retryable, "case {case}");
+        }
         assert_eq!(fixture.source.calls.load(Ordering::Relaxed), 0);
         assert_eq!(fixture.memory.usage().used, baseline);
     }

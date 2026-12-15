@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 source ./scripts/lib/gates.sh
-source ./scripts/lib/cargo-artifacts.sh
+source ./scripts/lib/product-artifacts.sh
 require_gate_tools curl kill mkdir mktemp python3 rm sed seq sleep
 
-server_binary="$(cognivium_cargo_artifact production cogniviumdb cogniviumd binary)"
-mcp_binary="$(cognivium_cargo_artifact production cognivium-mcp cognivium-mcp binary)"
+cognivium_product_pair_mode >/dev/null
+server_binary="$(cognivium_product_executable \
+  COGNIVIUMD_BIN COGNIVIUMD_BIN_SHA256 production cogniviumdb cogniviumd)"
+mcp_binary="$(cognivium_product_executable \
+  COGNIVIUM_MCP_BIN COGNIVIUM_MCP_BIN_SHA256 production cognivium-mcp cognivium-mcp)"
 if [[ ! -x "${server_binary}" || ! -x "${mcp_binary}" ]]; then
   echo 'MCP E2E prerequisite missing: build cogniviumd and cognivium-mcp with the production profile' >&2
   exit 127
@@ -86,10 +89,13 @@ retry_requests="${test_root}/retry-requests.jsonl"
 retry_responses="${test_root}/retry-responses.jsonl"
 restart_requests="${test_root}/restart-requests.jsonl"
 restart_responses="${test_root}/restart-responses.jsonl"
+audit_requests="${test_root}/audit-requests.jsonl"
+audit_responses="${test_root}/audit-responses.jsonl"
 
 python3 - \
   "${default_requests}" "${source_requests}" "${feedback_requests}" \
-  "${consolidation_requests}" "${retry_requests}" "${restart_requests}" <<'PY'
+  "${consolidation_requests}" "${retry_requests}" "${restart_requests}" \
+  "${audit_requests}" <<'PY'
 import json
 import pathlib
 import sys
@@ -163,6 +169,7 @@ write(
             "method": "resources/read",
             "params": {"_meta": meta, "uri": "cognivium://server/tool-schemas"},
         },
+        call(7, "cognivium_query_audit_history", {"expected_tenant": "tenant-mcp-e2e"}),
     ],
 )
 write(
@@ -281,9 +288,11 @@ write(
         ),
     ],
 )
+write(sys.argv[7], [call(601, "cognivium_query_audit_history", {"expected_tenant": "tenant-mcp-e2e"})])
 PY
 
 start_server
+run_mcp "${audit_requests}" "${audit_responses}" "cognivium_query_audit_history"
 
 context_response="$(curl --fail --silent --show-error \
   --request POST "${base_url}/v1/schema/contexts" \
@@ -316,7 +325,7 @@ stop_server
 python3 - \
   "${default_responses}" "${source_responses}" "${feedback_responses}" \
   "${consolidation_responses}" "${retry_responses}" "${restart_responses}" \
-  "${mcp_log}" <<'PY'
+  "${audit_responses}" "${mcp_log}" <<'PY'
 import json
 import pathlib
 import sys
@@ -336,7 +345,7 @@ def content(response):
     return result["structuredContent"]
 
 
-default = responses(sys.argv[1], [1, 2, 3, 4, 5, 6])
+default = responses(sys.argv[1], [1, 2, 3, 4, 5, 6, 7])
 assert default[1]["result"]["supportedVersions"] == ["2026-07-28"]
 names = [tool["name"] for tool in default[2]["result"]["tools"]]
 assert names == [
@@ -355,6 +364,12 @@ health = json.loads(default[5]["result"]["contents"][0]["text"])
 assert health["status"] == "ready"
 schemas = json.loads(default[6]["result"]["contents"][0]["text"])
 assert [tool["name"] for tool in schemas] == names
+assert default[7]["error"]["code"] == -32602
+
+audit_page = content(responses(sys.argv[7], [601])[601])
+assert isinstance(audit_page["through_seq"], str)
+assert audit_page["entries"] == []
+assert audit_page["next_after_seq"] is None
 
 sources = responses(sys.argv[2], [101, 102])
 assert content(sources[101])["id"] == "mcp-e2e-memory-a"
@@ -392,9 +407,9 @@ assert [record["id"] for record in derived] == ["mcp-e2e-lesson"]
 assert derived[0]["kind"] == "reflective"
 assert derived[0]["derivation"]["consolidation_id"] == committed["id"]
 
-log = pathlib.Path(sys.argv[7]).read_text(encoding="utf-8")
+log = pathlib.Path(sys.argv[8]).read_text(encoding="utf-8")
 assert "mcp_tool_call" in log
 assert "mcp-e2e-token" not in log
 PY
 
-echo 'MCP SERVER E2E PASS: default reads and opt-in Memory feedback/consolidation survive daemon restart'
+echo 'MCP SERVER E2E PASS: default reads, opt-in Query audit and Memory feedback/consolidation survive daemon restart'

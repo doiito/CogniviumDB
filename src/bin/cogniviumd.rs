@@ -36,6 +36,9 @@ mod generation_options;
 mod hook_trust_operations;
 #[path = "shared/hook_trust_options.rs"]
 mod hook_trust_options;
+#[cfg(test)]
+#[path = "cogniviumd/hook_trust_options/tests.rs"]
+mod hook_trust_options_tests;
 #[path = "cogniviumd/index_reencryption_options.rs"]
 mod index_reencryption_options;
 #[path = "shared/learned_sparse_options.rs"]

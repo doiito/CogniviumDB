@@ -115,3 +115,6 @@ impl ResidentSortedOutput {
         self.records.get(index).map(|record| &record.record)
     }
 }
+
+#[cfg(test)]
+mod tests;

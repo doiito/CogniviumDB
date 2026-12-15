@@ -49,3 +49,6 @@ pub struct RetentionCatalogContinuation {
     pub state: Option<RetentionLifecycleState>,
     pub authentication: [u8; 32],
 }
+
+#[cfg(test)]
+mod tests;

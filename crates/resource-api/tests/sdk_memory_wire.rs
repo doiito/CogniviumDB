@@ -1,7 +1,8 @@
 //! A single response corpus shared by Rust, Python and TypeScript.
 use cognivium_resource_api::{
-    ManagedWriteResponse, MemoryConsolidationRecord, MemoryFeedbackRecord,
-    MemoryFeedbackSearchResponse, MemoryRecord, MemorySearchResponse, MemoryTtlReapResponse,
+    ManagedWriteResponse, MemoryConsolidationRecord, MemoryFeedbackAdjudicationSearchResponse,
+    MemoryFeedbackAdjudicationState, MemoryFeedbackRecord, MemoryFeedbackSearchResponse,
+    MemoryRecord, MemorySearchResponse, MemoryTtlReapResponse,
 };
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
@@ -18,7 +19,7 @@ fn sdk_memory_response_corpus_matches_current_rust_serialization() {
         "../../../sdk/contract/v1-memory-responses.json"
     ))
     .unwrap();
-    assert_eq!(corpus.as_object().unwrap().len(), 11);
+    assert_eq!(corpus.as_object().unwrap().len(), 14);
     round_trip::<ManagedWriteResponse>(&corpus["managed_write"]);
     round_trip::<Vec<MemoryRecord>>(&corpus["memories"]);
     round_trip::<MemoryRecord>(&corpus["tombstone"]);
@@ -31,6 +32,13 @@ fn sdk_memory_response_corpus_matches_current_rust_serialization() {
     round_trip::<Vec<MemoryFeedbackRecord>>(&corpus["feedbacks"]);
     for key in ["feedback_search", "feedback_search_minimal"] {
         round_trip::<MemoryFeedbackSearchResponse>(&corpus[key]);
+    }
+    round_trip::<MemoryFeedbackAdjudicationState>(&corpus["feedback_adjudication_state"]);
+    for key in [
+        "feedback_adjudication_search",
+        "feedback_adjudication_search_minimal",
+    ] {
+        round_trip::<MemoryFeedbackAdjudicationSearchResponse>(&corpus[key]);
     }
     round_trip::<Vec<MemoryConsolidationRecord>>(&corpus["consolidations"]);
 }

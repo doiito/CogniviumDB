@@ -10,6 +10,36 @@ fn engine_wal_payload_preflight_accepts_the_limit_and_rejects_the_next_byte() {
 }
 
 #[test]
+fn unsupported_durable_version_cannot_enter_an_old_writer_wal() {
+    let source = tempfile::tempdir().unwrap();
+    let db = crate::Database::open(crate::DatabaseConfig::new(source.path())).unwrap();
+    let request = serde_json::from_str(
+        r#"{"id":"version-gate","payload":{"kind":"resource","iri":"urn:version-gate","scope":"test"}}"#,
+    )
+    .unwrap();
+    db.upsert_resource("t", "version-gate", &request).unwrap();
+    drop(db);
+    let mut record = verify_database(source.path()).unwrap().remove(0);
+    let target = tempfile::tempdir().unwrap();
+    let (mut wal, _) = Wal::open(target.path()).unwrap();
+    match &mut record {
+        DurableRecord::Integration(record) => record.format_version = 2,
+        _ => panic!("fixture must be an integration record"),
+    }
+    assert!(matches!(
+        validate_record_size(&record),
+        Err(Error::IncompatibleFormat(_))
+    ));
+    assert!(matches!(
+        wal.append(&record),
+        Err(Error::IncompatibleFormat(_))
+    ));
+    assert_eq!(wal.snapshot().head, 0);
+    drop(wal);
+    assert!(Wal::open(target.path()).unwrap().1.is_empty());
+}
+
+#[test]
 fn wal_record_decoder_cross_checks_every_physical_ordinal_not_only_last_head() {
     let source = tempfile::tempdir().unwrap();
     let db = crate::Database::open(crate::DatabaseConfig::new(source.path())).unwrap();

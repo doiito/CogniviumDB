@@ -9,8 +9,13 @@ use cognivium_retention_api::{
 use super::*;
 
 mod backup_inventory;
-mod failed_discard;
-mod reclamation;
+pub(in crate::engine) mod failed_discard;
+mod limits;
+mod public_read_foundation;
+pub(in crate::engine) mod reclamation;
+mod record_format;
+mod resident_memory;
+mod switch_admission;
 
 fn descriptor(generation: u64, config: &[u8]) -> RetentionDescriptor {
     RetentionDescriptor {
@@ -31,7 +36,7 @@ fn descriptor(generation: u64, config: &[u8]) -> RetentionDescriptor {
     }
 }
 
-fn building(generation: u64, target: u64) -> RetentionGenerationRecord {
+pub(in crate::engine) fn building(generation: u64, target: u64) -> RetentionGenerationRecord {
     let provider_config = br#"{"page_bytes":65536}"#.to_vec();
     RetentionGenerationRecord {
         descriptor: descriptor(generation, &provider_config),
@@ -50,7 +55,11 @@ fn building(generation: u64, target: u64) -> RetentionGenerationRecord {
     }
 }
 
-fn ready(generation: u64, target: u64, delta: u64) -> RetentionGenerationRecord {
+pub(in crate::engine) fn ready(
+    generation: u64,
+    target: u64,
+    delta: u64,
+) -> RetentionGenerationRecord {
     let mut record = building(generation, target);
     record.state = RetentionLifecycleState::Ready;
     record.watermark = RetentionWatermark {
@@ -58,6 +67,7 @@ fn ready(generation: u64, target: u64, delta: u64) -> RetentionGenerationRecord 
         delta_seq: CommitSeq(delta),
     };
     record.artifact = Some(RetentionArtifactBinding {
+        encryption: None,
         manifest_digest: Digest::blake3(format!("manifest-{generation}").as_bytes()),
         total_bytes: 32_768,
         verification: RetentionVerificationReport {
@@ -76,7 +86,7 @@ fn ready(generation: u64, target: u64, delta: u64) -> RetentionGenerationRecord 
     record
 }
 
-fn ready_with_artifact(
+pub(in crate::engine) fn ready_with_artifact(
     db: &Database,
     generation: u64,
     target: u64,
@@ -115,7 +125,11 @@ fn ready_with_artifact(
     record
 }
 
-fn commit(db: &Database, key: &str, operation: IntegrationOperation) -> ManagedWriteResponse {
+pub(in crate::engine) fn commit(
+    db: &Database,
+    key: &str,
+    operation: IntegrationOperation,
+) -> ManagedWriteResponse {
     let _guard = db.lock_commit().unwrap();
     db.commit_integration(
         "system",

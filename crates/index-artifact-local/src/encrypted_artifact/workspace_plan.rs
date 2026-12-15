@@ -5,6 +5,9 @@ use cognivium_index_api::{ArtifactManifestSeed, ArtifactWorkspacePlan, ArtifactW
 mod quote;
 pub(crate) mod resources;
 
+#[cfg(test)]
+mod resource_tests;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EncryptedWorkspaceResourceLimits {
     pub maximum_live_readers: usize,

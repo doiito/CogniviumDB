@@ -1,0 +1,31 @@
+{
+  "members": [
+    {
+      "test": "engine::initialization::encrypted_bootstrap::upgrade_debt::tests::every_prefix_recovers_actual_zero_and_nonempty_heads_without_upgrading_format"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::upgrade_debt::tests::invalid_prefix_links_and_identity_refuse_without_deleting_original_inputs"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::upgrade_debt::tests::actual_selected_wal_authentication_failure_cannot_delete_valid_prefix"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::upgrade_debt::tests::installed_readonly_rejects_pending_and_preserves_every_original_file"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::upgrade_debt::tests::original_account_and_earliest_deadline_survive_inspection_scope_and_thread_handoff"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::upgrade_debt::tests::every_cleanup_boundary_error_and_unwind_has_no_authenticated_removal_receipt"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::upgrade_debt::tests::changed_marker_prefix_inode_or_directory_is_never_retired_from_an_old_inspection"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::upgrade_debt::tests::original_metadata_cutoffs_and_shared_readonly_scopes_cannot_refill_cleanup_work"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::tests::retention_restore::pending_upgrade_with_actual_some_history_never_cleans_the_temporary"
+    }
+  ]
+}

@@ -283,3 +283,5 @@ fn io_error(error: std::io::Error) -> StableError {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod window_tests;

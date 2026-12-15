@@ -100,7 +100,7 @@ resolver = "3"
 
 [workspace.dependencies]
 # Decimal JSON text must restore the same binary64 bits on ingress and WAL replay.
-serde_json = { version = "1.0.151", features = ["float_roundtrip"] }
+serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
 
 [patch.crates-io]
 # tokenizers 0.23.2 still names the archived `paste` crate. This audited,
@@ -184,6 +184,11 @@ path = "src/bin/cognivium-soak-authority-probe.rs"
 required-features = ["fault-injection"]
 
 [[bin]]
+name = "cognivium-hook-trust-fault-probe"
+path = "src/bin/cognivium-hook-trust-fault-probe.rs"
+required-features = ["fault-injection"]
+
+[[bin]]
 name = "cognivium-bench"
 path = "src/bin/cognivium-bench.rs"
 
@@ -241,8 +246,8 @@ hdd-benchmark = ["cognivium-replication-local/fault-injection", "dep:cognivium-t
 musl-mimalloc = ["cognivium-process-allocator/musl-mimalloc"]
 
 [dependencies]
-arrow-array = "=60.0.0"
-arrow-schema = "=60.0.0"
+arrow-array = "=60.2.0"
+arrow-schema = "=60.2.0"
 axum = "0.8.9"
 aws-config = "=1.12.0"
 aws-sdk-kms = { version = "=1.120.0", default-features = false, features = ["behavior-version-latest", "default-https-client", "rt-tokio"] }
@@ -252,12 +257,12 @@ http-body = "1.0.1"
 prost = "0.14.4"
 futures-core = "0.3.34"
 clap = { version = "4.6.6", features = ["derive", "env"] }
-serde = { version = "1.0.229", features = ["derive"] }
+serde = { version = "1.0.230", features = ["derive"] }
 serde_json.workspace = true
 sha2 = "0.11.1"
-rustix = { version = "1.1.4", features = ["fs", "param", "process", "system"] }
+rustix = { version = "1.1.6", features = ["fs", "param", "process", "system"] }
 thiserror = "2.0.20"
-tokio = { version = "1.53.1", features = ["io-util", "macros", "rt-multi-thread", "net", "signal", "sync", "time"] }
+tokio = { version = "1.53.3", features = ["io-util", "macros", "rt-multi-thread", "net", "signal", "sync", "time"] }
 tower = { version = "0.5.3", features = ["make", "util"] }
 tower-http = { version = "0.7.0", features = ["catch-panic", "request-id", "trace"] }
 tokio-rustls = "0.26.5"

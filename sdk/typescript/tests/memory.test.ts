@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 import test from "node:test";
 
 import { Client, ClientConfig, ProtocolError, TransportResponse, type JsonObject, type JsonValue, type Transport, type TransportRequest } from "../src/index.js";
-import { parseManagedWriteResponse, parseMemoryConsolidationRecord, parseMemoryFeedbackRecord, parseMemoryFeedbackSearchResponse, parseMemoryList, parseMemoryRecord, parseMemorySearchResponse, parseMemoryTtlReapResponse } from "../src/memory.js";
+import { parseManagedWriteResponse, parseMemoryConsolidationRecord, parseMemoryFeedbackAdjudicationRecord, parseMemoryFeedbackAdjudicationSearchResponse, parseMemoryFeedbackAdjudicationState, parseMemoryFeedbackRecord, parseMemoryFeedbackSearchResponse, parseMemoryList, parseMemoryRecord, parseMemorySearchResponse, parseMemoryTtlReapResponse } from "../src/memory.js";
 
 function corpus(): Record<string, JsonValue> {
   return JSON.parse(readFileSync(resolve(process.cwd(), "../contract/v1-memory-responses.json"), "utf8")) as Record<string, JsonValue>;
@@ -35,15 +35,23 @@ function cases(): ReadonlyArray<readonly [Parse, JsonObject]> {
     [parseMemorySearchResponse, "search"], [parseMemorySearchResponse, "search_minimal"],
     [parseMemoryTtlReapResponse, "ttl"], [parseMemoryTtlReapResponse, "ttl_minimal"],
     [parseMemoryFeedbackSearchResponse, "feedback_search"], [parseMemoryFeedbackSearchResponse, "feedback_search_minimal"],
+    [parseMemoryFeedbackAdjudicationState, "feedback_adjudication_state"],
+    [parseMemoryFeedbackAdjudicationSearchResponse, "feedback_adjudication_search"],
+    [parseMemoryFeedbackAdjudicationSearchResponse, "feedback_adjudication_search_minimal"],
   ] as const) result.push([parse, object(requiredFixture(c, key))]);
-  for (const [parse, key] of [[parseMemoryRecord, "memories"], [parseMemoryFeedbackRecord, "feedbacks"], [parseMemoryConsolidationRecord, "consolidations"]] as const) {
+  for (const [parse, key] of [[parseMemoryRecord, "memories"], [parseMemoryFeedbackRecord, "feedbacks"], [parseMemoryFeedbackAdjudicationRecord, "feedback_adjudication_search"], [parseMemoryConsolidationRecord, "consolidations"]] as const) {
+    if (key === "feedback_adjudication_search") {
+      const response = object(requiredFixture(c, key));
+      for (const value of array(response.records as JsonValue)) result.push([parse, object(value)]);
+      continue;
+    }
     for (const value of array(requiredFixture(c, key))) result.push([parse, object(value)]);
   }
   return result;
 }
 
 test("Memory Rust corpus, unknown fields, required and malformed fields", () => {
-  const optional = new Set(["event_time", "derivation", "trace", "next_after"]);
+  const optional = new Set(["adjudication_id", "event_time", "feedback_adjudication_ids", "derivation", "next_after", "previous_adjudication_id", "trace"]);
   for (const [parse, value] of cases()) {
     const extended = { ...value, future_field: { nested: ["preserved"] } };
     const result = parse(extended);
@@ -70,6 +78,10 @@ test("Memory null, omitted fields, nested target tags and integer boundaries", (
   assert.equal(memories[3]?.derivation?.proofDigest.algorithm, "blake3");
   assert.equal(parseMemorySearchResponse(requiredFixture(c, "search_minimal")).trace, null);
   assert.equal(parseMemoryFeedbackSearchResponse(requiredFixture(c, "feedback_search_minimal")).nextAfter, null);
+  assert.equal(parseMemoryFeedbackAdjudicationSearchResponse(requiredFixture(c, "feedback_adjudication_search_minimal")).nextAfter, null);
+  const adjudication = parseMemoryFeedbackAdjudicationSearchResponse(requiredFixture(c, "feedback_adjudication_search"));
+  assert.equal(adjudication.records[0]?.disposition, "invalidated");
+  assert.equal(adjudication.nextAfter?.revision, 1);
   assert.equal(parseMemoryTtlReapResponse(requiredFixture(c, "ttl_minimal")).nextAfter, null);
   const memory = { ...memories[0]?.raw } as Record<string, JsonValue>;
   delete memory.event_time;
@@ -110,9 +122,9 @@ test("Memory null, omitted fields, nested target tags and integer boundaries", (
   assert.throws(() => parseMemoryFeedbackSearchResponse({ records: [], next_after: [] }), ProtocolError);
 });
 
-test("all eleven Memory client helpers use their runtime parsers", async () => {
+test("all fourteen Memory client helpers use their runtime parsers", async () => {
   const c = corpus();
-  const values = ["managed_write", "memories", "search", "ttl", "managed_write", "managed_write", "managed_write", "feedbacks", "feedback_search", "managed_write", "consolidations"].map((key) => {
+  const values = ["managed_write", "memories", "search", "ttl", "managed_write", "managed_write", "managed_write", "feedbacks", "feedback_search", "managed_write", "feedback_adjudication_state", "feedback_adjudication_search", "managed_write", "consolidations"].map((key) => {
     const value = requiredFixture(c, key);
     return key === "feedbacks" || key === "consolidations" ? array(value)[0] as JsonValue : value;
   });
@@ -134,9 +146,12 @@ test("all eleven Memory client helpers use their runtime parsers", async () => {
   assert.equal((await client.recordReviewedMemoryFeedback({}, mutation)).version, 1);
   assert.equal((await client.getMemoryFeedback("f")).target.targetType, "memory");
   assert.equal((await client.searchMemoryFeedback({})).records.length, 4);
+  assert.equal((await client.adjudicateMemoryFeedback("f", {}, mutation)).commitSeq, 7);
+  assert.equal((await client.getMemoryFeedbackAdjudication("f")).disposition, "invalidated");
+  assert.equal((await client.searchMemoryFeedbackAdjudications("f", {})).records.length, 1);
   assert.equal((await client.consolidateMemory({}, mutation)).traceId, "trace-1");
   assert.equal((await client.getMemoryConsolidation("c")).mode, "derive_lesson");
-  assert.equal(requests.length, 11);
+  assert.equal(requests.length, 14);
   assert.equal(values.length, 0);
   client.close();
 });

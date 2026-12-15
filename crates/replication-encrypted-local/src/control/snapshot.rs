@@ -364,3 +364,6 @@ impl Drop for SnapshotOwner {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

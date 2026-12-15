@@ -1,0 +1,31 @@
+{
+  "members": [
+    {
+      "test": "engine::encrypted_database::retention::tests::http::real_encrypted_http_register_build_audit_wire_ownership_and_authenticated_replay"
+    },
+    {
+      "test": "engine::encrypted_database::retention::tests::http::encrypted_retention_auth_precedes_strict_input_and_actual_database_domains_are_isolated"
+    },
+    {
+      "test": "engine::encrypted_database::retention::tests::http::encrypted_http_original_input_and_wire_pressure_preserve_versioned_physical_failure_progress"
+    },
+    {
+      "test": "engine::encrypted_database::retention::tests::http::scheduling::actual_accepted_encrypted_worker_stays_live_and_keeps_input_identity_and_dispatch_after_abort"
+    },
+    {
+      "test": "engine::encrypted_database::retention::tests::http::scheduling::queued_encrypted_requests_cancel_without_late_mutations_or_early_payload_refunds"
+    },
+    {
+      "test": "engine::encrypted_database::retention::tests::http::authorization::live_original_credentials_and_epoch_are_rechecked_off_engine_after_actual_kms_before_wal"
+    },
+    {
+      "test": "engine::encrypted_database::retention::tests::http::authorization::actual_http_durable_registration_and_ready_finish_after_revocation_or_original_credential_expiry"
+    },
+    {
+      "test": "engine::encrypted_database::retention::tests::http::tls::original_tls_session_and_data_identity_are_revalidated_after_kms_before_encrypted_wal"
+    },
+    {
+      "test": "engine::encrypted_database::retention::tests::http::clients::actual_existing_sdks_and_mcp_replay_encrypted_receipts_after_service_process_restart"
+    }
+  ]
+}

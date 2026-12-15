@@ -12,6 +12,9 @@ use super::*;
 
 const INTERNAL_RETENTION_IDEMPOTENCY_PREFIX: &str = "__cognivium_internal/artifact_retention/v1/";
 
+#[cfg(test)]
+mod points_tests;
+
 enum CandidateOutcome {
     Reaped {
         response: ManagedWriteResponse,

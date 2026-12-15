@@ -22,12 +22,25 @@ from cogniviumdb.endpoint import (
     SEARCH_MEMORY_FEEDBACK,
     UPSERT_MEMORY,
     UPSERT_SEMANTIC_DOCUMENT,
+    adjudicate_memory_feedback,
     delete_memory,
+    establish_deletion_hold,
+    get_deletion_record,
     get_memory_consolidation,
     get_memory_feedback,
+    get_memory_feedback_adjudication,
     list_memories,
     outbox,
+    release_deletion_hold,
+    search_memory_feedback_adjudications,
     semantic_export,
+)
+from cogniviumdb.schema_page import SchemaPageRequest, schema_page_endpoint
+from cogniviumdb.semantic_page import (
+    ProjectionRowsPageRequest,
+    SemanticDerivedPageRequest,
+    projection_rows_page_endpoint,
+    semantic_derived_page_endpoint,
 )
 
 
@@ -51,7 +64,13 @@ def test_endpoint_manifest_and_golden_paths_are_exact() -> None:
             QUERY_PAGE,
             GRAPH_RAG,
             REGISTER_CONTEXT,
+            schema_page_endpoint("context", SchemaPageRequest()),
+            schema_page_endpoint("shape_set", SchemaPageRequest()),
+            schema_page_endpoint("ontology", SchemaPageRequest()),
+            schema_page_endpoint("projection_set", SchemaPageRequest()),
             UPSERT_SEMANTIC_DOCUMENT,
+            semantic_derived_page_endpoint("{id}", SemanticDerivedPageRequest()),
+            projection_rows_page_endpoint("{id}", ProjectionRowsPageRequest()),
             UPSERT_MEMORY,
             list_memories(),
             SEARCH_MEMORIES,
@@ -61,6 +80,9 @@ def test_endpoint_manifest_and_golden_paths_are_exact() -> None:
             RECORD_REVIEWED_MEMORY_FEEDBACK,
             SEARCH_MEMORY_FEEDBACK,
             get_memory_feedback("{id}"),
+            adjudicate_memory_feedback("{id}"),
+            get_memory_feedback_adjudication("{id}"),
+            search_memory_feedback_adjudications("{id}"),
             CONSOLIDATE_MEMORY,
             get_memory_consolidation("{id}"),
             outbox(),
@@ -94,6 +116,33 @@ def test_endpoint_manifest_and_golden_paths_are_exact() -> None:
     assert (
         get_memory_feedback("feedback/a?b").path_and_query == "/v1/memory-feedback/feedback%2Fa%3Fb"
     )
+    assert adjudicate_memory_feedback("feedback/a?b").path_and_query.endswith(
+        "/feedback%2Fa%3Fb/adjudications"
+    )
+    assert get_memory_feedback_adjudication("feedback/a?b").path_and_query.endswith(
+        "/feedback%2Fa%3Fb/adjudication"
+    )
+    assert search_memory_feedback_adjudications("feedback/a?b").path_and_query.endswith(
+        "/feedback%2Fa%3Fb/adjudications/search"
+    )
+    hold = golden["deletion_hold_paths"]
+    deletion = golden["deletion_record_path"]
+    assert get_deletion_record(deletion["id"]).path_and_query == deletion["path_and_query"]
+    establish = establish_deletion_hold(hold["id"])
+    release = release_deletion_hold(hold["id"])
+    assert establish.path_and_query == hold["establish"]
+    assert release.path_and_query == hold["release"]
+    assert establish.requires_approval and release.requires_approval
+
+
+def test_shared_bearer_credential_oracle() -> None:
+    from cogniviumdb.credentials import is_bearer_credential
+
+    contract = _contract("v1-credentials.json")
+    assert contract["schema_version"] == 1
+    for case in contract["cases"]:
+        value = case["value"] * case.get("repeat", 1)
+        assert is_bearer_credential(value) is case["valid"], case["name"]
 
 
 def test_config_is_secure_explicit_and_redacted() -> None:
@@ -139,6 +188,8 @@ def test_endpoint_bounds_fail_before_transport() -> None:
         delete_memory("")
     with pytest.raises(InvalidRequestError):
         get_memory_consolidation("")
+    with pytest.raises(InvalidRequestError):
+        adjudicate_memory_feedback("")
     with pytest.raises(InvalidRequestError):
         semantic_export("document", maximum_bytes=0)
     with pytest.raises(InvalidRequestError):

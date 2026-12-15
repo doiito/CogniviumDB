@@ -116,3 +116,22 @@ fn identity_codec_scratch_and_arithmetic_errors_fail_before_work() {
     overflow.schedule.scratch.maximum_file_bytes = u64::MAX;
     assert!(plan_retention_generation(overflow, &runtime).is_err());
 }
+
+#[test]
+fn sparse_and_saturated_sources_reserve_within_the_layout() {
+    let runtime =
+        PageCodecRuntime::with_builtins(SharedMemoryBudget::new(64 * 1024 * 1024)).unwrap();
+    let config = config();
+    let layout = plan_retention_generation(config, &runtime).unwrap();
+    let reserve = |records| config.publication_workspace(records, layout).unwrap();
+    let one = reserve([1, 0, 0, 0]);
+    assert!(one.maximum_workspace_bytes < 1024 * 1024);
+    let two_tables = reserve([1, 1, 0, 0]);
+    assert!(two_tables.maximum_final_bytes > one.maximum_final_bytes);
+    assert_eq!(two_tables.maximum_scratch_bytes, one.maximum_scratch_bytes);
+
+    let full = reserve(config.tables().map(|(_, item)| item.data.maximum_pages));
+    assert_eq!(reserve([u64::MAX; 4]), full);
+    assert!(full.maximum_workspace_bytes > two_tables.maximum_workspace_bytes);
+    assert!(full.maximum_workspace_bytes <= layout.maximum_workspace_bytes);
+}

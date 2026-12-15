@@ -146,3 +146,6 @@ impl ArtifactReclamationClaim for BoundReclamationClaim<'_> {
         crate::quarantine::move_generation_with_claim(self.store, &self.key, reason, &self.guard)
     }
 }
+
+#[cfg(test)]
+mod tests;

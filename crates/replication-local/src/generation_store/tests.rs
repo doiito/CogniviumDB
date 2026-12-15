@@ -184,15 +184,58 @@ fn generation_parent_allows_upgrade_and_rejects_downgrade() {
     validate_parent(Some(&current_v1), &v2).unwrap();
 
     let third_state = next_state(&second_state, b"third");
-    let downgraded =
-        ReplicaGenerationManifest::new(Some(v2.generation_digest.clone()), third_state, files)
-            .unwrap();
+    let downgraded = ReplicaGenerationManifest::new(
+        Some(v2.generation_digest.clone()),
+        third_state.clone(),
+        files.clone(),
+    )
+    .unwrap();
     let current_v2 = InstalledGeneration {
         path: Path::new("generation-v2").to_path_buf(),
-        manifest: v2,
+        manifest: v2.clone(),
     };
     assert_eq!(
         validate_parent(Some(&current_v2), &downgraded)
+            .unwrap_err()
+            .code,
+        "REPLICA_GENERATION_CONFLICT"
+    );
+
+    let context = Digest::blake3(b"generation-validation-context");
+    let v4 = ReplicaGenerationManifest::new_v4(
+        Some(v2.generation_digest.clone()),
+        third_state.clone(),
+        files.clone(),
+        context.clone(),
+    )
+    .unwrap();
+    validate_parent(Some(&current_v2), &v4).unwrap();
+    let current_v4 = InstalledGeneration {
+        path: Path::new("generation-v4").to_path_buf(),
+        manifest: v4.clone(),
+    };
+    let fourth_state = next_state(&third_state, b"fourth");
+    let context_downgrade = ReplicaGenerationManifest::new_v2(
+        Some(v4.generation_digest.clone()),
+        fourth_state.clone(),
+        files.clone(),
+    )
+    .unwrap();
+    assert_eq!(
+        validate_parent(Some(&current_v4), &context_downgrade)
+            .unwrap_err()
+            .code,
+        "REPLICA_GENERATION_CONFLICT"
+    );
+    let integrity_downgrade = ReplicaGenerationManifest::new_v3(
+        Some(v4.generation_digest.clone()),
+        fourth_state,
+        files,
+        context,
+    )
+    .unwrap();
+    assert_eq!(
+        validate_parent(Some(&current_v4), &integrity_downgrade)
             .unwrap_err()
             .code,
         "REPLICA_GENERATION_CONFLICT"

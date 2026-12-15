@@ -23,7 +23,7 @@ cognivium-credentials = { path = "../credentials" }
 cognivium-private-file = { path = "../private-file" }
 cognivium-process-allocator = { path = "../process-allocator" }
 getrandom = "0.4.3"
-rmcp = { version = "=3.4.1", default-features = false, features = ["server", "transport-io"] }
+rmcp = { version = "=3.14.0", default-features = false, features = ["server", "transport-io"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json.workspace = true
 thiserror = "2.0.20"
@@ -34,7 +34,7 @@ tracing-subscriber = { version = "0.3.23", features = ["env-filter", "json"] }
 [dev-dependencies]
 cognivium-testkit = { path = "../testkit" }
 reqwest = { version = "0.13.4", default-features = false, features = ["json", "rustls"] }
-rmcp = { version = "=3.4.1", default-features = false, features = ["client", "server", "transport-io"] }
+rmcp = { version = "=3.14.0", default-features = false, features = ["client", "server", "transport-io"] }
 tempfile = "3.27.0"
 
 [lints]

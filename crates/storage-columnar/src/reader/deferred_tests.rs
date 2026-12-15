@@ -8,6 +8,11 @@ use cognivium_types::{CommitSeq, ResourceId};
 use super::*;
 use crate::model::{PayloadCompression, RowOperation};
 
+mod adjacent;
+mod layout;
+mod page_memory;
+mod probe;
+
 #[derive(Debug)]
 struct CountingSource {
     bytes: Mutex<Vec<u8>>,
@@ -193,7 +198,7 @@ fn deferred_open_skips_payload_and_preserves_point_batch_and_verify() {
         );
         assert_eq!(usage.deferred_open_legacy_groups, 0);
         assert!(usage.deferred_open_metadata_bytes > 0);
-        for group in full.groups.iter() {
+        for (index, group) in full.groups.iter().enumerate() {
             let start = group.offset as u64;
             let end = start + group.length as u64;
             let offsets = opening_reads
@@ -201,10 +206,12 @@ fn deferred_open_skips_payload_and_preserves_point_batch_and_verify() {
                 .filter(|(offset, _)| start <= *offset && *offset < end)
                 .map(|(offset, _)| *offset)
                 .collect::<Vec<_>>();
-            assert_eq!(offsets.len(), 3, "unexpected deferred reads: {offsets:?}");
-            assert_eq!(offsets[0], start);
-            assert_eq!(offsets[1], start + 64);
-            assert_eq!(offsets[2], end - 56);
+            let expected = if index == 0 {
+                vec![start, start + 64, end - 56]
+            } else {
+                vec![start + 64, end - 56]
+            };
+            assert_eq!(offsets, expected, "unexpected deferred reads");
             assert!(
                 offsets.windows(2).all(|pair| pair[0] <= pair[1]),
                 "deferred group reads must move monotonically for HDD: {offsets:?}"
@@ -334,6 +341,56 @@ fn deferred_open_rejects_bad_manifest_proof_and_metadata_corruption() {
 }
 
 #[test]
+fn mixed_schema_summary_counts_survive_open_modes_and_shared_verification() {
+    let mut configured = limits(PayloadCompression::Raw);
+    configured.row_group_rows = crate::source_schema_summary::MAX_SOURCE_SCHEMA_SUMMARY_TYPES + 1;
+    let mut values = rows(configured.row_group_rows + 1, 16);
+    for (index, row) in values.iter_mut().enumerate() {
+        row.type_url = format!("type.mixed-counter-{index}");
+    }
+    let current = SegmentReader::build_sorted(values.clone(), configured.clone())
+        .unwrap()
+        .0;
+    let minor0 = crate::format_v3::downgrade_to_minor0_fixture(current.clone()).unwrap();
+    let v2 = crate::codec::encode_v2_fixture(values.clone(), &configured).unwrap();
+    for bytes in [v2, minor0, current] {
+        let fully = SegmentReader::open(bytes.clone(), configured.clone()).unwrap();
+        assert_eq!(fully.all_rows().unwrap(), values);
+        assert_eq!(fully.groups.len(), 2);
+        let retained = fully
+            .groups
+            .iter()
+            .map(|g| u64::try_from(g.source_schema_summary.retained_bytes()).unwrap())
+            .sum::<u64>();
+        let deferred = open_deferred(
+            Arc::new(CountingSource::new(bytes.clone())),
+            bytes.len(),
+            configured.clone(),
+            expected(&bytes, values.len()),
+        )
+        .unwrap();
+        for reader in [&fully, &deferred] {
+            let usage = reader.integrity_usage();
+            assert_eq!(usage.source_schema_summary_available_groups, 1);
+            assert_eq!(usage.source_schema_summary_unavailable_groups, 1);
+            assert_eq!(usage.source_schema_summary_retained_bytes, retained);
+            let is_full =
+                u64::from(reader.integrity_state() == SegmentIntegrityState::FullyVerified);
+            assert_eq!(usage.full_opens, is_full);
+            assert_eq!(usage.deferred_opens, 1 - is_full);
+            assert_eq!(usage.full_verifications, 0);
+            reader.clone().verify().unwrap();
+            let verified = reader.integrity_usage();
+            assert_eq!(verified.full_verifications, 1);
+            assert_eq!(verified.full_verification_failures, 0);
+            assert_eq!(verified.source_schema_summary_available_groups, 1);
+            assert_eq!(verified.source_schema_summary_unavailable_groups, 1);
+            assert_eq!(verified.source_schema_summary_retained_bytes, retained);
+        }
+    }
+}
+
+#[test]
 fn minor0_deferred_open_remains_compatible_and_is_accounted_separately() {
     let configured = limits(PayloadCompression::Raw);
     let values = rows(8, 4 * 1024);
@@ -365,7 +422,7 @@ fn minor0_deferred_open_remains_compatible_and_is_accounted_separately() {
             .integrity_usage()
             .source_schema_summary_retained_bytes
     );
-    for group in fully_opened.groups.iter() {
+    for (index, group) in fully_opened.groups.iter().enumerate() {
         let start = group.offset as u64;
         let end = start + group.length as u64;
         let offsets = source
@@ -374,7 +431,11 @@ fn minor0_deferred_open_remains_compatible_and_is_accounted_separately() {
             .filter(|(offset, _)| start <= *offset && *offset < end)
             .map(|(offset, _)| offset)
             .collect::<Vec<_>>();
-        assert_eq!(offsets.len(), 6, "unexpected legacy reads: {offsets:?}");
+        assert_eq!(
+            offsets.len(),
+            if index == 0 { 6 } else { 5 },
+            "unexpected legacy reads: {offsets:?}"
+        );
         assert!(offsets.windows(2).all(|pair| pair[0] <= pair[1]));
     }
 }
@@ -424,6 +485,23 @@ fn minor1_metadata_prefix_length_is_crc_bound_and_shape_verified() {
     );
 }
 
+fn measured_deferred_peak(bytes: &[u8], limits: &ColumnarLimits, rows: usize) -> usize {
+    let parent = cognivium_common::SharedMemoryBudget::new(8 * 1024 * 1024);
+    let cache = RowGroupCachePool::from_limits_with_memory(limits, parent.clone()).unwrap();
+    let reader = open_deferred_with_cache(
+        Arc::new(CountingSource::new(bytes.to_vec())),
+        bytes.len(),
+        limits.clone(),
+        expected(bytes, rows),
+        cache,
+    )
+    .unwrap();
+    let peak = parent.usage().peak;
+    drop(reader);
+    assert_eq!(parent.usage().used, 0);
+    peak
+}
+
 #[test]
 fn minor1_prefix_memory_rejection_precedes_tail_io_and_retry_releases() {
     let configured = limits(PayloadCompression::Raw);
@@ -449,7 +527,9 @@ fn minor1_prefix_memory_rejection_precedes_tail_io_and_retry_releases() {
     assert_eq!(parent.usage().used, 0);
 
     let retry_source = Arc::new(CountingSource::new(bytes.clone()));
-    let complete_open_peak = declared + 64 + 60 + 16 + 32;
+    // Measure the complete fixture's required peak first, including the newly
+    // admitted decode scratch. The original prefix rejection cap above stays.
+    let complete_open_peak = measured_deferred_peak(&bytes, &configured, 4);
     let retry_parent = cognivium_common::SharedMemoryBudget::new(complete_open_peak);
     let retry_cache =
         RowGroupCachePool::from_limits_with_memory(&configured, retry_parent.clone()).unwrap();

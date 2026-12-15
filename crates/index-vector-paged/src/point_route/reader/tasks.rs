@@ -163,3 +163,6 @@ pub(super) fn validate_node_fence(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

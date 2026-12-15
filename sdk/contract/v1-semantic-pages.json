@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "defaults": {
+    "limit": 16,
+    "maximum_examined": 4096,
+    "maximum_output_bytes": 4194304,
+    "deadline_ms": 1000
+  },
+  "valid_derived": {
+    "document_id": "employee/a",
+    "snapshot_seq": 18446744073709551615,
+    "continuation": "Ab_-09",
+    "limit": 2,
+    "maximum_examined": 5,
+    "maximum_output_bytes": 4096,
+    "deadline_ms": 30000,
+    "path_and_query": "/v1/semantic/documents/employee%2Fa/derived/pages?snapshot_seq=18446744073709551615&limit=2&maximum_examined=5&maximum_output_bytes=4096&deadline_ms=30000&continuation=Ab_-09",
+    "body": "{\"rows\":[{\"tenant_id\":\"tenant-a\",\"semantic_document_id\":\"employee/a\",\"semantic_document_version\":7,\"ontology_id\":\"people\",\"ontology_generation\":2,\"statement\":{\"future\":{\"ratio\":1.25,\"large\":9007199254740993}},\"system_from\":18446744073709551614,\"system_to\":null,\"future\":true}],\"snapshot_seq\":18446744073709551615,\"examined\":3,\"continuation\":\"Ab_-09\"}"
+  },
+  "valid_projection": {
+    "projection_set_id": "people/a",
+    "generation": 18446744073709551615,
+    "continuation": "Ab_-09",
+    "limit": 2,
+    "maximum_examined": 5,
+    "maximum_output_bytes": 4096,
+    "deadline_ms": 30000,
+    "path_and_query": "/v1/projections/people%2Fa/rows/pages?generation=18446744073709551615&limit=2&maximum_examined=5&maximum_output_bytes=4096&deadline_ms=30000&continuation=Ab_-09",
+    "body": "{\"rows\":[{\"tenant_id\":\"tenant-a\",\"semantic_document_id\":\"employee/a\",\"semantic_document_version\":7,\"projection_set_id\":\"people/a\",\"projection_generation\":18446744073709551615,\"row\":{\"future\":{\"ratio\":1.25,\"large\":9007199254740993}},\"system_from\":18446744073709551614,\"system_to\":null,\"future\":true}],\"snapshot_seq\":18446744073709551615,\"generation\":18446744073709551615,\"examined\":3,\"continuation\":\"Ab_-09\"}"
+  },
+  "invalid_responses": [
+    {"kind":"derived","name":"duplicate_envelope","body":"{\"rows\":[],\"snapshot_seq\":1,\"snapshot_seq\":2,\"examined\":0,\"continuation\":null}"},
+    {"kind":"derived","name":"unknown_envelope","body":"{\"rows\":[],\"snapshot_seq\":1,\"examined\":0,\"continuation\":null,\"future\":true}"},
+    {"kind":"derived","name":"wrong_document","body":"{\"rows\":[{\"tenant_id\":\"tenant-a\",\"semantic_document_id\":\"other\",\"semantic_document_version\":1,\"ontology_id\":\"people\",\"ontology_generation\":1,\"statement\":{},\"system_from\":1,\"system_to\":null}],\"snapshot_seq\":1,\"examined\":1,\"continuation\":null}"},
+    {"kind":"derived","name":"future_row","body":"{\"rows\":[{\"tenant_id\":\"tenant-a\",\"semantic_document_id\":\"employee/a\",\"semantic_document_version\":1,\"ontology_id\":\"people\",\"ontology_generation\":1,\"statement\":{},\"system_from\":2,\"system_to\":null}],\"snapshot_seq\":1,\"examined\":1,\"continuation\":null}"},
+    {"kind":"derived","name":"missing_system_to","body":"{\"rows\":[{\"tenant_id\":\"tenant-a\",\"semantic_document_id\":\"employee/a\",\"semantic_document_version\":1,\"ontology_id\":\"people\",\"ontology_generation\":1,\"statement\":{},\"system_from\":1}],\"snapshot_seq\":1,\"examined\":1,\"continuation\":null}"},
+    {"kind":"derived","name":"bad_examined","body":"{\"rows\":[],\"snapshot_seq\":1,\"examined\":6,\"continuation\":null}"},
+    {"kind":"derived","name":"zero_work_cursor","body":"{\"rows\":[],\"snapshot_seq\":1,\"examined\":0,\"continuation\":\"Ab_-09\"}"},
+    {"kind":"derived","name":"fractional_snapshot","body":"{\"rows\":[],\"snapshot_seq\":1.5,\"examined\":0,\"continuation\":null}"},
+    {"kind":"derived","name":"snapshot_overflow","body":"{\"rows\":[],\"snapshot_seq\":18446744073709551616,\"examined\":0,\"continuation\":null}"},
+    {"kind":"projection","name":"wrong_generation","body":"{\"rows\":[{\"tenant_id\":\"tenant-a\",\"semantic_document_id\":\"employee/a\",\"semantic_document_version\":1,\"projection_set_id\":\"people/a\",\"projection_generation\":2,\"row\":{},\"system_from\":1,\"system_to\":null}],\"snapshot_seq\":1,\"generation\":1,\"examined\":1,\"continuation\":null}"},
+    {"kind":"projection","name":"wrong_set","body":"{\"rows\":[{\"tenant_id\":\"tenant-a\",\"semantic_document_id\":\"employee/a\",\"semantic_document_version\":1,\"projection_set_id\":\"other\",\"projection_generation\":1,\"row\":{},\"system_from\":1,\"system_to\":null}],\"snapshot_seq\":1,\"generation\":1,\"examined\":1,\"continuation\":null}"},
+    {"kind":"projection","name":"closed_at_snapshot","body":"{\"rows\":[{\"tenant_id\":\"tenant-a\",\"semantic_document_id\":\"employee/a\",\"semantic_document_version\":1,\"projection_set_id\":\"people/a\",\"projection_generation\":1,\"row\":{},\"system_from\":1,\"system_to\":1}],\"snapshot_seq\":1,\"generation\":1,\"examined\":1,\"continuation\":null}"},
+    {"kind":"projection","name":"missing_generation","body":"{\"rows\":[],\"snapshot_seq\":1,\"examined\":0,\"continuation\":null}"}
+  ]
+}

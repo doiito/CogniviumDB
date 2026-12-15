@@ -6,7 +6,8 @@ use std::time::Duration;
 
 use cognivium_common::{Deadline, Digest, ResourceBudget, Result, SharedMemoryBudget, StableError};
 use cognivium_external_sort::{
-    DuplicatePolicy, RunCodecKey, RunCompression, ScratchLimits, ScratchRoot, SortPolicy,
+    DuplicatePolicy, RunCodecKey, RunCompression, ScratchLimits, ScratchRoot, ScratchRunDurability,
+    SortPolicy,
 };
 use cognivium_index_api::{
     ArtifactBuildWorkspace, ArtifactByteSource, ArtifactFile, ArtifactFileEmitter, ScratchArtifact,
@@ -25,6 +26,12 @@ use crate::format::{
     RetentionKey, RetentionRecord, RetentionScrubConfig, RetentionTable, ScheduleValue, TreeConfig,
     TreeReadLimits, scrub_retention_files,
 };
+
+#[path = "resident_tests.rs"]
+mod resident_tests;
+
+#[path = "encrypted_tests.rs"]
+mod encrypted_tests;
 
 #[derive(Debug)]
 struct RecordSource {
@@ -302,6 +309,7 @@ fn profiled_table(
 
 #[test]
 fn unordered_multi_run_source_builds_and_reopens_without_a_second_spool() {
+    let _physical_build_permit = crate::test_load_admission::physical_build_permit();
     let opens = Arc::new(AtomicUsize::new(0));
     let source = profiled((0..17).rev().map(record).collect(), opens.clone());
     assert_eq!(opens.load(Ordering::Relaxed), 1);
@@ -389,7 +397,116 @@ fn unordered_multi_run_source_builds_and_reopens_without_a_second_spool() {
 }
 
 #[test]
+fn recomputable_and_durable_runs_emit_identical_artifacts_with_exact_sync_receipts() {
+    let _physical_build_permit = crate::test_load_admission::physical_build_permit();
+    let build = |durability| {
+        let opens = Arc::new(AtomicUsize::new(0));
+        let source = profiled((0..5).rev().map(record).collect(), opens.clone());
+        let config = config();
+        let mut selected = policy();
+        selected.scratch_run_durability = durability;
+        let plan = plan_external_retention_table(
+            source.shape(),
+            selected,
+            config,
+            &PageCodecRuntime::isolated_with_builtins(),
+        )
+        .unwrap();
+        let memory = SharedMemoryBudget::new(plan.maximum_combined_memory_bytes as usize);
+        let resources = RetentionBuildResources::new(
+            memory.clone(),
+            PageCodecRuntime::with_builtins(memory.clone()).unwrap(),
+            LocatorScratchReadLimits {
+                maximum_read_calls: 10_000,
+                maximum_read_bytes: config.scratch.maximum_file_bytes,
+            },
+        )
+        .unwrap();
+        let directory = persistent_root();
+        let scratch = ScratchRoot::open(
+            directory.path(),
+            DeviceIoGovernor::new(IoGovernorConfig::default()).unwrap(),
+            ScratchLimits::default(),
+        )
+        .unwrap();
+        let mut workspace = MemoryWorkspace::default();
+        let receipt = build_external_retention_table(
+            RetentionExternalTableBuildRequest {
+                source,
+                policy: selected,
+                config,
+                expected: plan,
+                emergency_reserve_bytes: 0,
+                deadline: Deadline::after(Duration::from_secs(60)),
+            },
+            &resources,
+            &scratch,
+            &mut workspace,
+        )
+        .unwrap();
+        assert_eq!(opens.load(Ordering::Relaxed), 2);
+        assert_eq!(memory.usage().used, 0);
+        assert!(
+            std::fs::read_dir(directory.path())
+                .unwrap()
+                .next()
+                .is_none()
+        );
+        (receipt, workspace, plan)
+    };
+
+    let (durable, durable_workspace, durable_plan) = build(ScratchRunDurability::Durable);
+    let (recomputable, recomputable_workspace, recomputable_plan) =
+        build(ScratchRunDurability::Recomputable);
+    assert_eq!(durable.table, recomputable.table);
+    assert_eq!(
+        durable.sort_io.runs_created,
+        recomputable.sort_io.runs_created
+    );
+    assert!(durable.sort_io.runs_created > 1);
+    assert_eq!(
+        durable.sort_io.file_sync_calls,
+        durable.sort_io.runs_created + 1
+    );
+    assert_eq!(durable.sort_io.recomputable_run_sync_skips, 0);
+    assert_eq!(recomputable.sort_io.file_sync_calls, 1);
+    assert_eq!(
+        recomputable.sort_io.recomputable_run_sync_skips,
+        recomputable.sort_io.runs_created
+    );
+    validate_sort_io(durable_plan, durable.sort_io).unwrap();
+    validate_sort_io(recomputable_plan, recomputable.sort_io).unwrap();
+    for mutation in 0..5 {
+        let mut forged = durable.sort_io;
+        match mutation {
+            0 => forged.workspaces_removed = 0,
+            1 => forged.runs_removed += 1,
+            2 => forged.directory_sync_calls -= 1,
+            3 => forged.peak_live_run_files = durable_plan.sort.maximum_live_files + 1,
+            4 => forged.peak_live_run_bytes = durable_plan.sort.maximum_scratch_bytes + 1,
+            _ => unreachable!(),
+        }
+        assert!(validate_sort_io(durable_plan, forged).is_err());
+    }
+    let forged_resident = cognivium_external_sort::ExternalSortIoStats {
+        directory_sync_calls: 1,
+        ..Default::default()
+    };
+    assert!(validate_sort_io(durable_plan, forged_resident).is_err());
+    assert_eq!(
+        durable_workspace.finals.keys().collect::<Vec<_>>(),
+        recomputable_workspace.finals.keys().collect::<Vec<_>>()
+    );
+    for (name, (durable_file, durable_bytes)) in &durable_workspace.finals {
+        let (recomputable_file, recomputable_bytes) = &recomputable_workspace.finals[name];
+        assert_eq!(durable_file, recomputable_file);
+        assert_eq!(durable_bytes.as_slice(), recomputable_bytes.as_slice());
+    }
+}
+
+#[test]
 fn duplicate_and_insufficient_combined_memory_fail_before_final_output() {
+    let _physical_build_permit = crate::test_load_admission::physical_build_permit();
     let opens = Arc::new(AtomicUsize::new(0));
     let source = profiled(vec![record(1), record(1)], opens.clone());
     let config = config();
@@ -493,6 +610,7 @@ fn duplicate_and_insufficient_combined_memory_fail_before_final_output() {
 
 #[test]
 fn four_table_external_generation_is_sequential_and_tracker_complete() {
+    let _physical_build_permit = crate::test_load_admission::physical_build_permit();
     let opens = Arc::new(AtomicUsize::new(0));
     let source = |table| {
         profiled_table(
@@ -551,20 +669,74 @@ fn four_table_external_generation_is_sequential_and_tracker_complete() {
     let governor = DeviceIoGovernor::new(IoGovernorConfig::default()).unwrap();
     let scratch = ScratchRoot::open(directory.path(), governor, ScratchLimits::default()).unwrap();
     let mut workspace = MemoryWorkspace::default();
-    let receipt = build_external_retention_generation(
+    let trace = crate::test_stage_trace::TestStageTrace::new(
+        "build::external::tests::four_table_external_generation_is_sequential_and_tracker_complete",
+        "external",
+        directory.path(),
+    );
+    let deadline = Deadline::after(Duration::from_secs(30));
+    trace.event(
+        "build_start",
+        Some(deadline),
+        opens.load(Ordering::Relaxed),
+        None,
+    );
+    let result = build_external_retention_generation(
         RetentionExternalGenerationBuildRequest {
             sources,
             policies,
             config,
             expected: plan,
             emergency_reserve_bytes: 0,
-            deadline: Deadline::after(Duration::from_secs(30)),
+            deadline,
         },
         &resources,
         &scratch,
         &mut workspace,
-    )
-    .unwrap();
+    );
+    trace.event(
+        "build_return",
+        Some(deadline),
+        opens.load(Ordering::Relaxed),
+        result.as_ref().err().map(|error| error.code.as_str()),
+    );
+    let receipt = result.unwrap();
+    assert_eq!(
+        receipt.run_chain_digest,
+        super::generation::legacy_external_digest_for_test(
+            &plan,
+            &receipt.generation,
+            &receipt.tables,
+        )
+    );
+    let mut recomputable_plan = plan;
+    recomputable_plan.tables[0]
+        .sort
+        .policy
+        .scratch_run_durability = ScratchRunDurability::Recomputable;
+    let mut recomputable_tables = receipt.tables.clone();
+    recomputable_tables[0].sort_io.recomputable_run_sync_skips =
+        recomputable_tables[0].sort_io.runs_created;
+    let recomputable_digest = super::generation::external_digest_for_test(
+        &recomputable_plan,
+        &receipt.generation,
+        &recomputable_tables,
+    );
+    assert_ne!(recomputable_digest, receipt.run_chain_digest);
+    recomputable_tables[0].sort_io.recomputable_run_sync_skips += 1;
+    assert_ne!(
+        super::generation::external_digest_for_test(
+            &recomputable_plan,
+            &receipt.generation,
+            &recomputable_tables,
+        ),
+        recomputable_digest
+    );
+    let reserved = plan.publication_workspace;
+    let observed = receipt.generation.workspace;
+    assert!(observed.final_bytes <= reserved.maximum_final_bytes);
+    assert!(observed.scratch_peak_bytes <= reserved.maximum_scratch_bytes);
+    assert!(observed.workspace_peak_bytes <= reserved.maximum_workspace_bytes);
     assert_eq!(receipt.generation.records, 28);
     assert_eq!(receipt.generation.workspace.final_write_calls, 8);
     assert_eq!(receipt.generation.workspace.scratch_write_calls, 4);

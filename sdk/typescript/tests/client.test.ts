@@ -13,6 +13,8 @@ import {
   TransportResponse,
   type Transport,
 } from "../src/index.js";
+import { approvedRequestOptions } from "../src/core.js";
+import { QUERY, releaseDeletionHold } from "../src/endpoints.js";
 
 const encoder = new TextEncoder();
 
@@ -34,6 +36,18 @@ function jsonResponse(value: unknown, status = 200): TransportResponse {
       "x-request-id": "request-1",
     },
     encoder.encode(JSON.stringify(value)),
+  );
+}
+
+function exactResponse(value: string, status = 200): TransportResponse {
+  return new TransportResponse(
+    status,
+    {
+      "content-type": "application/json; charset=utf-8",
+      "x-cognivium-protocol-version": "1",
+      "x-request-id": "request-1",
+    },
+    encoder.encode(value),
   );
 }
 
@@ -123,6 +137,105 @@ test("client enforces headers, canonical JSON, redaction and lifecycle", async (
     new Client(config(), { transport: new FakeTransport([]) }).query({ value: Number.NaN }),
     InvalidRequestError,
   );
+});
+
+test("encrypted index surface preserves exact u64 paths, bodies and responses", async () => {
+  const maximum = "18446744073709551615";
+  const write = `{"id":"claim-fulltext","version":${maximum},"commit_seq":${maximum},"trace_id":"trace-index","idempotent_replay":false}`;
+  const metadata = `{"index_id":"claim-fulltext","provider":"builtin.bm25.paged","generation":${maximum},"state":"ready","target_seq":${maximum},"base_seq":0,"delta_seq":${maximum},"artifact_bytes":${maximum},"activated_at":null,"retired_at":null,"reclaimed_at":null}`;
+  const reclaim = `{"transaction":${write},"reclaimed_generations":[2,${maximum}],"leased_generations":[],"retained_by_policy":0,"physical_pending":1,"quarantined_bytes":${maximum},"quarantine_purged":0,"purged_bytes":0}`;
+  const transport = new FakeTransport([
+    exactResponse(write, 201), exactResponse(metadata), exactResponse(metadata),
+    exactResponse(write), exactResponse(write), exactResponse(reclaim),
+  ]);
+  const client = new Client(config(), { transport });
+  const built = await client.buildIndexGeneration(
+    { indexId: "claim-fulltext", provider: "builtin.bm25.paged", config: { data_page_bytes: 16384 } },
+    { idempotencyKey: "build-key" },
+  );
+  assert.equal(built.version, 18446744073709551615n);
+  assert.equal((await client.activeIndexGeneration("claim/fulltext")).generation, 18446744073709551615n);
+  assert.equal((await client.indexGeneration("claim-fulltext", maximum)).artifactBytes, 18446744073709551615n);
+  await client.activateIndexGeneration("claim-fulltext", { generation: maximum, expectedActiveGeneration: null }, { idempotencyKey: "activate-key" });
+  await client.rollbackIndexGeneration("claim-fulltext", { targetGeneration: maximum, expectedActiveGeneration: 2n }, { idempotencyKey: "rollback-key" });
+  const reclaimed = await client.reclaimIndexGenerations("claim-fulltext", {
+    retainRetiredGenerations: 0n, minimumRetiredCommits: 0n, maxReclaims: 1n,
+    quarantineGraceSeconds: 3600n,
+  }, { idempotencyKey: "reclaim-key" });
+  assert.deepEqual(reclaimed.reclaimedGenerations, [2n, 18446744073709551615n]);
+  assert.equal(reclaimed.quarantinedBytes, 18446744073709551615n);
+  assert.deepEqual(transport.requests.map((request) => new URL(request.url).pathname), [
+    "/v1/indexes/generations",
+    "/v1/indexes/claim%2Ffulltext/active-generation",
+    `/v1/indexes/claim-fulltext/generations/${maximum}`,
+    "/v1/indexes/claim-fulltext/activate",
+    "/v1/indexes/claim-fulltext/rollback",
+    "/v1/indexes/claim-fulltext/reclaim",
+  ]);
+  assert.deepEqual(transport.requests.map((request) => request.headers()["idempotency-key"]), [
+    "build-key", undefined, undefined, "activate-key", "rollback-key", "reclaim-key",
+  ]);
+  assert.equal(new TextDecoder().decode(transport.requests[3]?.body() ?? new Uint8Array()),
+    `{"generation":${maximum},"expected_active_generation":null}`);
+  const count = transport.requests.length;
+  assert.throws(() => client.indexGeneration("claim-fulltext", 0), InvalidRequestError);
+  assert.throws(() => client.activeIndexGeneration("bad\nindex"), InvalidRequestError);
+  assert.throws(() => client.rollbackIndexGeneration("claim-fulltext", {
+    targetGeneration: 2n, expectedActiveGeneration: 2n,
+  }, { idempotencyKey: "bad" }), InvalidRequestError);
+  assert.equal(transport.requests.length, count);
+});
+
+test("governance credentials share bounds, remain private and fail before transport", async () => {
+  const maximum = "a".repeat(16 * 1024);
+  const transport = new FakeTransport([jsonResponse({ held: false })]);
+  const client = new Client(new ClientConfig({
+    baseUrl: "http://127.0.0.1:8080",
+    bearerToken: maximum,
+    allowInsecureLoopback: true,
+  }), { transport });
+  assert.deepEqual(
+    await client.releaseDeletionHold(
+      "deletion:1:a",
+      { reason: "complete" },
+      { approvalBearerToken: maximum },
+    ),
+    { held: false },
+  );
+  const sent = transport.requests[0];
+  assert.ok(sent);
+  assert.equal(sent.headers().authorization, `Bearer ${maximum}`);
+  assert.equal(sent.headers()["x-cognivium-approval-authorization"], `Bearer ${maximum}`);
+  assert.equal(JSON.stringify(sent).includes(maximum), false);
+
+  const options = approvedRequestOptions("approval-token");
+  assert.doesNotMatch(JSON.stringify(options), /approval-token/u);
+  const rejected = new FakeTransport([]);
+  const invalid = new Client(config(), { transport: rejected });
+  await assert.rejects(
+    invalid.execute(
+      releaseDeletionHold("deletion:1:a"),
+      { reason: "complete" },
+      approvedRequestOptions("approval=token"),
+    ),
+    InvalidRequestError,
+  );
+  await assert.rejects(
+    invalid.execute(QUERY, { cypher: "RETURN 1" }, options),
+    InvalidRequestError,
+  );
+  assert.equal(rejected.requests.length, 0);
+});
+
+test("deletion record helper is a plain authenticated read", async () => {
+  const transport = new FakeTransport([jsonResponse({ revision: 7, hold: null })]);
+  const client = new Client(config(), { transport });
+  assert.deepEqual(await client.getDeletionRecord("deletion:1:a"), { revision: 7, hold: null });
+  const sent = transport.requests[0];
+  assert.ok(sent);
+  assert.equal(sent.method, "GET");
+  assert.match(sent.url, /\/v1\/resources\/deletions\/deletion:1:a$/u);
+  assert.equal(sent.headers()["x-cognivium-approval-authorization"], undefined);
 });
 
 test("memory TTL reaper requires and sends an idempotency key", async () => {

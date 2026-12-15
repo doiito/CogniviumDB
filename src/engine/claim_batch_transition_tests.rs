@@ -77,6 +77,9 @@ fn batch_transition_is_one_commit_and_survives_reopen() {
         .unwrap();
     assert_eq!(replay.resource_id, response.resource_id);
     assert!(replay.idempotent_replay);
+    let legacy = db.test_management_record(response.commit_seq).unwrap();
+    assert_eq!(legacy.format_version, 1);
+    assert!(legacy.outbox.hook.is_none());
 
     let state = db.state.read().unwrap();
     let mut transitioned = state
@@ -203,10 +206,15 @@ fn duplicate_and_late_stale_target_cannot_partially_commit() {
 #[test]
 fn storage_and_retention_resource_limits_reject_before_wal() {
     let storage_directory = tempfile::tempdir().unwrap();
+    // Seed under the normal cap: creating a Knowledge transaction now also
+    // projects three identities. The limit under test remains five rows.
+    let seed = Database::open(DatabaseConfig::new(storage_directory.path())).unwrap();
+    let items = create_claims(&seed, 2);
+    seed.checkpoint().unwrap();
+    drop(seed);
     let mut storage_config = DatabaseConfig::new(storage_directory.path());
     storage_config.storage.max_batch_rows = 5;
     let db = Database::open(storage_config).unwrap();
-    let items = create_claims(&db, 2);
     let before = wal_bytes(storage_directory.path());
     assert!(matches!(
         db.transition_claims_batch("tenant-a", "storage-limit", &request(items)),
@@ -293,6 +301,7 @@ fn batch_record(transitions: Vec<ClaimBatchTransitionItem>) -> ManagementRecord 
             outcome: "rejected".into(),
             timestamp: 3,
             commit_seq: 3,
+            hook: None,
         },
         outbox: OutboxEvent {
             id: "outbox:batch".into(),
@@ -301,6 +310,7 @@ fn batch_record(transitions: Vec<ClaimBatchTransitionItem>) -> ManagementRecord 
             aggregate_id: batch_id,
             commit_seq: 3,
             created_at: 3,
+            hook: None,
         },
     }
 }

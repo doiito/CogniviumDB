@@ -1,5 +1,7 @@
 //! Paid immutable Control debt; cloning a model never copies the old catalog.
 mod entry;
+#[cfg(test)]
+mod tests;
 mod validation;
 
 use super::EncryptedFileBinding;

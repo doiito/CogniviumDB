@@ -4,6 +4,9 @@ use super::*;
 use crate::delta::RetentionDeltaMutation;
 use crate::format::{ClaimValue, RetentionRecord};
 
+#[path = "publication_tests.rs"]
+mod publication;
+
 fn input() -> RetentionDeltaBatch {
     RetentionDeltaBatch {
         expected_previous: CommitSeq(0),
@@ -47,6 +50,7 @@ fn mutable_target_rejects_foreign_budget_expired_deadline_and_busy_lock() {
     let memory = SharedMemoryBudget::new(4 * 1024 * 1024);
     let foreign = SharedMemoryBudget::new(4 * 1024 * 1024);
     let store = store(&memory);
+    let baseline = memory.usage().used;
     let lineage = store.lineage().unwrap();
     let old = store.snapshot().unwrap();
     assert_eq!(
@@ -64,7 +68,7 @@ fn mutable_target_rejects_foreign_budget_expired_deadline_and_busy_lock() {
             .code,
         "DEADLINE_EXCEEDED"
     );
-    let held = store.state.read().unwrap();
+    let held = store.publication.state.read().unwrap();
     assert_eq!(
         store
             .apply_prepared(
@@ -78,7 +82,7 @@ fn mutable_target_rejects_foreign_budget_expired_deadline_and_busy_lock() {
     drop(held);
     assert_eq!(store.lineage().unwrap(), lineage);
     assert!(old.is_empty());
-    assert_eq!(memory.usage().used, 0);
+    assert_eq!(memory.usage().used, baseline);
     store
         .apply_prepared(prepared(&input(), &memory), Deadline::unbounded())
         .unwrap();
@@ -91,9 +95,10 @@ fn mutable_target_rejects_foreign_budget_expired_deadline_and_busy_lock() {
 fn mutable_target_fails_closed_on_poison_and_releases_preparation() {
     let memory = SharedMemoryBudget::new(4 * 1024 * 1024);
     let store = store(&memory);
+    let baseline = memory.usage().used;
     assert!(
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _held = store.state.write().unwrap();
+            let _held = store.publication.state.write().unwrap();
             panic!("test poison");
         }))
         .is_err()
@@ -106,14 +111,15 @@ fn mutable_target_fails_closed_on_poison_and_releases_preparation() {
         "LOCK_POISONED"
     );
     assert_eq!(store.watermark(), CommitSeq(0));
-    assert_eq!(memory.usage().used, 0);
+    assert_eq!(memory.usage().used, baseline);
 }
 
 #[test]
 fn delta_boundary_finite_lock_admission_is_retryable_not_corruption() {
     let memory = SharedMemoryBudget::new(4 * 1024 * 1024);
     let store = store(&memory);
-    let _held = store.state.read().unwrap();
+    let baseline = memory.usage().used;
+    let _held = store.publication.state.read().unwrap();
     let error = store
         .apply_prepared(
             prepared(&input(), &memory),
@@ -122,7 +128,7 @@ fn delta_boundary_finite_lock_admission_is_retryable_not_corruption() {
         .unwrap_err();
     assert_eq!(error.code, "RETENTION_DELTA_BUSY");
     assert!(error.retryable);
-    assert_eq!(memory.usage().used, 0);
+    assert_eq!(memory.usage().used, baseline);
 }
 
 #[test]
@@ -199,7 +205,7 @@ fn entry_limit_after_a_shadow_insert_keeps_published_root_lineage_and_charge() {
 fn unbounded_committed_apply_waits_for_a_reader_instead_of_failing_busy() {
     let memory = SharedMemoryBudget::new(4 * 1024 * 1024);
     let store = store(&memory);
-    let held = store.state.read().unwrap();
+    let held = store.publication.state.read().unwrap();
     let outcome = std::thread::scope(|scope| {
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
         let (result_tx, result_rx) = std::sync::mpsc::channel();

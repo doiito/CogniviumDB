@@ -41,6 +41,12 @@ def main() -> None:
             "package/package.json",
             "package/dist/index.js",
             "package/dist/index.d.ts",
+            "package/dist/grpc-codec.js",
+            "package/dist/grpc-codec.d.ts",
+            "package/dist/grpc-json.js",
+            "package/dist/grpc-json.d.ts",
+            "package/dist/grpc-query.js",
+            "package/dist/grpc-query.d.ts",
         }
         if not required <= names:
             raise SystemExit(f"npm package is missing required members: {sorted(required - names)}")

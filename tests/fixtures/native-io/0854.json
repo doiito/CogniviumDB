@@ -1,0 +1,34 @@
+{
+  "members": [
+    {
+      "test": "engine::initialization::encrypted_bootstrap::tests::retention_restore::online::process::actual_process_exit_before_wal_and_after_state_reopens_the_original_active_history"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::tests::retention_restore::online::typed::actual_secured_artifact_projection_and_index_lifecycle_keep_active_delta_through_replay_and_reopen"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::tests::retention_restore::online::boundaries::actual_active_wal_kms_reentry_releases_engine_and_storage_and_refuses_a_second_delta_owner"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::tests::retention_restore::online::boundaries::original_root_parent_refusals_and_foreign_account_refund_then_durable_ready_finishes_prepaid_after_five_seconds"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::tests::retention_restore::online::actual_some_active_original_business_semantic_and_governance_families_preserve_native_requests_and_replay"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::tests::retention_restore::online::actual_after_authority_reentry_rejects_ready_reads_writes_and_backups_without_holding_locks"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::tests::retention_restore::online::durable_actual_after_authority_panic_or_external_fence_keeps_engine_usable_and_reopens_original_record"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::tests::retention_restore::online::actual_some_active_root_commits_original_business_and_noop_without_rebuilding"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::tests::retention_restore::online::durable_failure::actual_active_fence_after_index_witness_sync_rejects_old_replay_until_authenticated_reopen"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::tests::retention_restore::online::http::actual_some_active_http_sdk_commits_ready_and_replays_after_service_process_restart"
+    }
+  ]
+}

@@ -1,0 +1,16 @@
+{
+  "members": [
+    {
+      "test": "engine::encrypted_database::retention::tests::first_activation::actual_first_activation_empty_and_nonempty_preserves_artifact_old_reader_write_replay_and_reopen"
+    },
+    {
+      "test": "engine::encrypted_database::retention::tests::first_activation::actual_first_activation_final_auth_and_foreign_original_account_refuse_before_wal_then_same_key_retries"
+    },
+    {
+      "test": "engine::encrypted_database::retention::tests::first_activation::actual_first_activation_paid_tail_after_original_five_seconds_has_no_extra_io_and_same_key_replays"
+    },
+    {
+      "test": "engine::encrypted_database::retention::tests::first_activation::actual_first_activation_wal_errors_unwind_and_certified_tail_unwind_fence_old_replay_until_reopen"
+    }
+  ]
+}

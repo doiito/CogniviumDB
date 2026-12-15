@@ -11,6 +11,8 @@ use cognivium_types::{CommitSeq, Generation, ProviderId};
 
 use super::*;
 
+mod canonical;
+
 fn registry(memory: &SharedMemoryBudget) -> RetentionFactoryRegistry {
     let codecs = PageCodecRuntime::with_builtins(memory.child(16 * 1024 * 1024)).unwrap();
     let factory =
@@ -86,6 +88,20 @@ fn minimal_explicit_and_reordered_options_bind_one_identity_and_open_plan() {
         .unwrap();
     assert_eq!(prepared.plan().base_seq, CommitSeq(13));
     assert_eq!(prepared.plan().descriptor, *minimal.descriptor());
+    let codecs = PageCodecRuntime::with_builtins(memory.child(16 * 1024 * 1024)).unwrap();
+    let physical =
+        plan_paged_retention_open(minimal.descriptor(), minimal.provider_config(), &codecs)
+            .unwrap();
+    let coordinator = RetentionDeltaConfig::from(delta()).coordinator_bytes() as u64;
+    assert_eq!(
+        prepared.plan().memory.retained_base_bytes,
+        physical.memory.retained_bytes + coordinator
+    );
+    assert_eq!(
+        prepared.plan().memory.open_peak_bytes,
+        physical.memory.open_peak_bytes + coordinator
+    );
+    drop(codecs);
     for (generation, head) in [(8, 13), (7, 14)] {
         let changed = bind(&registry, br#"{"version":1}"#, generation, head).unwrap();
         assert_ne!(

@@ -199,3 +199,6 @@ fn allocation_error() -> Error {
         message: "reclamation plan working allocation is unavailable".into(),
     }
 }
+
+#[cfg(test)]
+mod tests;

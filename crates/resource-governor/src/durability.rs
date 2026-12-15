@@ -302,3 +302,6 @@ fn check_deadline(governor: &DeviceIoGovernor, deadline: Deadline) -> Result<()>
 fn error(code: &'static str, message: &'static str) -> StableError {
     StableError::new(code, message)
 }
+
+#[cfg(test)]
+mod tests;

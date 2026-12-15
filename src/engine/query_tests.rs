@@ -1,5 +1,7 @@
 use super::*;
 
+mod related_paths;
+
 fn query_request(cypher: &str, valid_time: i64) -> QueryRequest {
     QueryRequest {
         cypher: cypher.into(),
@@ -98,6 +100,65 @@ fn empty_typed_authority_scan_preserves_count_semantics_and_emits_zero_receipt()
         .expect("empty authority inventory still has a typed execution receipt");
     assert_eq!(trace.physical_candidates, 0);
     assert_eq!(trace.result_bytes, 0);
+}
+
+#[test]
+fn explicit_claim_projection_covers_the_complete_durable_schema() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+    let written = db
+        .ingest(
+            "tenant-a",
+            "claim-schema-observation",
+            ObservationInput {
+                subject: "entity:claim-schema".into(),
+                predicate: "risk".into(),
+                object: TypedValue::String("high".into()),
+                valid_from: -5,
+                valid_to: None,
+                confidence: 0.875,
+                evidence: EvidenceInput {
+                    artifact_id: None,
+                    artifact_uri: "urn:claim-schema:evidence".into(),
+                    content_hash: "sha256:claim-schema".into(),
+                    locator: "record:1".into(),
+                    trust: 0.9,
+                },
+                text: "governed claim schema".into(),
+                embedding: vec![0.25, 0.75],
+                context_hash: None,
+                attributes: BTreeMap::from([("risk".into(), serde_json::json!({"level":2}))]),
+            },
+        )
+        .unwrap();
+    let request = query_request(
+        "MATCH (c:Claim) RETURN c.id, c.tenant_id, c.subject, c.predicate, c.object, c.status, c.valid_from, c.valid_to, c.system_from, c.system_to, c.evidence_ids, c.confidence, c.text, c.embedding, c.observation_id, c.attributes, c.superseded_by, c.attr.risk LIMIT 1",
+        1,
+    );
+    let result = db.query("tenant-a", &request).unwrap();
+    assert_eq!(result.rows.len(), 1);
+    let row = &result.rows[0];
+    assert_eq!(row["id"], written.claim_ids[0]);
+    assert_eq!(row["tenant_id"], "tenant-a");
+    assert_eq!(row["subject"], "entity:claim-schema");
+    assert_eq!(row["predicate"], "risk");
+    assert_eq!(
+        row["object"],
+        serde_json::json!({"type":"string","value":"high"})
+    );
+    assert_eq!(row["status"], "verified");
+    assert_eq!(row["valid_from"], -5);
+    assert!(row["valid_to"].is_null());
+    assert_eq!(row["system_from"], written.commit_seq);
+    assert!(row["system_to"].is_null());
+    assert_eq!(row["evidence_ids"].as_array().unwrap().len(), 1);
+    assert_eq!(row["confidence"], 0.875);
+    assert_eq!(row["text"], "governed claim schema");
+    assert_eq!(row["embedding"], serde_json::json!([0.25, 0.75]));
+    assert_eq!(row["observation_id"], written.external_observation_id);
+    assert_eq!(row["attributes"], serde_json::json!({"risk":{"level":2}}));
+    assert!(row["superseded_by"].is_null());
+    assert_eq!(row["attr.risk"], serde_json::json!({"level":2}));
 }
 
 fn resource_request(
@@ -535,12 +596,13 @@ struct DescriptorOverrideIndex<'a> {
 }
 
 #[derive(Debug)]
-struct AlwaysFailIndex {
+struct FailingIndex {
+    only_key: Option<&'static str>,
     inner: Arc<dyn MutableIndex>,
     code: &'static str,
 }
 
-impl Index for AlwaysFailIndex {
+impl Index for FailingIndex {
     fn descriptor(&self) -> &IndexDescriptor {
         self.inner.descriptor()
     }
@@ -551,9 +613,14 @@ impl Index for AlwaysFailIndex {
 
     fn search(
         &self,
-        _query: &IndexQuery,
-        _budget: &mut ResourceBudget,
+        query: &IndexQuery,
+        budget: &mut ResourceBudget,
     ) -> cognivium_common::Result<cognivium_types::CandidateSet> {
+        if let Some(key) = self.only_key
+            && !matches!(query, IndexQuery::Exact { value, .. } if value == key)
+        {
+            return self.inner.search(query, budget);
+        }
         Err(cognivium_common::StableError::new(
             self.code,
             "index failure routes to fixed storage authority",
@@ -573,7 +640,7 @@ impl Index for AlwaysFailIndex {
     }
 }
 
-impl MutableIndex for AlwaysFailIndex {
+impl MutableIndex for FailingIndex {
     fn apply_memory(
         &self,
         deltas: &[IndexDelta],
@@ -595,8 +662,22 @@ impl MutableIndex for AlwaysFailIndex {
 
 #[test]
 fn index_failure_routes_to_fixed_paged_typed_authority_before_resident_scan() {
+    check_index_fallback_source(false);
+}
+
+#[test]
+fn index_failure_uses_decoded_groups_without_reporting_source_reads() {
+    check_index_fallback_source(true);
+}
+
+fn check_index_fallback_source(cache_groups: bool) {
     let directory = tempfile::tempdir().unwrap();
-    let db = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+    let mut config = DatabaseConfig::new(directory.path());
+    if !cache_groups {
+        // Select the source-reading path even after the indexed reference query.
+        config.storage.columnar.max_cached_row_group_bytes = 1;
+    }
+    let db = Database::open(config).unwrap();
     for number in 0..300 {
         db.upsert_resource(
             "tenant-a",
@@ -635,7 +716,8 @@ fn index_failure_routes_to_fixed_paged_typed_authority_before_resident_scan() {
     drop(indexed);
 
     let original = db.resource_index.read().unwrap().clone();
-    *db.resource_index.write().unwrap() = Arc::new(AlwaysFailIndex {
+    *db.resource_index.write().unwrap() = Arc::new(FailingIndex {
+        only_key: None,
         inner: original.clone(),
         code: "INJECTED_INDEX_FAILURE",
     });
@@ -668,11 +750,20 @@ fn index_failure_routes_to_fixed_paged_typed_authority_before_resident_scan() {
     assert!(typed.typed_pack_coalesced_extra_read_bytes > 0);
     assert!(typed.candidate_source.source_calls > 0);
     assert!(typed.authority_point_batch_calls > 0);
-    assert!(typed.authority_source.resident_calls + typed.authority_source.source_calls > 0);
+    assert_eq!(typed.authority_point_batch_ids, 300);
+    assert_eq!(typed.point_resolved_winners, 300);
+    let reads = &typed.authority_source;
+    if cache_groups {
+        assert_eq!(reads.resident_calls + reads.source_calls, 0);
+        assert_eq!(typed.authority_payload_read_bytes, 0);
+    } else {
+        assert!(reads.resident_calls + reads.source_calls > 0);
+    }
     drop(fallback);
     assert_eq!(db.metrics().unwrap().query_result_memory.used, 0);
 
-    *db.resource_index.write().unwrap() = Arc::new(AlwaysFailIndex {
+    *db.resource_index.write().unwrap() = Arc::new(FailingIndex {
+        only_key: None,
         inner: original,
         code: "DEADLINE_EXCEEDED",
     });
@@ -1249,4 +1340,146 @@ fn relationship_endpoint_seeks_cover_both_directions_canonical_identity_and_fall
             Some(PhysicalOperator::RelationshipEndpointLookup)
         );
     }
+}
+
+#[test]
+fn scalar_membership_filters_resource_attributes_in_tenant_and_snapshot() {
+    use serde_json::json;
+    let directory = tempfile::tempdir().unwrap();
+    let db = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+    for (number, value) in [
+        json!("red"),
+        json!(9007199254740993_u64),
+        json!("9007199254740993"),
+        serde_json::Value::Null,
+        json!(true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let row = resource_request(number, BTreeMap::from([("tag".into(), value)]));
+        db.upsert_resource("tenant-a", &format!("member-{number}"), &row)
+            .unwrap();
+    }
+    db.upsert_resource(
+        "tenant-a",
+        "missing-tag",
+        &resource_request(6, BTreeMap::new()),
+    )
+    .unwrap();
+    let other = resource_request(99, BTreeMap::from([("tag".into(), json!("red"))]));
+    db.upsert_resource("tenant-b", "other-member", &other)
+        .unwrap();
+
+    let mut req = query_request(
+        "MATCH (r:Resource) WHERE r.attr.tag IN $tags AND r.id >= 'query-access-000' RETURN r.id ORDER BY r.id LIMIT 10",
+        1,
+    );
+    req.parameters.insert(
+        "tags".into(),
+        json!(["red", 9007199254740993_u64, null, true, "red"]),
+    );
+    let expected = vec![
+        json!({"id":"query-access-000"}),
+        json!({"id":"query-access-001"}),
+        json!({"id":"query-access-004"}),
+    ];
+    assert_eq!(db.query("tenant-a", &req).unwrap().rows, expected);
+    let old = db.query("tenant-b", &req).unwrap();
+    assert_eq!(old.rows, vec![json!({"id":"query-access-099"})]);
+    req.cypher =
+        "MATCH (r:Resource) AS OF SYSTEM TIME 1 WHERE r.attr.tag IN $tags RETURN r.id LIMIT 10"
+            .into();
+    assert_eq!(
+        db.query("tenant-a", &req).unwrap().rows,
+        vec![json!({"id":"query-access-000"})]
+    );
+    req.cypher = "MATCH (r:Resource) WHERE r.attr.tag IN [] RETURN COUNT(*) LIMIT 1".into();
+    assert_eq!(
+        db.query("tenant-a", &req).unwrap().rows,
+        vec![json!({"count":0})]
+    );
+}
+
+#[test]
+fn membership_index_unions_complete_postings_and_discards_partial_failures() {
+    use serde_json::json;
+    let directory = tempfile::tempdir().unwrap();
+    let db = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+    for i in 0..40 {
+        let tag = match i {
+            0 => json!(7),
+            1 => json!("7"),
+            2 => json!("selected"),
+            3 => json!(-0.0),
+            4 => json!(0.0),
+            _ => json!("common"),
+        };
+        db.upsert_resource(
+            "tenant-a",
+            &format!("membership-{i}"),
+            &resource_request(i, BTreeMap::from([("tag".into(), tag)])),
+        )
+        .unwrap();
+    }
+    let mut request = query_request(
+        "EXPLAIN ANALYZE MATCH (r:Resource) WHERE r.attr.tag IN $tags RETURN COUNT(*) LIMIT 1",
+        1,
+    );
+    for (tags, count, candidates) in [
+        (json!([7, "selected", 7]), 2, 3),
+        (json!([7, "7", "selected"]), 3, 3),
+        (json!([-0.0]), 2, 2),
+        (json!([]), 0, 0),
+    ] {
+        request.parameters.insert("tags".into(), tags);
+        let result = db.query("tenant-a", &request).unwrap();
+        assert_eq!(result.rows, [json!({"count": count})]);
+        assert_eq!(
+            result.plan.actual_access_operator,
+            Some(PhysicalOperator::MembershipIndexLookup)
+        );
+        assert_eq!(result.plan.candidate_rows, Some(candidates));
+        assert_eq!(result.plan.scanned_rows, Some(candidates));
+    }
+    let mut equality = query_request(
+        "EXPLAIN ANALYZE MATCH (r:Resource) WHERE r.attr.tag = $tag RETURN COUNT(*) LIMIT 1",
+        1,
+    );
+    for zero in [json!(-0.0), json!(0.0)] {
+        equality.parameters.insert("tag".into(), zero);
+        let result = db.query("tenant-a", &equality).unwrap();
+        assert_eq!(
+            result.rows,
+            [json!({"count": 2})],
+            "float equality must cover both signed zeros"
+        );
+    }
+
+    request
+        .parameters
+        .insert("tags".into(), json!((0..256).collect::<Vec<_>>()));
+    let dense = db.query("tenant-a", &request).unwrap();
+    assert_eq!(dense.rows, [json!({"count": 1})]);
+    assert_eq!(
+        dense.plan.actual_access_operator,
+        Some(PhysicalOperator::AuthorityResourceScan)
+    );
+
+    request
+        .parameters
+        .insert("tags".into(), json!([7, "selected"]));
+    let original = db.resource_index.read().unwrap().clone();
+    *db.resource_index.write().unwrap() = Arc::new(FailingIndex {
+        only_key: Some("selected"),
+        inner: original,
+        code: "INJECTED_INDEX_FAILURE",
+    });
+    let recovered = db.query("tenant-a", &request).unwrap();
+    assert_eq!(recovered.rows, [json!({"count": 2})]);
+    assert_eq!(
+        recovered.plan.degradation_reason.as_deref(),
+        Some("INDEX_ACCESS_FAILED")
+    );
+    assert_eq!(recovered.plan.scanned_rows, Some(40));
 }

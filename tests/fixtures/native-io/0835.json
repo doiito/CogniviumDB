@@ -1,0 +1,10 @@
+{
+  "members": [
+    {
+      "test": "engine::initialization::encrypted_bootstrap::tests::retention_restore::legacy_encrypted_retention_refuses_before_storage_or_artifact_mutation"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::tests::retention_restore::record_compatibility::export_authenticated_record_compatibility_inputs"
+    }
+  ]
+}

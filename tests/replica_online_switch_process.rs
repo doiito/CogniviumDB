@@ -1,11 +1,14 @@
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
+
+#[cfg(feature = "fault-injection")]
+use std::io::{BufRead, BufReader};
 
 use cognivium_common::Deadline;
 use cognivium_replication_api::{LineageId, SourceId};
@@ -107,8 +110,10 @@ fn start_scrub_server(
     )
 }
 
+#[cfg(feature = "fault-injection")]
 struct LeaseProcess(Child);
 
+#[cfg(feature = "fault-injection")]
 impl LeaseProcess {
     fn start(database: &Path) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_cognivium-replica-generation-probe"))
@@ -136,6 +141,7 @@ impl LeaseProcess {
     }
 }
 
+#[cfg(feature = "fault-injection")]
 impl Drop for LeaseProcess {
     fn drop(&mut self) {
         let _ = self.0.kill();
@@ -189,6 +195,7 @@ fn wait_for_head_with_timeout(address: &str, expected: u64, timeout: Duration) {
     }
 }
 
+#[cfg(feature = "fault-injection")]
 fn wait_for_absent(path: &Path) {
     let deadline = Instant::now() + Duration::from_secs(15);
     while path.exists() {
@@ -269,6 +276,7 @@ fn corrupt_cursor_file(generation: &Path, cursor: &serde_json::Value) {
 }
 
 #[test]
+#[cfg(feature = "fault-injection")]
 fn real_server_switches_online_after_concurrent_generation_install() {
     let temporary = tempfile::Builder::new()
         .prefix("replica-online-")

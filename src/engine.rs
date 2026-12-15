@@ -261,7 +261,11 @@ mod graph_analytics_tests;
 #[cfg(test)]
 mod graph_tests;
 #[cfg(test)]
+mod idempotency_replay_tests;
+#[cfg(test)]
 mod index_artifact_memory_tests;
+#[cfg(test)]
+mod index_artifact_rebinding_tests;
 #[cfg(test)]
 mod index_idempotency_tests;
 #[cfg(test)]
@@ -291,7 +295,11 @@ mod memory_consolidation_replay_tests;
 mod memory_consolidation_tests;
 mod memory_feedback;
 pub use memory_feedback::MemoryFeedbackPrincipal;
+#[cfg(test)]
+mod evidence_authority_tests;
 mod memory_feedback_adjudication;
+#[cfg(test)]
+mod memory_feedback_adjudication_tests;
 #[cfg(test)]
 mod memory_feedback_tests;
 #[cfg(test)]
@@ -308,6 +316,14 @@ mod operations;
 mod ordered_identity_provider_tests;
 #[cfg(test)]
 mod test_clock;
+#[cfg(test)]
+mod test_native_admission;
+#[cfg(test)]
+mod test_native_phase;
+#[cfg(test)]
+mod test_native_wait;
+#[cfg(test)]
+mod test_tempdir;
 pub use observation_quarantine::ObservationQuarantineConfig;
 mod instance;
 mod integration_participant;
@@ -355,6 +371,8 @@ mod resource_governor_tests;
 mod resource_observation;
 #[cfg(feature = "hdd-benchmark")]
 pub use resource_observation::DatabaseResourceObserver;
+#[cfg(test)]
+mod commit_test_hooks;
 mod resources;
 pub(crate) use resources::AuthenticatedWriteIdentity;
 mod retention_catalog;

@@ -144,6 +144,7 @@ fn assert_fenced(storage: &LocalStorage) {
 
 #[test]
 fn publication_error_matrix_preserves_history_and_sticks_until_reopen() {
+    let _durability_permit = crate::test_load_admission::physical_maintenance_permit();
     for adaptive in [false, true] {
         for filtered in [false, true] {
             for operation in OPERATIONS {
@@ -231,6 +232,7 @@ fn publication_error_matrix_preserves_history_and_sticks_until_reopen() {
 
 #[test]
 fn publication_unwind_fences_despite_poisoned_locks_and_keeps_owned_readers() {
+    let _durability_permit = crate::test_load_admission::physical_maintenance_permit();
     for operation in OPERATIONS {
         for point in [
             FaultPoint::BeforeReplace,
@@ -276,6 +278,7 @@ fn publication_unwind_fences_despite_poisoned_locks_and_keeps_owned_readers() {
 
 #[test]
 fn publication_recovery_seal_failure_precedes_all_startup_namespace_gc() {
+    let _durability_permit = crate::test_load_admission::physical_maintenance_permit();
     for has_manifest in [false, true] {
         for point in [FaultPoint::OpenFileSync, FaultPoint::OpenDirectorySync] {
             if !has_manifest && point == FaultPoint::OpenFileSync {
@@ -316,6 +319,7 @@ fn publication_recovery_seal_failure_precedes_all_startup_namespace_gc() {
 
 #[test]
 fn publication_counter_overflow_is_rejected_before_pointer_replace() {
+    let _durability_permit = crate::test_load_admission::physical_maintenance_permit();
     for operation in [Operation::Freeze, Operation::Compact, Operation::Range] {
         let directory = tempfile::tempdir().unwrap();
         let (storage, _) = fixture(directory.path(), operation, config(false, false));
@@ -340,6 +344,7 @@ fn publication_counter_overflow_is_rejected_before_pointer_replace() {
 
 #[test]
 fn publication_history_addition_keeps_pre_operation_snapshot_and_reopens_visible_branch() {
+    let _durability_permit = crate::test_load_admission::physical_maintenance_permit();
     use cognivium_storage_api::HistoryMutation;
     for point in [
         FaultPoint::BeforeReplace,

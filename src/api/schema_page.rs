@@ -112,3 +112,6 @@ fn response(bytes: bytes::Bytes) -> Result<Response, ApiError> {
     headers.insert(CACHE_CONTROL, HeaderValue::from_static("private, no-store"));
     Ok(response)
 }
+
+#[cfg(test)]
+mod tests;

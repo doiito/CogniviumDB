@@ -42,6 +42,8 @@ pub(super) fn repair_at_for_test(
             .map(|_| ())
     }
 }
+#[cfg(test)]
+mod tests;
 
 pub(super) struct PendingUpgrade<'a> {
     root: ExclusiveRootDirectoryRef<'a>,

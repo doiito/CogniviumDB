@@ -17,6 +17,9 @@ const TOPOLOGY_MAGIC_V1: &[u8; 8] = b"CGGTOP01";
 const TOPOLOGY_MAGIC_V2: &[u8; 8] = b"CGGTOP02";
 const MAX_ID_BYTES: usize = 4_096;
 
+#[cfg(test)]
+mod compact_offsets;
+
 pub(crate) fn encode_rows(documents: &BTreeMap<EdgeKey, EdgeDocument>) -> Result<Vec<u8>> {
     let shape = rows_shape(documents)?;
     let mut output = ROW_MAGIC_V2.to_vec();

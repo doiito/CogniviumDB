@@ -714,3 +714,6 @@ fn sha256(parts: &[&[u8]]) -> [u8; 32] {
     value.copy_from_slice(context.finish().as_ref());
     value
 }
+
+#[cfg(test)]
+mod tests;

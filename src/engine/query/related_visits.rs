@@ -74,3 +74,6 @@ impl Visits {
         Ok(step)
     }
 }
+
+#[cfg(test)]
+mod tests;

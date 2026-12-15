@@ -8,6 +8,7 @@ description = "Bounded signed capability token verification for CogniviumDB"
 
 [features]
 default = []
+fuzzing = []
 
 [dependencies]
 cognivium-credentials = { path = "../credentials" }

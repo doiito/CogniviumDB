@@ -154,3 +154,6 @@ fn valid_identity(value: &str) -> bool {
         && value.trim() == value
         && !value.chars().any(char::is_control)
 }
+
+#[cfg(test)]
+mod tests;

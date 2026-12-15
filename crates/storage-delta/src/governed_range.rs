@@ -190,3 +190,6 @@ fn corrupt() -> StableError {
         "owned merge source contains duplicate or regressing MVCC keys",
     )
 }
+
+#[cfg(test)]
+mod tests;

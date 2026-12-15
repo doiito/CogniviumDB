@@ -566,3 +566,6 @@ fn push_violation(
         message: message.into(),
     });
 }
+
+#[cfg(test)]
+mod tests;

@@ -307,3 +307,6 @@ pub(crate) fn finish_segment<S: Read + Write + Seek>(
         },
     ))
 }
+
+#[cfg(test)]
+mod tests;

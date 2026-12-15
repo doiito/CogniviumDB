@@ -165,3 +165,6 @@ pub fn visit_window<'a, K: Ord + Clone + 'a, C: PartialEq + Clone, V: 'a, I>(
 fn error(code: &str, message: &str) -> StableError {
     StableError::new(code, message)
 }
+
+#[cfg(test)]
+mod tests;

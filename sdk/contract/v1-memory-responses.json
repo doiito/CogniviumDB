@@ -447,6 +447,45 @@
   "feedback_search_minimal": {
     "records": []
   },
+  "feedback_adjudication_state": {
+    "tenant_id": "tenant-a",
+    "feedback_id": "feedback-1",
+    "disposition": "invalidated",
+    "revision": 1,
+    "revision_commit_seq": 11,
+    "adjudication_id": "feedback-adjudication-1"
+  },
+  "feedback_adjudication_search": {
+    "records": [
+      {
+        "id": "feedback-adjudication-1",
+        "tenant_id": "tenant-a",
+        "feedback_id": "feedback-1",
+        "previous_revision": 0,
+        "previous_revision_commit_seq": 9,
+        "revision": 1,
+        "disposition": "invalidated",
+        "reviewer_subject": "reviewer-1",
+        "authority": "reviewed",
+        "policy_generation": 1,
+        "security_context_digest": {
+          "algorithm": "blake3",
+          "value": "0707070707070707070707070707070707070707070707070707070707070707"
+        },
+        "reason": "source was superseded",
+        "evidence_ids": [
+          "evidence-1"
+        ],
+        "commit_seq": 11
+      }
+    ],
+    "next_after": {
+      "revision": 1
+    }
+  },
+  "feedback_adjudication_search_minimal": {
+    "records": []
+  },
   "consolidations": [
     {
       "id": "consolidation-1",
@@ -461,6 +500,9 @@
       "feedback_ids": [
         "feedback-1"
       ],
+      "feedback_adjudication_ids": [
+        "feedback-adjudication-1"
+      ],
       "execution_receipt_ids": [],
       "evidence_ids": [],
       "target_memory_id": "memory-4",
@@ -468,7 +510,7 @@
       "authority_snapshot": 9,
       "evaluated_at": -1,
       "policy_id": "derive-lesson",
-      "policy_version": 1,
+      "policy_version": 2,
       "proof_digest": {
         "algorithm": "blake3",
         "value": "0707070707070707070707070707070707070707070707070707070707070707"

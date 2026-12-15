@@ -10,6 +10,8 @@ use cognivium_storage_columnar::{
 use super::*;
 use crate::LocalStorage;
 
+mod concurrent_publication;
+
 fn write(storage: &LocalStorage, seq: u64, id: &str, deleted: bool) {
     let batch = MutationBatch {
         mutations: vec![Mutation {
@@ -432,44 +434,11 @@ fn empty_commits_and_maximum_temporal_coverage_do_not_overflow() {
 
 #[test]
 fn concurrent_readers_capture_one_generation_during_file_publication() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = concurrent_publication::CaseDirectory::new();
     let mut config = config(PayloadCompression::Raw);
     config.compaction_fan_in = 2;
     let storage = Arc::new(LocalStorage::open_with_config(dir.path(), config).unwrap());
     write(&storage, 1, "a", false);
     storage.checkpoint(CommitSeq(1)).unwrap();
-    let barrier = Arc::new(std::sync::Barrier::new(4));
-    std::thread::scope(|scope| {
-        for _ in 0..3 {
-            let barrier = barrier.clone();
-            let storage = storage.clone();
-            scope.spawn(move || {
-                let pinned = storage.snapshot(CommitSeq(1)).unwrap();
-                let id = ResourceId::parse("a").unwrap();
-                for _ in 2..=17 {
-                    barrier.wait();
-                    for _ in 0..12 {
-                        let head = storage.head().unwrap();
-                        let current = storage.snapshot(head).unwrap().get(&id).unwrap();
-                        assert_eq!(
-                            current,
-                            (!head.0.is_multiple_of(5)).then(|| vec![head.0 as u8; 4097])
-                        );
-                        assert_eq!(pinned.get(&id).unwrap(), Some(vec![1; 4097]));
-                    }
-                    barrier.wait();
-                }
-            });
-        }
-        for seq in 2..=17 {
-            barrier.wait();
-            write(&storage, seq, "a", seq % 5 == 0);
-            storage.flush_delta().unwrap();
-            storage.compact_delta().unwrap();
-            if seq % 4 == 0 {
-                storage.checkpoint(CommitSeq(seq - 1)).unwrap();
-            }
-            barrier.wait();
-        }
-    });
+    concurrent_publication::exercise(storage);
 }

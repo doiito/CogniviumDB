@@ -150,6 +150,57 @@ fn two_pass_data_stream_emits_exact_header_pages_and_locators() {
 }
 
 #[test]
+fn record_limit_splits_short_records_without_losing_order_or_bypassing_total_page_cap() {
+    let runtime = PageCodecRuntime::isolated_with_builtins();
+    let source = Arc::new(VecSource(records()));
+    for codec in [PageCodecKey::raw(), PageCodecKey::lz4_fast()] {
+        let mut layout = config(codec);
+        layout.target_decoded_page_bytes = layout.page_limits.maximum_decoded_bytes;
+        layout.page_limits.maximum_records = 2;
+        let mut locators = Vec::new();
+        let plan = plan_data(source.as_ref(), layout, &runtime, |locator| {
+            locators.push(locator);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(plan.page_count, 2);
+        assert_eq!(plan.record_count, 3);
+        assert_eq!(locators[0].record_count, 2);
+        assert_eq!(locators[1].record_count, 1);
+        let mut bytes = Vec::new();
+        DataStreamEmitter::new(source.clone(), layout, runtime.clone(), plan)
+            .unwrap()
+            .emit(&mut bytes)
+            .unwrap();
+        let mut decoders = PageCodecDecoderPool::new(Arc::new(PageCodecRegistry::with_builtins()));
+        let mut decoded = Vec::new();
+        for locator in locators {
+            let start = locator.offset as usize;
+            let end = start + locator.bytes as usize;
+            decoded.extend(
+                decode_page(
+                    &bytes[start..end],
+                    layout.table,
+                    locator.ordinal,
+                    layout.page_limits,
+                    &mut decoders,
+                )
+                .unwrap()
+                .records,
+            );
+        }
+        assert_eq!(decoded, records());
+        layout.maximum_pages = 1;
+        assert_eq!(
+            plan_data(source.as_ref(), layout, &runtime, |_| Ok(()))
+                .unwrap_err()
+                .code,
+            "PAGED_RETENTION_LIMIT"
+        );
+    }
+}
+
+#[test]
 fn empty_data_file_is_canonical_and_source_change_fails_emission() {
     let runtime = PageCodecRuntime::isolated_with_builtins();
     let empty = Arc::new(VecSource(Vec::new()));

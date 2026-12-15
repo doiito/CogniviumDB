@@ -1,0 +1,496 @@
+{
+  "members": [
+    {
+      "test": "engine::encrypted_database::business_rotation_tests::business_memory_rotation_every_provider_phase_releases_engine_and_storage_and_rejects_old_plan"
+    },
+    {
+      "test": "engine::encrypted_database::business_rotation_tests::boundaries::business_durable_faults_fence_all_native_operations_and_reopen_one_exact_record"
+    },
+    {
+      "test": "engine::encrypted_database::business_rotation_tests::boundaries::business_memory_original_thirty_second_endpoint_is_not_renewed_after_external_keys"
+    },
+    {
+      "test": "engine::encrypted_database::business_rotation_tests::boundaries::business_request_deadlines_remain_original_for_adjudication_consolidation_and_ttl"
+    },
+    {
+      "test": "engine::encrypted_database::business_rotation_tests::boundaries::business_memory_original_candidate_is_destroyed_before_its_dynamic_owner_is_refunded"
+    },
+    {
+      "test": "engine::encrypted_database::business_rotation_tests::boundaries::business_consolidation_candidate_keeps_original_domain_owner_and_accumulated_counters"
+    },
+    {
+      "test": "engine::encrypted_database::business_rotation_tests::boundaries::business_wal_capacity_refusal_preserves_live_owner_and_exact_request_retry"
+    },
+    {
+      "test": "engine::encrypted_database::business_rotation_tests::boundaries::business_wal_error_after_witness_sync_requires_recovery_and_replays_exact_request"
+    },
+    {
+      "test": "engine::encrypted_database::business_rotation_tests::boundaries::business_prepared_rotation_keeps_original_record_capacity_until_append"
+    },
+    {
+      "test": "engine::encrypted_database::business_rotation_tests::failure_recovery::retained_business_provider_failure_copy_authenticates_and_replays_only_existing_independent_commit"
+    },
+    {
+      "test": "engine::encrypted_database::business_rotation_tests::matrix::business_all_other_native_operations_release_each_provider_phase_and_reject_old_parent"
+    },
+    {
+      "test": "engine::encrypted_database::business_rotation_tests::matrix::business_final_authentication_commits_all_native_operations_and_replays_after_reopen"
+    },
+    {
+      "test": "engine::encrypted_database::business_rotation_tests::matrix::business_every_native_key_rejection_refunds_original_plan_and_preserves_exact_request_retry"
+    },
+    {
+      "test": "engine::encrypted_database::business_rotation_tests::matrix::business_provider_unwind_refunds_each_native_owner_without_poisoning_runtime"
+    },
+    {
+      "test": "engine::encrypted_database::business_rotation_tests::physical_wal::business_physical_wal_keeps_new_query_live_and_original_writer_serial"
+    },
+    {
+      "test": "engine::encrypted_database::business_rotation_tests::physical_wal::business_physical_wal_unwind_keeps_engine_observable_and_recovers_exact_prefix"
+    },
+    {
+      "test": "engine::encrypted_database::business_rotation_tests::physical_wal::business_durable_ttl_applies_after_its_actual_default_endpoint"
+    },
+    {
+      "test": "engine::encrypted_database::business_rotation_tests::pressure::all_business_contracts_resume_original_deadline_and_account_after_real_delta_pressure"
+    },
+    {
+      "test": "engine::encrypted_database::governance_rotation_tests::governance_claim_rotation_every_provider_phase_releases_engine_and_storage_and_rejects_old_plan"
+    },
+    {
+      "test": "engine::encrypted_database::governance_rotation_tests::boundaries::governance_expired_actual_reaper_endpoint_still_allows_independent_write_in_original_window"
+    },
+    {
+      "test": "engine::encrypted_database::governance_rotation_tests::boundaries::governance_durable_faults_fence_every_form_and_reopen_one_exact_record"
+    },
+    {
+      "test": "engine::encrypted_database::governance_rotation_tests::boundaries::governance_five_explicit_original_thirty_second_clocks_are_never_renewed"
+    },
+    {
+      "test": "engine::encrypted_database::governance_rotation_tests::boundaries::governance_reaper_original_default_one_second_clock_is_never_renewed"
+    },
+    {
+      "test": "engine::encrypted_database::governance_rotation_tests::boundaries::governance_real_candidate_drops_with_original_record_and_expiry_source_fees_still_live"
+    },
+    {
+      "test": "engine::encrypted_database::governance_rotation_tests::failure_recovery::retained_failure_root_authenticates_exact_prefix_and_retries_original_remaining_batch"
+    },
+    {
+      "test": "engine::encrypted_database::governance_rotation_tests::failure_recovery::retained_single_reaper_key_retry_authenticates_prefix_and_expires_exactly_one"
+    },
+    {
+      "test": "engine::encrypted_database::governance_rotation_tests::matrix::governance_all_other_native_forms_release_each_provider_phase_and_reject_old_parent"
+    },
+    {
+      "test": "engine::encrypted_database::governance_rotation_tests::matrix::governance_final_authentication_commits_all_forms_and_replays_or_reaps_empty_after_reopen"
+    },
+    {
+      "test": "engine::encrypted_database::governance_rotation_tests::matrix::governance_each_key_rejection_refunds_original_plan_and_preserves_exact_request_retry"
+    },
+    {
+      "test": "engine::encrypted_database::governance_rotation_tests::matrix::governance_provider_unwind_does_not_poison_engine_or_leave_storage_or_fees"
+    },
+    {
+      "test": "engine::encrypted_database::governance_rotation_tests::physical_wal::governance_physical_rotation_and_append_keep_fresh_query_live"
+    },
+    {
+      "test": "engine::encrypted_database::governance_rotation_tests::physical_wal::governance_durable_witness_result_applies_after_original_reaper_endpoint"
+    },
+    {
+      "test": "engine::encrypted_database::governance_rotation_tests::physical_wal::governance_physical_wal_unwind_keeps_engine_observable_and_reopens_exact_prefix"
+    },
+    {
+      "test": "engine::encrypted_database::governance_rotation_tests::producer_boundaries::governance_actual_factory_rejects_original_five_specialized_semantic_operations_before_wal"
+    },
+    {
+      "test": "engine::encrypted_database::governance_rotation_tests::producer_boundaries::governance_reaper_crosses_original_batch_limit_and_repeats_empty_without_keys_or_commits"
+    },
+    {
+      "test": "engine::encrypted_database::governance_rotation_tests::producer_boundaries::governance_reaper_second_chunk_uses_the_original_default_endpoint_and_retry_keeps_first_commit"
+    },
+    {
+      "test": "engine::encrypted_database::knowledge_rotation_tests::knowledge_rotation_final_authentication_commits_three_statuses_and_replays_without_provider"
+    },
+    {
+      "test": "engine::encrypted_database::knowledge_rotation_tests::knowledge_rotation_each_key_rejection_preserves_original_parent_and_exact_request_retry"
+    },
+    {
+      "test": "engine::encrypted_database::knowledge_rotation_tests::knowledge_rotation_provider_unwind_refunds_original_plan_without_poisoning_runtime"
+    },
+    {
+      "test": "engine::encrypted_database::knowledge_rotation_tests::knowledge_rotation_original_durable_faults_fence_and_reopen_one_exact_ingest"
+    },
+    {
+      "test": "engine::encrypted_database::knowledge_rotation_tests::knowledge_rotation_final_local_refusal_drops_original_candidate_before_planning_refund"
+    },
+    {
+      "test": "engine::encrypted_database::knowledge_rotation_tests::knowledge_rotation_every_provider_phase_releases_engine_and_storage_and_rejects_old_plan"
+    },
+    {
+      "test": "engine::encrypted_database::knowledge_rotation_tests::promotion::promotion_rotation_every_provider_stage_releases_host_and_storage_and_refuses_old_plan"
+    },
+    {
+      "test": "engine::encrypted_database::knowledge_rotation_tests::promotion::promotion_rotation_local_commit_replay_reopen_and_original_tenant_version_checks"
+    },
+    {
+      "test": "engine::encrypted_database::knowledge_rotation_tests::promotion::promotion_rotation_key_failures_and_provider_unwind_refund_then_retry_same_request"
+    },
+    {
+      "test": "engine::encrypted_database::knowledge_rotation_tests::promotion::promotion_rotation_keeps_its_original_thirty_second_endpoint_across_provider_pause"
+    },
+    {
+      "test": "engine::encrypted_database::policy_rule_api_tests::rotation::policy_rotation_every_provider_phase_releases_engine_and_storage_and_rejects_old_plan"
+    },
+    {
+      "test": "engine::encrypted_database::policy_rule_api_tests::rotation::policy_rotation_hook_and_binding_release_first_generate_and_last_decrypt"
+    },
+    {
+      "test": "engine::encrypted_database::policy_rule_api_tests::rotation::policy_rotation_three_apis_publish_replay_and_reopen_without_provider_after_authentication"
+    },
+    {
+      "test": "engine::encrypted_database::policy_rule_api_tests::rotation::policy_rotation_key_rejections_preserve_three_heads_pointer_permit_and_exact_retry"
+    },
+    {
+      "test": "engine::encrypted_database::policy_rule_api_tests::rotation::policy_rotation_original_request_deadline_is_not_renewed_after_provider_pause"
+    },
+    {
+      "test": "engine::encrypted_database::policy_rule_api_tests::rotation::policy_rotation_provider_unwind_refunds_original_admission_without_poisoning_runtime"
+    },
+    {
+      "test": "engine::encrypted_database::policy_rule_api_tests::rotation::policy_rotation_actual_management_revocation_rejects_each_original_plan"
+    },
+    {
+      "test": "engine::encrypted_database::policy_rule_api_tests::rotation::policy_rotation_hook_before_and_after_wal_preserve_fault_and_reopen_boundaries"
+    },
+    {
+      "test": "engine::encrypted_database::policy_rule_api_tests::rotation::policy_rotation_bootstrap_without_lease_rejects_a_real_competing_first_publication"
+    },
+    {
+      "test": "engine::encrypted_database::replication_generation_tests::encrypted_managed_seed_and_incremental_install_publish_exact_generations"
+    },
+    {
+      "test": "engine::encrypted_database::resource_write_api_tests::rotation::resource_rotation_every_provider_phase_releases_engine_and_storage_and_rejects_old_plan"
+    },
+    {
+      "test": "engine::encrypted_database::resource_write_api_tests::rotation::resource_rotation_local_publication_preserves_create_update_delete_and_replay_without_provider"
+    },
+    {
+      "test": "engine::encrypted_database::resource_write_api_tests::rotation::resource_rotation_all_key_failures_keep_heads_pointer_and_permit_retryable"
+    },
+    {
+      "test": "engine::encrypted_database::resource_write_api_tests::rotation::resource_rotation_identity_revocation_during_provider_precedes_physical_publication"
+    },
+    {
+      "test": "engine::encrypted_database::resource_write_api_tests::rotation::resource_rotation_original_request_deadline_cannot_be_renewed_after_provider_pause"
+    },
+    {
+      "test": "engine::encrypted_database::resource_write_api_tests::rotation::resource_rotation_provider_unwind_refunds_admission_without_poisoning_runtime"
+    },
+    {
+      "test": "engine::encrypted_database::security_anchor_tests::control::native_write::resource_rotation_controlled_full_segment_preserves_original_neutral_confirmation_and_receipt"
+    },
+    {
+      "test": "engine::encrypted_database::security_anchor_tests::control::native_write::encrypted_control_native_write_513_creates_confirm_with_original_63_64_publication_threshold"
+    },
+    {
+      "test": "engine::encrypted_database::semantic_rotation_tests::semantic_context_rotation_every_provider_phase_releases_engine_and_storage_and_rejects_old_plan"
+    },
+    {
+      "test": "engine::encrypted_database::semantic_rotation_tests::http::document_exports::export_matches_plaintext_for_both_formats_and_the_pinned_historical_context"
+    },
+    {
+      "test": "engine::encrypted_database::semantic_rotation_tests::http::document_exports::export_rejects_an_anonymous_inner_graph_and_keeps_its_source_readable"
+    },
+    {
+      "test": "engine::encrypted_database::semantic_rotation_tests::http::document_exports::export_uses_registered_container_profile_for_encrypted_document"
+    },
+    {
+      "test": "engine::encrypted_database::semantic_rotation_tests::http::document_exports::export_validates_access_limits_and_refunds_native_and_wire_pressure"
+    },
+    {
+      "test": "engine::encrypted_database::semantic_rotation_tests::http::document_exports::export_expires_while_waiting_for_the_transaction_and_retries"
+    },
+    {
+      "test": "engine::encrypted_database::semantic_rotation_tests::http::document_exports::direction_survives_encrypted_reopen_and_rdf_export"
+    },
+    {
+      "test": "engine::encrypted_database::semantic_rotation_tests::http::document_exports::language_reset_survives_encrypted_reopen_and_compact_export"
+    },
+    {
+      "test": "engine::encrypted_database::semantic_rotation_tests::http::document_exports::typed_literal_forms_match_across_encrypted_reopen_and_snapshots"
+    },
+    {
+      "test": "engine::encrypted_database::semantic_rotation_tests::http::document_exports::numeric_rdf_survives_encrypted_reopen_and_honors_exact_output_limit"
+    },
+    {
+      "test": "engine::encrypted_database::semantic_rotation_tests::http::document_exports::floating_point_document_proof_replays_exactly_after_encrypted_restart"
+    },
+    {
+      "test": "engine::encrypted_database::semantic_rotation_tests::http::document_reads::point_read_matches_closed_and_current_versions_with_tenant_and_action_checks"
+    },
+    {
+      "test": "engine::encrypted_database::semantic_rotation_tests::http::document_reads::point_read_refunds_document_copy_and_wire_pressure_and_can_retry"
+    },
+    {
+      "test": "engine::encrypted_database::semantic_rotation_tests::http::document_reads::flattening_survives_encrypted_replay_with_graph_scoped_node_definitions"
+    },
+    {
+      "test": "engine::encrypted_database::semantic_rotation_tests::http::encrypted_semantic_routes_commit_and_replay_after_authenticated_reopen"
+    },
+    {
+      "test": "engine::encrypted_database::semantic_rotation_tests::http::encrypted_semantic_routes_enforce_profile_headers_limits_and_tenant_receipts"
+    },
+    {
+      "test": "engine::encrypted_database::semantic_rotation_tests::http::schema_and_claim_governance_receipts_are_isolated_after_reopen"
+    },
+    {
+      "test": "engine::encrypted_database::semantic_rotation_tests::http::memory_and_document_receipts_are_isolated_for_the_same_id_after_reopen"
+    },
+    {
+      "test": "engine::encrypted_database::semantic_rotation_tests::http::paused_semantic_kms_keeps_one_http_worker_available"
+    },
+    {
+      "test": "engine::encrypted_database::semantic_rotation_tests::http::semantic_queue_keeps_the_original_request_deadline"
+    },
+    {
+      "test": "engine::encrypted_database::semantic_rotation_tests::http::encrypted_semantic_input_pressure_refunds_and_preserves_retry"
+    },
+    {
+      "test": "engine::encrypted_database::semantic_rotation_tests::http::semantic_kms_observes_time_already_spent_in_the_http_queue"
+    },
+    {
+      "test": "engine::encrypted_database::semantic_rotation_tests::http::cancelling_a_queued_semantic_write_releases_its_input_and_keeps_key_retryable"
+    },
+    {
+      "test": "engine::encrypted_database::semantic_rotation_tests::http::cancelling_an_executing_semantic_write_preserves_commit_and_replay"
+    },
+    {
+      "test": "engine::encrypted_database::semantic_rotation_tests::http::chunked_semantic_input_consumes_its_original_deadline_and_refunds_memory"
+    },
+    {
+      "test": "engine::encrypted_database::semantic_rotation_tests::matrix::semantic_all_other_native_operations_release_each_provider_phase_and_reject_old_parent"
+    },
+    {
+      "test": "engine::encrypted_database::semantic_rotation_tests::matrix::semantic_final_authentication_commits_all_native_operations_and_replays_after_reopen"
+    },
+    {
+      "test": "engine::encrypted_database::semantic_rotation_tests::matrix::semantic_every_native_key_rejection_refunds_original_plan_and_preserves_exact_request_retry"
+    },
+    {
+      "test": "engine::encrypted_database::semantic_rotation_tests::matrix::semantic_provider_unwind_refunds_each_native_owner_without_poisoning_runtime"
+    },
+    {
+      "test": "engine::encrypted_database::semantic_rotation_tests::matrix::semantic_durable_faults_preserve_all_nine_native_contracts_and_reopen_exactly_once"
+    },
+    {
+      "test": "engine::encrypted_database::semantic_rotation_tests::matrix::semantic_all_original_request_endpoints_expire_without_renewal_and_new_requests_retry"
+    },
+    {
+      "test": "engine::encrypted_database::semantic_rotation_tests::matrix::semantic_original_native_candidates_drop_before_every_remaining_real_charge_is_refunded"
+    },
+    {
+      "test": "engine::encrypted_database::semantic_rotation_tests::physical_wal::semantic_physical_wal_keeps_new_query_live_and_original_writer_serial"
+    },
+    {
+      "test": "engine::encrypted_database::semantic_rotation_tests::physical_wal::semantic_physical_wal_unwind_keeps_engine_observable_and_recovers_exact_prefix"
+    },
+    {
+      "test": "engine::encrypted_database::semantic_rotation_tests::physical_wal::semantic_durable_document_applies_after_its_original_endpoint"
+    },
+    {
+      "test": "engine::encrypted_database::semantic_rotation_tests::physical_wal::empty_projection_recovers_exactly_once_after_unpublished_head_sync_fault"
+    },
+    {
+      "test": "engine::encrypted_database::semantic_rotation_tests::physical_wal::retained_empty_projection_timeout_retries_original_request_exactly_once"
+    },
+    {
+      "test": "engine::encrypted_database::semantic_rotation_tests::http::result_reads::both_lists_and_pages_pin_rows_scope_and_database_epoch"
+    },
+    {
+      "test": "engine::encrypted_database::semantic_rotation_tests::http::result_reads::result_reads_enforce_actions_tenants_request_limits_and_wire_refunds"
+    },
+    {
+      "test": "engine::encrypted_database::semantic_rotation_tests::http::result_reads::page_input_and_transaction_wait_obey_the_parent_and_request_deadline"
+    },
+    {
+      "test": "engine::encrypted_database::semantic_rotation_tests::retained_context::authenticate_and_retry_original_context_after_503"
+    },
+    {
+      "test": "engine::encrypted_database::semantic_rotation_tests::http::schema_reads::pages::four_catalogs_match_plain_pages_and_reject_changes_of_scope_revision_or_epoch"
+    },
+    {
+      "test": "engine::encrypted_database::semantic_rotation_tests::http::schema_reads::pages::schema_page_checks_auth_before_input_and_refunds_input_and_wire_budgets"
+    },
+    {
+      "test": "engine::encrypted_database::semantic_rotation_tests::http::schema_reads::lists_isolate_tenants_preserve_order_and_match_after_authenticated_reopen"
+    },
+    {
+      "test": "engine::encrypted_database::semantic_rotation_tests::http::schema_reads::rejected_catalog_copy_and_wire_allocation_return_only_the_error_and_refund"
+    },
+    {
+      "test": "engine::encrypted_database::semantic_rotation_tests::http::schema_reads::queue_and_transaction_lock_expire_while_the_http_worker_remains_available"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::tests::index_live::artifact_snapshot::snapshot_captured_in_actual_rebinding_wal_window_rejects_final_commit_without_fencing"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::tests::index_live::artifact_snapshot::snapshot_captured_in_actual_reclamation_wal_window_rejects_final_commit_without_fencing"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::tests::index_live::commit_rotation::lifecycle_every_wal_rotation_kms_phase_releases_engine_and_storage_and_rejects_old_parent"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::tests::index_live::commit_rotation::lifecycle_final_local_tail_invokes_no_provider_after_original_authentication"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::tests::index_live::commit_rotation::lifecycle_each_wal_rotation_key_denial_refunds_original_ticket_and_retries"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::tests::index_live::commit_rotation::lifecycle_each_wal_rotation_unwind_keeps_engine_and_original_ticket_healthy"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::tests::index_live::commit_rotation::lifecycle_rotation_same_request_replay_wins_over_changed_parent_and_pressure"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::tests::index_live::commit_rotation::lifecycle_original_factory_rejects_wrong_operation_before_wal_and_retries"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::tests::index_live::commit_rotation::lifecycle_actual_durable_faults_fence_and_reopen_to_the_original_record"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::tests::index_live::publication_commit::publication_every_wal_phase_releases_engine_and_refuses_the_original_commit_parent"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::tests::index_live::publication_commit::publication_each_wal_key_denial_refunds_original_owners_and_retries_the_same_generation"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::tests::index_live::publication_commit::publication_each_wal_unwind_releases_engine_but_keeps_the_original_build_reopen_barrier"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::tests::index_live::publication_commit::faults::publication_native_factory_rejects_wrong_operation_and_receipt_before_wal_then_retries"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::tests::index_live::publication_commit::faults::publication_actual_handoff_errors_and_unwind_leave_a_sticky_fence_and_reopen_exactly_once"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::tests::index_live::publication_commit::faults::publication_final_local_tail_invokes_no_provider_after_original_authentication"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::tests::index_live::publication_commit::faults::publication_real_compensation_io_queue_releases_engine_and_retains_original_fee_until_cleanup"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::tests::index_live::publication_commit::faults::publication_real_compensation_error_and_original_provider_unwind_both_leave_recoverable_debt"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::tests::index_live::publication_commit::ownership::publication_wal_window_refuses_changed_store_and_registry_before_handoff_then_retries"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::tests::index_live::publication_commit::ownership::publication_actual_ticket_replay_wins_original_parent_pressure_and_keeps_catalog_owned_physical_files"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::tests::index_live::publication_commit::pressure::offline_and_online_publication_keep_artifact_ownership_under_real_delta_pressure"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::tests::index_live::rebinding_commit::rebind_every_actual_wal_control_phase_releases_engine_and_rejects_old_parent"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::tests::index_live::rebinding_commit::faults::rebind_each_actual_wal_key_denial_refunds_old_owner_and_exact_generation_retries"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::tests::index_live::rebinding_commit::faults::rebind_each_actual_wal_provider_unwind_refunds_without_poisoning_engine"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::tests::index_live::rebinding_commit::faults::rebind_native_factory_rejects_wrong_operation_receipt_and_missing_active_before_wal"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::tests::index_live::rebinding_commit::faults::rebind_final_local_tail_calls_no_provider_after_original_authentication"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::tests::index_live::rebinding_commit::faults::rebind_actual_handoff_errors_unwind_sticky_fence_and_authenticated_reopen"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::tests::index_live::rebinding_commit::ownership::rebind_wal_window_rechecks_original_store_registry_then_retries"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::tests::index_live::rebinding_commit::ownership::rebind_compensation_actual_io_queue_releases_engine_and_retains_original_fee"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::tests::index_live::rebinding_commit::ownership::rebind_actual_compensation_namespace_failure_and_provider_unwind_require_recovery"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::tests::index_live::rebinding_commit::pressure::rebinding_all_lifecycle_roles_keeps_original_source_and_active_owner_under_real_delta_pressure"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::tests::index_live::rebinding_commit::recovery::recovered_writer_receipt_survives_active_index_key_migration"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::tests::index_live::rebinding_commit::recovery::authenticate_and_finish_retained_active_rebind"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::tests::index_live::rebinding_commit::replay::rebind_actual_original_ticket_replay_wins_parent_pressure_and_protects_owned_revision"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::tests::index_live::rebinding_commit::replay::rebind_actual_final_refuses_foreign_account_after_wal_authentication_and_retries"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::tests::index_live::reclamation_commit::reclaim_every_actual_wal_control_phase_releases_engine_and_preserves_old_claim_parent"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::tests::index_live::reclamation_commit::faults::reclaim_nonempty_and_lease_empty_each_actual_key_denial_refund_and_retry"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::tests::index_live::reclamation_commit::faults::reclaim_native_factory_selection_and_final_foreign_account_reject_before_handoff"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::tests::index_live::reclamation_commit::faults::reclaim_each_actual_provider_unwind_keeps_engine_usable_and_requires_reclamation_reopen"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::tests::index_live::reclamation_commit::faults::reclaim_lease_empty_each_actual_wal_phase_releases_engine_and_rejects_old_parent"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::tests::index_live::reclamation_commit::faults::reclaim_nonempty_and_lease_empty_local_tail_calls_no_provider_after_authentication"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::tests::index_live::reclamation_commit::faults::reclaim_real_durable_errors_and_unwind_fence_and_authenticated_reopen_preserve_exact_record"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::tests::index_live::reclamation_commit::identity::reclaim_maximum_escaped_key_replays_with_original_account_full_and_rejects_one_extra_byte"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::tests::index_live::reclamation_commit::ownership::reclaim_original_wal_window_refuses_changed_store_then_retries"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::tests::index_live::reclamation_commit::ownership::reclaim_original_wal_window_refuses_epoch_drift_with_exact_records_restored"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::tests::index_live::reclamation_commit::ownership::reclaim_original_wal_window_refuses_different_binding_at_the_same_epoch"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::tests::index_live::reclamation_commit::pressure::reclamation_keeps_original_claims_and_reader_leases_under_real_delta_pressure"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::tests::index_live::reclamation_commit::replay::reclaim_actual_original_detached_ticket_replay_wins_parent_account_and_reuses_paid_claim"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::tests::index_live::reclamation_commit::replay::reclaim_original_ticket_empty_winner_releases_uncommitted_claim_without_quarantine"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::tests::index_live::reclamation_commit::replay::reclaim_original_ticket_expired_work_keeps_winner_and_debt_until_next_cached_window"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::tests::index_live::reclamation_commit::replay::reclaim_cached_paid_claim_real_io_queue_releases_engine_and_retains_original_fee"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::tests::index_live::reclamation_commit::replay::reclaim_actual_common_wal_window_replay_wins_old_authenticated_parent_and_full_original_account"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::tests::index_live::reclamation_commit::work::reclaim_original_work_expiry_before_wal_leaves_durable_debt_then_cached_replay_recovers"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::tests::index_live::commit_rotation::pressure::activation_and_rollback_keep_their_original_contract_under_real_delta_pressure"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::tests::index_live::commit_rotation::pressure::concurrent_identical_commit_wins_original_storage_pressure_refusal_without_another_record"
+    }
+  ]
+}

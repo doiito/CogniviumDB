@@ -213,3 +213,6 @@ fn read_error(error: StableError) -> Error {
         super::super::read::authority_read_error(error)
     }
 }
+
+#[cfg(test)]
+mod tests;

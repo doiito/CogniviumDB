@@ -948,3 +948,7 @@ fn sync_directory(path: &Path) -> Result<(), OidcError> {
         .and_then(|directory| directory.sync_all())
         .map_err(|_| cache("OIDC cache directory could not be synchronized"))
 }
+
+#[cfg(test)]
+#[path = "cache/tests.rs"]
+mod tests;

@@ -73,3 +73,6 @@ fn append_event(
     result.push(event.clone());
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

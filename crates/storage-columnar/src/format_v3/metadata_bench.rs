@@ -26,7 +26,7 @@ const PAYLOAD_BYTES: usize = 16 * 1024;
 const SAMPLES: usize = 30;
 
 #[derive(Debug)]
-struct PersistentSource {
+pub(super) struct PersistentSource {
     file: File,
     length: u64,
     calls: AtomicU64,
@@ -35,7 +35,7 @@ struct PersistentSource {
 }
 
 impl PersistentSource {
-    fn open(path: &Path) -> Self {
+    pub(super) fn open(path: &Path) -> Self {
         let file = OpenOptions::new().read(true).open(path).unwrap();
         let length = file.metadata().unwrap().len();
         Self {
@@ -341,7 +341,7 @@ fn run_case(directory: &Path, compression: PayloadCompression, groups: usize) ->
         assert_eq!(usage.read_errors, 0);
         assert_eq!(
             usage.read_calls,
-            4 + (if mode == 0 { 6 } else { 3 }) * groups as u64
+            4 + (if mode == 0 { 6 } else { 3 }) * groups as u64 - groups.saturating_sub(1) as u64
         );
         assert_eq!(
             integrity.deferred_open_legacy_groups,

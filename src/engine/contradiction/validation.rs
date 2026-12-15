@@ -335,3 +335,6 @@ fn shape_result(valid: bool, durable: bool, message: &str) -> Result<()> {
         Err(Error::InvalidInput(message.into()))
     }
 }
+
+#[cfg(test)]
+mod borrowed_validation_tests;

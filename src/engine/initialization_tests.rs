@@ -107,6 +107,56 @@ fn wal_initialization_kernel_lock_has_one_winner_and_releases_without_unlink() {
 }
 
 #[test]
+fn writable_root_reopen_preserves_matching_lock_marker_and_still_syncs() {
+    let directory = crate::engine::test_tempdir::tempdir().unwrap();
+    let context = IoContext::commit_recovery();
+    let marker = format!("{}\n", std::process::id());
+    let path = directory.path().join("LOCK");
+    fs::write(&path, marker.as_bytes()).unwrap();
+    let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(86400);
+    fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
+    let governor = root_governor();
+    let _lock = DatabaseLock::acquire(directory.path(), &governor, context).unwrap();
+    assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), old);
+    assert_eq!(fs::read(path).unwrap(), marker.as_bytes());
+    let snapshot = governor.snapshot().unwrap();
+    let io = &snapshot.classes[&IoClass::CommitRecovery];
+    // Original open + fsync, plus C1's ten governed directory/LOCK identity
+    // operations. The unchanged eight-byte cap permits only the bounded
+    // compare; rewriting the matching marker would change bytes or mtime.
+    assert_eq!(io.metadata_admitted_total, 12);
+    assert_eq!(io.completed_bytes_total, marker.len() as u64);
+    assert!(matches!(
+        DatabaseLock::acquire(directory.path(), &governor, context),
+        Err(Error::AlreadyOpen(_))
+    ));
+}
+
+#[test]
+fn writable_root_repairs_empty_same_length_and_oversized_lock_markers() {
+    let directory = tempfile::tempdir().unwrap();
+    let marker = format!("{}\n", std::process::id());
+    let path = directory.path().join("LOCK");
+    for old in [Vec::new(), vec![0xff; marker.len()], vec![b'x'; 64 * 1024]] {
+        fs::write(&path, &old).unwrap();
+        let governor = root_governor();
+        let _lock =
+            DatabaseLock::acquire(directory.path(), &governor, IoContext::commit_recovery())
+                .unwrap();
+        assert_eq!(fs::read(&path).unwrap(), marker.as_bytes());
+        let snapshot = governor.snapshot().unwrap();
+        let io = &snapshot.classes[&IoClass::CommitRecovery];
+        let transfers = if old.len() == marker.len() { 2 } else { 1 };
+        assert_eq!(io.completed_bytes_total, transfers * marker.len() as u64);
+    }
+}
+
+#[test]
 fn root_metadata_is_bounded_governed_and_retryable_from_current_prefix() {
     let parent = tempfile::tempdir().unwrap();
     let root = parent.path().join("database");

@@ -98,6 +98,74 @@ fn raw_validates_both_crc_declarations_lengths_and_version() {
 }
 
 #[test]
+fn accounted_page_borrows_only_checked_raw_input_and_owns_compressed_bytes() {
+    let limits = ColumnarLimits::default();
+    let mut decoder = decoder_pool();
+    let mut usage = PayloadCodecUsage::default();
+    let source = (0..32_770).map(|i| (i % 251) as u8).collect::<Vec<_>>();
+    let bytes = &source[1..32_769];
+    let page = descriptor(bytes, bytes, PAGE_CODEC_RAW);
+    let raw = decode_checked_accounted(bytes, page, &limits, &mut decoder, &mut usage).unwrap();
+    assert!(matches!(raw, Cow::Borrowed(slice) if std::ptr::eq(slice, bytes)));
+    assert_eq!(decoder.sessions(), 0);
+    let encoded = zstd::bulk::compress(bytes, 1).unwrap();
+    let compressed = descriptor(&encoded, bytes, PAGE_CODEC_ZSTD);
+    let result =
+        decode_checked_accounted(&encoded, compressed, &limits, &mut decoder, &mut usage).unwrap();
+    assert!(matches!(result, Cow::Owned(_)));
+    assert_eq!(result.as_ref(), bytes);
+    assert_eq!(usage.raw_pages, 1);
+    assert_eq!(usage.compressed_pages, 1);
+    assert_eq!(usage.encoded_crc_calls, 2);
+    assert_eq!(
+        usage.encoded_crc_bytes,
+        (bytes.len() + encoded.len()) as u64
+    );
+    assert_eq!(usage.decoded_crc_calls, 1);
+    assert_eq!(usage.decoded_crc_bytes, bytes.len() as u64);
+    assert_eq!(usage.codec_decode.calls, 1);
+    assert_eq!(usage.errors, 0);
+    assert!(usage.invariants_hold());
+}
+
+#[test]
+fn raw_checksum_errors_precede_version_and_length_without_decoder_work() {
+    let limits = ColumnarLimits::default();
+    let mut decoder = decoder_pool();
+    let mut usage = PayloadCodecUsage::default();
+    let bytes = b"123456789";
+    let mut page = descriptor(bytes, bytes, PAGE_CODEC_RAW);
+    page.codec_version = 0;
+    page.decoded_len = 0;
+    page.encoded_crc32 ^= 1;
+    page.decoded_crc32 ^= 1;
+    for (code, message) in [
+        ("COLUMNAR_CORRUPT", "encoded payload page checksum"),
+        ("COLUMNAR_CORRUPT", "decoded payload page checksum"),
+        ("INCOMPATIBLE_FORMAT", "codec version"),
+        ("COLUMNAR_LIMIT", "expansion"),
+    ] {
+        let error =
+            decode_checked_accounted(bytes, page, &limits, &mut decoder, &mut usage).unwrap_err();
+        assert_eq!(error.code, code);
+        assert!(error.message.contains(message));
+        match usage.errors {
+            1 => page.encoded_crc32 ^= 1,
+            2 => page.decoded_crc32 ^= 1,
+            3 => page.codec_version = PAGE_CODEC_VERSION,
+            _ => {}
+        }
+    }
+    assert_eq!(usage.errors, 4);
+    assert_eq!(usage.raw_pages, 4);
+    assert_eq!(usage.encoded_crc_calls, 4);
+    assert_eq!(usage.decoded_crc_calls, 0);
+    assert_eq!(usage.codec_decode.calls, 0);
+    assert_eq!(decoder.sessions(), 0);
+    assert!(usage.invariants_hold());
+}
+
+#[test]
 fn compressed_crc_checks_cannot_be_coalesced_and_expansion_is_bounded() {
     let bytes: Vec<_> = (0..32768).map(|index| (index % 251) as u8).collect();
     let encoded = zstd::bulk::compress(&bytes, 1).unwrap();
@@ -180,9 +248,9 @@ fn shared_checked_decoder_matches_legacy_two_hash_oracle() {
             assert_eq!(checksum::hash(&legacy), page.decoded_crc32);
             assert_eq!(
                 decode_checked(&encoded, page, &limits, &mut decoder).unwrap(),
-                legacy
+                legacy.as_ref()
             );
-            assert_eq!(legacy, bytes);
+            assert_eq!(legacy.as_ref(), bytes);
         }
     }
 }

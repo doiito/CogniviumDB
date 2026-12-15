@@ -86,6 +86,41 @@ fn builder_selects_mixed_members_and_holds_capacity_through_publication() {
 }
 
 #[test]
+fn builder_binds_validation_context_in_v4_manifest_and_receipt() {
+    let temporary = persistent_test_directory();
+    let governor = governor();
+    let runtime = builtin_runtime(4 * 1024 * 1024);
+    let mut store = LocalGenerationStore::initialize_with_integrity(
+        temporary.path(),
+        governor.clone(),
+        test_config(),
+        runtime.clone(),
+    )
+    .unwrap();
+    let (mut staging, state, files) = stage_sources(&store, &governor, test_config(), None);
+    let context = Digest::blake3(b"hook-trust-generation-validation-context");
+    let (manifest, receipt) = store
+        .prepare_v4_manifest(
+            &mut staging,
+            None,
+            state,
+            files,
+            context.clone(),
+            merkle_policy(MINIMUM_LEAF_BYTES as u64),
+        )
+        .unwrap();
+
+    assert_eq!(manifest.format_version, crate::GENERATION_FORMAT_V4);
+    assert_eq!(manifest.validation_context_digest.as_ref(), Some(&context));
+    assert_eq!(receipt.generation_digest(), &manifest.generation_digest);
+    assert_eq!(receipt.integrity_file_count(), 1);
+    let installed = store.publish(staging, &manifest).unwrap();
+    assert_eq!(installed.manifest, manifest);
+    assert_eq!(governor.snapshot().unwrap().capacity.reserved_bytes, 0);
+    assert_eq!(runtime.memory_usage().used, 0);
+}
+
+#[test]
 fn builder_memory_one_byte_short_rejects_before_filesystem_io() {
     let payload_bytes = large_payload().len() as u64;
     let registry = IntegrityTreeRegistry::with_builtins();

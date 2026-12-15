@@ -832,6 +832,7 @@ struct UnusedExternalBuilder;
 impl ExternalIndexBuilder for UnusedExternalBuilder {
     fn build(
         self: Box<Self>,
+        _: IndexWatermark,
         _: &mut dyn IndexDeltaSource,
         _: &mut dyn ArtifactBuildWorkspace,
     ) -> Result<ExternalIndexBuildOutput> {
@@ -1043,6 +1044,33 @@ fn external_profile_memory_rejects_before_work_and_releases_on_unwind() {
     assert!(panic.is_err());
     assert_eq!(runtime.snapshot().external_profile_admissions, 1);
     assert_eq!(runtime.snapshot().memory.used, 0);
+}
+
+#[test]
+fn source_account_and_provider_peak_compete_at_the_original_parent_boundary() {
+    for limit in [2_047, 2_048] {
+        let parent = SharedMemoryBudget::new(limit);
+        let original = parent.child(4_096);
+        let runtime = IndexMemoryRuntime::new(original.clone());
+        let source = runtime.source_memory_budget().clone();
+        assert!(source.shares_account(&original) && source.charges_to(&parent));
+        let decoded = source.reserve(512).unwrap();
+        let called = AtomicU64::new(0);
+        let result =
+            runtime.profile_external_source(IndexMemoryEstimate::new(1_024, 0).unwrap(), || {
+                called.fetch_add(1, Ordering::Relaxed);
+                assert_eq!(parent.usage().used, 2_048);
+                assert_eq!(original.usage().used, 2_048);
+                Ok(())
+            });
+        assert_eq!(result.is_ok(), limit == 2_048);
+        assert_eq!(called.load(Ordering::Relaxed), u64::from(limit == 2_048));
+        assert_eq!(parent.usage().used, 512);
+        assert_eq!(original.usage().used, 512);
+        drop(decoded);
+        assert_eq!(parent.usage().used, 0);
+        assert_eq!(runtime.snapshot().memory.used, 0);
+    }
 }
 
 #[test]

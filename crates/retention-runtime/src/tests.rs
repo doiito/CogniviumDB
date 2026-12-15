@@ -21,6 +21,8 @@ use cognivium_types::{CommitSeq, Generation, IndexId, ProviderId};
 use super::*;
 
 mod bind;
+mod options;
+mod range_loader;
 mod returned;
 
 const CONFIG: &[u8] = b"canonical-test-config";

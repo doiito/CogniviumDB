@@ -755,7 +755,7 @@ mod tests {
         assert_eq!(value["cases"][0]["variant"], "current");
         assert_eq!(value["cases"][18]["variant"], "candidate");
 
-        let directory = tempfile::tempdir_in("target").unwrap();
+        let directory = tempfile::tempdir().unwrap();
         let output = directory.path().join("report.json");
         let digest = builder.write_create_new(&output).unwrap();
         assert_eq!(digest.algorithm, "blake3");

@@ -2191,6 +2191,135 @@ fn generation_v1_wire_remains_legacy_and_v2_binds_every_merkle_field() {
     );
 }
 
+#[test]
+fn generation_validation_context_formats_are_strict_and_canonical() {
+    let receiver = ReplicationReceiverState::from_seed(source_seed()).unwrap();
+    let context = Digest::blake3(b"hook-trust-generation-validation-context");
+    let flat_files = || {
+        vec![
+            generation_file(RECEIVER_CONTROL_PATH, b"receiver"),
+            generation_file("database/FORMAT", b"format"),
+        ]
+    };
+    let v3 =
+        ReplicaGenerationManifest::new_v3(None, receiver.clone(), flat_files(), context.clone())
+            .unwrap();
+    assert_eq!(v3.format_version, GENERATION_FORMAT_V3);
+    assert_eq!(v3.validation_context_digest.as_ref(), Some(&context));
+    let v3_bytes = serde_json::to_vec(&v3).unwrap();
+    let v3_text = std::str::from_utf8(&v3_bytes).unwrap();
+    assert!(v3_text.contains("\"validation_context_digest\""));
+    assert!(!v3_text.contains("integrity_file_count"));
+    assert!(!v3_text.contains("integrity_total_bytes"));
+    assert_eq!(
+        serde_json::from_slice::<ReplicaGenerationManifest>(&v3_bytes).unwrap(),
+        v3
+    );
+
+    let v4 = ReplicaGenerationManifest::new_v4(
+        Some(v3.generation_digest.clone()),
+        receiver,
+        vec![
+            generation_file(RECEIVER_CONTROL_PATH, b"receiver"),
+            generation_file("database/FORMAT", b"format"),
+            generation_merkle_file("database/LARGE", b"large-payload"),
+        ],
+        context.clone(),
+    )
+    .unwrap();
+    assert_eq!(v4.format_version, GENERATION_FORMAT_V4);
+    assert_eq!(v4.validation_context_digest.as_ref(), Some(&context));
+    assert_eq!(v4.integrity_file_count, 1);
+    let v4_bytes = serde_json::to_vec(&v4).unwrap();
+    let v4_text = std::str::from_utf8(&v4_bytes).unwrap();
+    assert!(v4_text.contains("\"integrity_file_count\":1"));
+    assert!(v4_text.contains("\"integrity_total_bytes\":"));
+    assert_eq!(
+        serde_json::from_slice::<ReplicaGenerationManifest>(&v4_bytes).unwrap(),
+        v4
+    );
+    assert_eq!(
+        (
+            v3.generation_digest.value.clone(),
+            Digest::blake3(&v3_bytes).value,
+            v4.generation_digest.value.clone(),
+            Digest::blake3(&v4_bytes).value,
+        ),
+        (
+            "daf23769c754284366d6f94cb6a2088968fc1415529351799c26b9c858c9b1a6".to_owned(),
+            "a3ef982b52bcf0e67b610d5bf7a6f0965f600c5163e082df5ea8e9cca4f00344".to_owned(),
+            "d4bc98502cf75d1d2b4455d0803c8f2d4f6d59b80a93b284f163413400373868".to_owned(),
+            "b34d75603a26dd4a47ba67a23001b476dff76091435ba021a78b60b13aaa7f88".to_owned(),
+        )
+    );
+
+    let mut changed = v4.clone();
+    changed.validation_context_digest = Some(Digest::blake3(b"other-context"));
+    assert!(changed.validate().is_err());
+    let mut missing = v4.clone();
+    missing.validation_context_digest = None;
+    assert!(missing.validate().is_err());
+    let mut legacy_with_context =
+        ReplicaGenerationManifest::new(None, v3.receiver.clone(), flat_files()).unwrap();
+    legacy_with_context.validation_context_digest = Some(context.clone());
+    legacy_with_context.generation_digest = legacy_with_context.canonical_digest();
+    assert!(legacy_with_context.validate().is_err());
+
+    let v3_value: serde_json::Value = serde_json::from_slice(&v3_bytes).unwrap();
+    for mutation in 0..8 {
+        let mut invalid = v3_value.clone();
+        match mutation {
+            0 => {
+                invalid
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("validation_context_digest");
+            }
+            1 => invalid["validation_context_digest"] = serde_json::Value::Null,
+            2 => invalid["validation_context_digest"]["value"] = serde_json::json!("00"),
+            3 => {
+                invalid["validation_context_digest"]["value"] =
+                    serde_json::json!(context.value.to_ascii_uppercase());
+            }
+            4 => {
+                invalid["validation_context_digest"]["algorithm"] = serde_json::json!("sha256");
+            }
+            5 => invalid["validation_context_digest"]["unknown"] = serde_json::json!(true),
+            6 => invalid["unknown"] = serde_json::json!(true),
+            7 => invalid["format_version"] = serde_json::json!(GENERATION_FORMAT_V4),
+            _ => unreachable!(),
+        }
+        assert!(
+            serde_json::from_value::<ReplicaGenerationManifest>(invalid).is_err(),
+            "mutation={mutation}"
+        );
+    }
+
+    let context_json = serde_json::to_string(&context).unwrap();
+    let context_field = format!("\"validation_context_digest\":{context_json}");
+    let duplicate = v3_text.replacen(
+        &context_field,
+        &format!("{context_field},{context_field}"),
+        1,
+    );
+    assert_ne!(duplicate, v3_text);
+    assert!(serde_json::from_str::<ReplicaGenerationManifest>(&duplicate).is_err());
+
+    let mut legacy_wire: serde_json::Value = serde_json::to_value(
+        ReplicaGenerationManifest::new(None, v3.receiver.clone(), flat_files()).unwrap(),
+    )
+    .unwrap();
+    legacy_wire["validation_context_digest"] = serde_json::to_value(&context).unwrap();
+    assert!(serde_json::from_value::<ReplicaGenerationManifest>(legacy_wire).is_err());
+
+    let mut v4_missing_total: serde_json::Value = serde_json::from_slice(&v4_bytes).unwrap();
+    v4_missing_total
+        .as_object_mut()
+        .unwrap()
+        .remove("integrity_total_bytes");
+    assert!(serde_json::from_value::<ReplicaGenerationManifest>(v4_missing_total).is_err());
+}
+
 fn generation_merkle_file(path: &str, bytes: &[u8]) -> GenerationFile {
     let registry = cognivium_integrity_tree::IntegrityTreeRegistry::with_builtins();
     let configuration = cognivium_integrity_tree::TreeConfiguration::new(

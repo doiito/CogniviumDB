@@ -1,0 +1,40 @@
+{
+  "members": [
+    {
+      "test": "engine::initialization::encrypted_bootstrap::root_upgrade::tests::actual_formats_sync_and_preserve_permissions_without_wal_or_key_work"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::root_upgrade::tests::capture_requires_original_write_scope_and_refuses_readonly_or_foreign_scope"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::root_upgrade::tests::capture_exact_fee_short_and_real_ancestor_pressure_refund_original_account"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::root_upgrade::tests::original_earliest_endpoint_moves_across_thread_without_new_ttl_or_io"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::root_upgrade::tests::actual_metadata_and_data_cutoffs_never_turn_visible_bytes_into_a_fence"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::root_upgrade::tests::original_owner_fence_rejects_equal_account_foreign_root_and_later_none_write"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::root_upgrade::tests::every_persistent_boundary_error_and_unwind_refunds_without_a_durable_fence"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::root_upgrade::tests::real_partial_writes_preserve_exact_prefix_and_pending_debt_without_deletion"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::root_upgrade::tests::directory_and_marker_replacements_do_not_receive_the_original_publication"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::root_upgrade::tests::malformed_or_linked_metadata_and_foreign_database_identity_are_preserved"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::root_upgrade::tests::real_storage_prepared_gate_and_plaintext_mode_cannot_grant_ready_head"
+    },
+    {
+      "test": "engine::initialization::encrypted_bootstrap::root_upgrade::tests::cross_thread_completion_retains_actual_root_after_runtime_drop_and_refunds"
+    }
+  ]
+}

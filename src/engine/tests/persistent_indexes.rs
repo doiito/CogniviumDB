@@ -169,6 +169,7 @@ fn index_generation_build_activate_rollback_and_recovery_are_durable() {
                 valid_time: Some(1),
                 snapshot_seq: None,
                 mode: RetrievalMode::Strict,
+                ..RetrievalRequest::default()
             },
         )
         .unwrap()
@@ -290,6 +291,7 @@ fn persistent_bm25_and_ann_activate_catch_up_restart_and_backup_restore() {
         valid_time: Some(1),
         snapshot_seq: None,
         mode: RetrievalMode::Strict,
+        ..RetrievalRequest::default()
     };
     let result = db.retrieve("tenant-a", &request).unwrap();
     assert!(result.facts.iter().any(|fact| fact.claim.id == delta_claim));
@@ -430,6 +432,7 @@ fn corrupt_active_artifact_is_quarantined_and_exact_fallback_remains_correct() {
                 valid_time: Some(1),
                 snapshot_seq: None,
                 mode: RetrievalMode::Strict,
+                ..RetrievalRequest::default()
             },
         )
         .unwrap();
@@ -484,6 +487,7 @@ fn persistent_index_reader_pins_survive_switch_and_rollback() {
                             valid_time: Some(1),
                             snapshot_seq: None,
                             mode: RetrievalMode::Strict,
+                            ..RetrievalRequest::default()
                         },
                     )
                     .unwrap();
@@ -778,6 +782,7 @@ fn delta_limit_degrades_to_exact_and_maintenance_rebuilds() {
                 valid_time: Some(1),
                 snapshot_seq: None,
                 mode: RetrievalMode::Strict,
+                ..RetrievalRequest::default()
             },
         )
         .unwrap();
@@ -828,6 +833,7 @@ fn delta_limit_degrades_to_exact_and_maintenance_rebuilds() {
                 valid_time: Some(1),
                 snapshot_seq: None,
                 mode: RetrievalMode::Strict,
+                ..RetrievalRequest::default()
             },
         )
         .unwrap();
@@ -963,6 +969,7 @@ fn restart_catch_up_limit_preserves_catalog_bound_artifact_and_backup() {
                     valid_time: Some(1),
                     snapshot_seq: None,
                     mode: RetrievalMode::Strict,
+                    ..RetrievalRequest::default()
                 },
             )
             .unwrap()

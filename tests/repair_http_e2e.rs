@@ -17,7 +17,9 @@ use axum::extract::Json;
 use axum::http::header::{CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE};
 use axum::http::{HeaderName, HeaderValue, StatusCode};
 use axum::routing::{get, post};
+use base64::{Engine as _, engine::general_purpose::STANDARD_NO_PAD};
 use cognivium_common::{Deadline, Digest, SharedMemoryBudget, StableError};
+use cognivium_hook_ir::{HookTrustSnapshotV2, TrustHead, TrustLineage, TrustedKey, TrustedKeys};
 use cognivium_integrity_tree::{AlgorithmKey, LeafRange, MINIMUM_LEAF_BYTES};
 use cognivium_replication_api::{LineageId, ReplicationReceiverState, ReplicationSeed, SourceId};
 use cognivium_replication_http::{
@@ -50,6 +52,7 @@ use cogniviumdb::engine::{
     ReplicationGenerationConfig, ReplicationGenerationFormat, ReplicationSourceEnableRequest,
 };
 use cogniviumdb::model::{EvidenceInput, ObservationInput, TypedValue};
+use ring::signature::{Ed25519KeyPair, KeyPair};
 
 fn persistent_directory() -> tempfile::TempDir {
     tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap()
@@ -75,6 +78,45 @@ fn observation() -> ObservationInput {
         context_hash: None,
         attributes: BTreeMap::new(),
     }
+}
+
+fn hook_trust_snapshot(path: &Path, tenant: &str, key_id: &str, seed: u8) -> HookTrustSnapshotV2 {
+    let key = Ed25519KeyPair::from_seed_unchecked(&[seed; 32]).unwrap();
+    let roots = TrustedKeys::from_operator_roots([TrustedKey {
+        tenant: tenant.into(),
+        key_id: key_id.into(),
+        public_key: key.public_key().as_ref().try_into().unwrap(),
+    }])
+    .unwrap();
+    let snapshot = HookTrustSnapshotV2::new(
+        roots.clone(),
+        [TrustLineage::new(tenant, key_id, vec![TrustHead::genesis(key_id)], &roots).unwrap()],
+    )
+    .unwrap();
+    fs::write(
+        path,
+        serde_json::json!({
+            "format":"cognivium.hook-trust.v2",
+            "roots":[{
+                "tenant":tenant,
+                "key_id":key_id,
+                "public_key_base64":STANDARD_NO_PAD.encode(key.public_key().as_ref())
+            }],
+            "lineages":[{
+                "tenant":tenant,
+                "genesis_key_id":key_id,
+                "accepted_heads":[{"generation":0,"active_key_id":key_id}]
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    snapshot
 }
 
 #[derive(Debug, Clone)]
@@ -1452,7 +1494,18 @@ async fn remote_manifest_and_extents_publish_with_real_engine_receipt() {
     let backup = backup_parent
         .path()
         .join("remote-repair-publication-backup");
-    let source = Database::open(DatabaseConfig::new(source_root.path())).unwrap();
+    let hook_trust_file = backup_parent.path().join("hook-trust.json");
+    let mismatched_hook_trust_file = backup_parent.path().join("hook-trust-mismatch.json");
+    let snapshot_v2 = hook_trust_snapshot(&hook_trust_file, "tenant-a", "root-key", 101);
+    hook_trust_snapshot(
+        &mismatched_hook_trust_file,
+        "tenant-a",
+        "different-root-key",
+        102,
+    );
+    let mut source_config = DatabaseConfig::new(source_root.path());
+    source_config.hook_trust_snapshot = Some(snapshot_v2.clone());
+    let source = Database::open(source_config).unwrap();
     source.ingest("tenant-a", "seed", observation()).unwrap();
     source.backup(&backup).unwrap();
     source
@@ -1483,6 +1536,7 @@ async fn remote_manifest_and_extents_publish_with_real_engine_receipt() {
     let remote_root = replicas_parent.path().join("remote-repair-source");
     let mut target_config = DatabaseConfig::new(&target_root);
     target_config.access_mode = DatabaseAccessMode::ReadOnlyReplica;
+    target_config.hook_trust_snapshot = Some(snapshot_v2);
     let mut remote_config = target_config.clone();
     remote_config.data_dir = remote_root.clone();
     let seed = ManagedReplicaSeedRequest {
@@ -1540,6 +1594,47 @@ async fn remote_manifest_and_extents_publish_with_real_engine_receipt() {
 
     let target_for_reopen = target_config.clone();
     let repaired = tokio::task::spawn_blocking(move || {
+        let before_negative = snapshot(&target_root);
+        let missing_trust = Command::new(env!("CARGO_BIN_EXE_cognivium-replica-admin"))
+            .args([
+                "repair",
+                "--replica-root",
+                target_root.to_str().unwrap(),
+                "--source-url",
+                &source_url,
+                "--bearer-token-file",
+                token_file.to_str().unwrap(),
+                "--deadline-seconds",
+                "3600",
+                "--allow-insecure-loopback",
+            ])
+            .output()
+            .map_err(|error| error.to_string())?;
+        assert!(!missing_trust.status.success());
+        assert_eq!(snapshot(&target_root), before_negative);
+        let mismatched_trust = Command::new(env!("CARGO_BIN_EXE_cognivium-replica-admin"))
+            .args([
+                "repair",
+                "--replica-root",
+                target_root.to_str().unwrap(),
+                "--source-url",
+                &source_url,
+                "--bearer-token-file",
+                token_file.to_str().unwrap(),
+                "--deadline-seconds",
+                "3600",
+                "--allow-insecure-loopback",
+                "--hook-trust-file",
+                mismatched_hook_trust_file.to_str().unwrap(),
+            ])
+            .output()
+            .map_err(|error| error.to_string())?;
+        assert!(!mismatched_trust.status.success());
+        assert!(
+            String::from_utf8_lossy(&mismatched_trust.stderr)
+                .contains("HOOK_TRUST_GENERATION_CONTEXT_MISMATCH")
+        );
+        assert_eq!(snapshot(&target_root), before_negative);
         let repair = ManagedReplicaRepairConfig::for_database(&target_config)
             .map_err(|error| error.to_string())?;
         let interrupted = FailFirstExtentSource {
@@ -1572,6 +1667,8 @@ async fn remote_manifest_and_extents_publish_with_real_engine_receipt() {
                 "--deadline-seconds",
                 "3600",
                 "--allow-insecure-loopback",
+                "--hook-trust-file",
+                hook_trust_file.to_str().unwrap(),
             ])
             .output()
             .map_err(|error| error.to_string())?;

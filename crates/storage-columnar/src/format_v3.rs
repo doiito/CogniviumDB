@@ -60,6 +60,8 @@ const GROUP_COALESCE_BYTES: usize = 128 * 1024;
 pub(crate) const TYPED_PACK_COLUMN_ID: u16 = 11;
 pub(crate) const TYPED_STATISTICS_COLUMN_ID: u16 = 12;
 const MAX_TYPED_FIELDS_PER_GROUP: usize = 256;
+#[cfg(test)]
+mod adjacent_bench;
 mod deferred;
 #[cfg(test)]
 mod filter_tests;

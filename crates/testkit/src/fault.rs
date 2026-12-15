@@ -11,6 +11,10 @@ use std::{
     },
 };
 
+mod releasable_pause;
+pub use releasable_pause::FaultPause;
+use releasable_pause::PauseWaiter;
+
 #[derive(Debug, Clone, Copy)]
 pub enum FaultAction {
     Error,
@@ -29,6 +33,7 @@ struct Injection<P> {
 enum InjectionAction {
     Fault(FaultAction),
     Pause(PauseAction),
+    ReleasablePause(PauseWaiter),
 }
 
 #[derive(Debug)]
@@ -54,6 +59,10 @@ impl<P> Default for FaultController<P> {
 
 impl<P: Copy + Eq + Debug> FaultController<P> {
     pub fn arm(&self, point: P, occurrence: usize, action: FaultAction) -> io::Result<()> {
+        self.arm_action(point, occurrence, InjectionAction::Fault(action))
+    }
+
+    fn arm_action(&self, point: P, occurrence: usize, action: InjectionAction) -> io::Result<()> {
         if occurrence == 0 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -73,7 +82,7 @@ impl<P: Copy + Eq + Debug> FaultController<P> {
         *injection = Some(Injection {
             point,
             remaining: occurrence,
-            action: InjectionAction::Fault(action),
+            action,
         });
         self.triggered.store(false, Ordering::Release);
         Ok(())
@@ -93,23 +102,19 @@ impl<P: Copy + Eq + Debug> FaultController<P> {
             ));
         }
         validate_marker(&marker, &payload)?;
-        let mut injection = self
-            .injection
-            .lock()
-            .map_err(|_| io::Error::other("fault controller poisoned"))?;
-        if injection.is_some() {
-            return Err(io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                "a fault is already armed",
-            ));
-        }
-        *injection = Some(Injection {
+        self.arm_action(
             point,
-            remaining: occurrence,
-            action: InjectionAction::Pause(PauseAction { marker, payload }),
-        });
-        self.triggered.store(false, Ordering::Release);
-        Ok(())
+            occurrence,
+            InjectionAction::Pause(PauseAction { marker, payload }),
+        )
+    }
+
+    /// Pause the selected hit until the returned scope owner releases it.
+    /// Dropping that owner also releases the worker during test unwinding.
+    pub fn arm_releasable_pause(&self, point: P, occurrence: usize) -> io::Result<FaultPause> {
+        let (owner, waiter) = releasable_pause::new();
+        self.arm_action(point, occurrence, InjectionAction::ReleasablePause(waiter))?;
+        Ok(owner)
     }
 
     pub fn was_triggered(&self) -> bool {
@@ -138,6 +143,7 @@ impl<P: Copy + Eq + Debug> FaultController<P> {
             InjectionAction::Fault(FaultAction::Panic) => panic!("injected unwind at {point:?}"),
             InjectionAction::Fault(FaultAction::Exit) => std::process::exit(86),
             InjectionAction::Pause(action) => pause(action),
+            InjectionAction::ReleasablePause(waiter) => waiter.wait(),
         }
     }
 }

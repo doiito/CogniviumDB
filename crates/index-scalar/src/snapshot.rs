@@ -1043,6 +1043,7 @@ fn corrupt(message: impl Into<String>) -> StableError {
 
 #[cfg(test)]
 mod tests {
+    mod window;
 
     use std::cell::Cell;
     use std::io;

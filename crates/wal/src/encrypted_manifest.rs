@@ -891,3 +891,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "encrypted_manifest/digest_tests.rs"]
+mod digest_tests;

@@ -6,6 +6,10 @@ use cogniviumdb::api::{self, HotRouter, SharedAuthorizer};
 use cogniviumdb::{Error, ManagedReplicaService};
 use tracing::{info, warn};
 
+#[cfg(test)]
+#[path = "managed_replica/tests.rs"]
+mod tests;
+
 pub(super) struct ManagedReplicaTaskConfig {
     pub refresh_interval: Duration,
     pub reclaim_interval: Option<Duration>,

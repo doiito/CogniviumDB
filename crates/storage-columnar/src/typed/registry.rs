@@ -359,6 +359,7 @@ fn compare_source(current: &TypedProjectionSchema, type_url: &str, min: u32, max
 
 #[cfg(test)]
 mod tests {
+    mod source_lookup;
 
     use super::*;
     use crate::{TypedField, TypedValueKind};

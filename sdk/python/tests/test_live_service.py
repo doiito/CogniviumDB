@@ -7,10 +7,12 @@ import time
 
 import pytest
 
-from cogniviumdb import AsyncClient, Client, ClientConfig
+from cogniviumdb import AsyncClient, Client, ClientConfig, QueryAuditReadRequest
 
 BASE_URL = os.getenv("COGNIVIUM_CLIENT_E2E_BASE_URL")
 TOKEN = os.getenv("COGNIVIUM_CLIENT_E2E_TOKEN")
+REVIEWER_TOKEN = os.getenv("COGNIVIUM_CLIENT_E2E_REVIEWER_TOKEN")
+EXPECTED_SUBJECT = os.getenv("COGNIVIUM_CLIENT_E2E_SUBJECT", "client-sdk-e2e")
 
 
 @pytest.mark.skipif(not BASE_URL or not TOKEN, reason="requires a live CogniviumDB service")
@@ -21,6 +23,10 @@ def test_live_service_sync_and_async_contract() -> None:
         BASE_URL,
         TOKEN,
         allow_insecure_loopback=BASE_URL.startswith("http://"),
+        server_ca_file=os.getenv("COGNIVIUM_CLIENT_E2E_SERVER_CA_FILE"),
+        client_certificate_file=os.getenv("COGNIVIUM_CLIENT_E2E_CLIENT_CERTIFICATE_FILE"),
+        client_private_key_file=os.getenv("COGNIVIUM_CLIENT_E2E_CLIENT_PRIVATE_KEY_FILE"),
+        server_name=os.getenv("COGNIVIUM_CLIENT_E2E_SERVER_NAME"),
     )
     observation = {
         "subject": "entity:python-sdk",
@@ -39,6 +45,8 @@ def test_live_service_sync_and_async_contract() -> None:
         "text": "python sdk healthy",
     }
     with Client(config) as client:
+        audit = client.query_audit_history(QueryAuditReadRequest(), "tenant-client-e2e")
+        assert audit.entries == () and audit.next_after_seq is None
         committed = client.ingest(observation, idempotency_key="python-sdk-e2e-ingest")
         assert committed["commitSeq"] >= 1
         bundle = client.graph_rag(query="python sdk", query_vector=(1.0, 0.0), max_candidates=10)
@@ -98,7 +106,7 @@ def test_live_service_sync_and_async_contract() -> None:
             idempotency_key="python-sdk-e2e-feedback-ordinary",
         )
         ordinary_record = client.get_memory_feedback(ordinary.id)
-        assert ordinary_record.actor_subject == "client-sdk-e2e"
+        assert ordinary_record.actor_subject == EXPECTED_SUBJECT
         assert ordinary_record.authority == "authenticated"
         reviewed_request = {
             "target": {
@@ -115,7 +123,7 @@ def test_live_service_sync_and_async_contract() -> None:
             idempotency_key="python-sdk-e2e-feedback-reviewed",
         )
         reviewed_record = client.get_memory_feedback(reviewed.id)
-        assert reviewed_record.actor_subject == "client-sdk-e2e"
+        assert reviewed_record.actor_subject == EXPECTED_SUBJECT
         assert reviewed_record.authority == "reviewed"
         ordinary_search = client.search_memory_feedback(
             {"target": ordinary_request["target"], "limit": 10, "deadline_ms": 1000}
@@ -157,6 +165,35 @@ def test_live_service_sync_and_async_contract() -> None:
         assert derived.records[0].kind == "reflective"
         assert derived.records[0].derivation is not None
         assert derived.records[0].derivation.consolidation_id == consolidation.id
+        if REVIEWER_TOKEN is not None:
+            reviewer_config = ClientConfig(
+                BASE_URL,
+                REVIEWER_TOKEN,
+                allow_insecure_loopback=BASE_URL.startswith("http://"),
+                server_ca_file=os.getenv("COGNIVIUM_CLIENT_E2E_SERVER_CA_FILE"),
+                client_certificate_file=os.getenv("COGNIVIUM_CLIENT_E2E_CLIENT_CERTIFICATE_FILE"),
+                client_private_key_file=os.getenv("COGNIVIUM_CLIENT_E2E_CLIENT_PRIVATE_KEY_FILE"),
+                server_name=os.getenv("COGNIVIUM_CLIENT_E2E_SERVER_NAME"),
+            )
+            with Client(reviewer_config) as reviewer:
+                adjudication = reviewer.adjudicate_memory_feedback(
+                    ordinary.id,
+                    {
+                        "disposition": "invalidated",
+                        "expected_revision": 0,
+                        "expected_revision_commit_seq": ordinary.commit_seq,
+                        "reason": "Python SDK independent review",
+                        "deadline_ms": 5000,
+                    },
+                    idempotency_key="python-sdk-e2e-feedback-adjudication",
+                )
+            current = client.get_memory_feedback_adjudication(ordinary.id)
+            assert current.adjudication_id == adjudication.id
+            assert current.disposition == "invalidated"
+            history = client.search_memory_feedback_adjudications(
+                ordinary.id, {"limit": 1, "deadline_ms": 5000}
+            )
+            assert [record.id for record in history.records] == [adjudication.id]
         expiry = time.time_ns() // 1_000_000 + 5_000
         client.upsert_memory(
             {
@@ -224,6 +261,8 @@ def test_live_service_sync_and_async_contract() -> None:
 
     async def async_read() -> None:
         async with AsyncClient(config) as client:
+            audit = await client.query_audit_history(QueryAuditReadRequest(), "tenant-client-e2e")
+            assert audit.entries == () and audit.next_after_seq is None
             bundle = await client.graph_rag(query="python sdk", max_candidates=10)
             assert bundle.facts
             feedback = await client.get_memory_feedback(reviewed.id)

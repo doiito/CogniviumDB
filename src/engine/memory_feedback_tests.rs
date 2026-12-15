@@ -45,6 +45,15 @@ fn feedback_is_immutable_ordered_idempotent_and_recovered() {
         version: 1,
     };
     let principal = MemoryFeedbackPrincipal::authenticated("user-a", 7, [0x5a; 32]).unwrap();
+    assert!(matches!(
+        db.record_memory_feedback(
+            "tenant-a",
+            "memory-create",
+            &feedback(target.clone(), MemoryFeedbackSignal::Helpful),
+            &principal,
+        ),
+        Err(Error::Conflict(_))
+    ));
     let first = db
         .record_memory_feedback(
             "tenant-a",
@@ -246,6 +255,78 @@ fn feedback_target_and_task_receipt_are_tenant_and_status_bound() {
 }
 
 #[test]
+fn feedback_accepts_all_fixed_target_variants() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+    db.upsert_memory(
+        "tenant-a",
+        "memory-create",
+        &durable_memory("memory-a", "agent-a"),
+    )
+    .unwrap();
+    let observation = db
+        .ingest("tenant-a", "observation-create", tests::input())
+        .unwrap();
+    let claim_id = observation.claim_ids[0].clone();
+    let (claim_system_from, evidence_id, evidence_commit_seq, snapshot_seq) = {
+        let state = db.state.read().unwrap();
+        let claim = state.knowledge.claims.get(&claim_id).unwrap();
+        let evidence_id = claim.evidence_ids[0].clone();
+        let evidence = state.knowledge.evidence.get(&evidence_id).unwrap();
+        (
+            claim.system_from,
+            evidence_id,
+            evidence.commit_seq,
+            state.commit_seq,
+        )
+    };
+    let targets = [
+        MemoryFeedbackTarget::Memory {
+            memory_id: "memory-a".into(),
+            version: 1,
+        },
+        MemoryFeedbackTarget::Claim {
+            claim_id,
+            system_from: claim_system_from,
+        },
+        MemoryFeedbackTarget::Evidence {
+            evidence_id,
+            commit_seq: evidence_commit_seq,
+        },
+        MemoryFeedbackTarget::QueryAnswer {
+            query_digest: "blake3:12345678".into(),
+            answer_digest: "sha256:abcdefgh".into(),
+            snapshot_seq,
+        },
+    ];
+    let principal = MemoryFeedbackPrincipal::authenticated("owner-a", 7, [0x77; 32]).unwrap();
+
+    for (index, target) in targets.into_iter().enumerate() {
+        let created = db
+            .record_memory_feedback(
+                "tenant-a",
+                &format!("feedback-target-{index}"),
+                &feedback(target.clone(), MemoryFeedbackSignal::Helpful),
+                &principal,
+            )
+            .unwrap();
+        let page = db
+            .search_memory_feedback(
+                "tenant-a",
+                &MemoryFeedbackSearchRequest {
+                    target,
+                    after: None,
+                    limit: 1,
+                    deadline_ms: 1_000,
+                },
+            )
+            .unwrap();
+        assert_eq!(page.records.len(), 1);
+        assert_eq!(page.records[0].id, created.id);
+    }
+}
+
+#[test]
 fn feedback_target_limit_applies_after_idempotent_replay() {
     let directory = tempfile::tempdir().unwrap();
     let db = Database::open(DatabaseConfig::new(directory.path())).unwrap();
@@ -313,4 +394,140 @@ fn feedback_target_limit_applies_after_idempotent_replay() {
         overflow,
         Error::Backpressure { ref code, .. } if code == "MEMORY_FEEDBACK_TARGET_LIMIT"
     ));
+}
+
+#[test]
+fn feedback_planning_and_read_owners_have_exact_boundaries() {
+    let directory = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let db = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+    db.upsert_memory(
+        "tenant-a",
+        "memory-create",
+        &durable_memory("memory-a", "agent-a"),
+    )
+    .unwrap();
+    let target = MemoryFeedbackTarget::Memory {
+        memory_id: "memory-a".into(),
+        version: 1,
+    };
+    let request = feedback(target.clone(), MemoryFeedbackSignal::Helpful);
+    let principal = MemoryFeedbackPrincipal::authenticated("owner-a", 7, [0x77; 32]).unwrap();
+
+    let state = db.state.read().unwrap();
+    let planning = cognivium_common::SharedMemoryBudget::new(16 * 1024 * 1024);
+    let plan = memory_feedback::plan_memory_feedback(
+        &state,
+        "tenant-a",
+        &request,
+        &principal,
+        2,
+        Some(&planning),
+    )
+    .unwrap();
+    let planning_bytes = planning.usage().peak;
+    assert!(planning_bytes > 0);
+    drop(plan);
+    assert_eq!(planning.usage().used, 0);
+
+    let short = cognivium_common::SharedMemoryBudget::new(planning_bytes - 1);
+    let error = memory_feedback::plan_memory_feedback(
+        &state,
+        "tenant-a",
+        &request,
+        &principal,
+        2,
+        Some(&short),
+    )
+    .err()
+    .unwrap();
+    assert!(matches!(
+        error,
+        Error::Backpressure { ref code, .. } if code == "MEMORY_FEEDBACK_MEMORY"
+    ));
+    assert_eq!(short.usage().used, 0);
+    let exact = cognivium_common::SharedMemoryBudget::new(planning_bytes);
+    let plan = memory_feedback::plan_memory_feedback(
+        &state,
+        "tenant-a",
+        &request,
+        &principal,
+        2,
+        Some(&exact),
+    )
+    .unwrap();
+    drop(plan);
+    assert_eq!(exact.usage().used, 0);
+    drop(state);
+
+    let created = db
+        .record_memory_feedback("tenant-a", "feedback-create", &request, &principal)
+        .unwrap();
+    let state = db.state.read().unwrap();
+    let point_memory = cognivium_common::SharedMemoryBudget::new(16 * 1024 * 1024);
+    let point =
+        memory_feedback::governed_memory_feedback(&state, "tenant-a", &created.id, &point_memory)
+            .unwrap();
+    assert_eq!(point.actor_subject, "owner-a");
+    let point_bytes = point_memory.usage().peak;
+    drop(point);
+    assert_eq!(point_memory.usage().used, 0);
+    let point_short = cognivium_common::SharedMemoryBudget::new(point_bytes - 1);
+    assert!(matches!(
+        memory_feedback::governed_memory_feedback(
+            &state,
+            "tenant-a",
+            &created.id,
+            &point_short
+        ),
+        Err(Error::Backpressure { ref code, .. })
+            if code == "MEMORY_FEEDBACK_RESPONSE_MEMORY"
+    ));
+    assert_eq!(point_short.usage().used, 0);
+    let point_exact = cognivium_common::SharedMemoryBudget::new(point_bytes);
+    let point =
+        memory_feedback::governed_memory_feedback(&state, "tenant-a", &created.id, &point_exact)
+            .unwrap();
+    drop(point);
+    assert_eq!(point_exact.usage().used, 0);
+
+    let search_request = MemoryFeedbackSearchRequest {
+        target,
+        after: None,
+        limit: 1,
+        deadline_ms: 1_000,
+    };
+    let page_memory = cognivium_common::SharedMemoryBudget::new(16 * 1024 * 1024);
+    let page = memory_feedback::governed_search_memory_feedback(
+        &state,
+        "tenant-a",
+        &search_request,
+        &page_memory,
+    )
+    .unwrap();
+    assert_eq!(page.records.len(), 1);
+    let page_bytes = page_memory.usage().peak;
+    drop(page);
+    assert_eq!(page_memory.usage().used, 0);
+    let page_short = cognivium_common::SharedMemoryBudget::new(page_bytes - 1);
+    assert!(matches!(
+        memory_feedback::governed_search_memory_feedback(
+            &state,
+            "tenant-a",
+            &search_request,
+            &page_short
+        ),
+        Err(Error::Backpressure { ref code, .. })
+            if code == "MEMORY_FEEDBACK_RESPONSE_MEMORY"
+    ));
+    assert_eq!(page_short.usage().used, 0);
+    let page_exact = cognivium_common::SharedMemoryBudget::new(page_bytes);
+    let page = memory_feedback::governed_search_memory_feedback(
+        &state,
+        "tenant-a",
+        &search_request,
+        &page_exact,
+    )
+    .unwrap();
+    drop(page);
+    assert_eq!(page_exact.usage().used, 0);
 }

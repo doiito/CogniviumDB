@@ -1,0 +1,10 @@
+{
+  "members": [
+    {
+      "test": "engine::encrypted_database::retention::tests::native_switch::public_first_some_and_rollback_preserve_receipts_runtime_writes_and_authenticated_reopen"
+    },
+    {
+      "test": "engine::encrypted_database::retention::tests::native_switch::admissions::public_switch_refusals_authorize_before_response_fee_and_final_refusal_refunds_same_key_retry"
+    }
+  ]
+}

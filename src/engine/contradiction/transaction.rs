@@ -713,3 +713,6 @@ fn endpoint_error(durable: bool, message: &str) -> Error {
         Error::Conflict(message.into())
     }
 }
+
+#[cfg(test)]
+mod ownership_tests;

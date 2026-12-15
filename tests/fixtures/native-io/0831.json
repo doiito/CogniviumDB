@@ -1,0 +1,31 @@
+{
+  "members": [
+    {
+      "test": "engine::projection_sync::tests::active_retention_pressure_refuses_before_wal_and_authority_publication"
+    },
+    {
+      "test": "engine::projection_sync::tests::boundaries::abandonment_refunds_shadow_and_blocks_runtime_replacement_until_drop"
+    },
+    {
+      "test": "engine::projection_sync::tests::boundaries::durable_retention_finishes_from_prepaid_memory_after_original_deadline_expires"
+    },
+    {
+      "test": "engine::projection_sync::tests::boundaries::altered_record_cannot_publish_a_prepared_retention_root"
+    },
+    {
+      "test": "engine::projection_sync::tests::boundaries::actual_authority_projection_is_verified_before_the_paid_root_is_published"
+    },
+    {
+      "test": "engine::projection_sync::tests::boundaries::borrowed_resource_points_preserve_original_accounts_and_historical_closures"
+    },
+    {
+      "test": "engine::projection_sync::tests::boundaries::knowledge_verification_uses_prepaid_evidence_and_claim_points_when_parent_is_full"
+    },
+    {
+      "test": "engine::projection_sync::tests::boundaries::small_batch_prepays_actual_canonical_count_with_original_mutation_cap"
+    },
+    {
+      "test": "engine::projection_sync::tests::boundaries::large_review_only_commit_does_not_reserve_decoders_for_unread_bodies"
+    }
+  ]
+}

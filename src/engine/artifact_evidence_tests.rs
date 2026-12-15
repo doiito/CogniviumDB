@@ -52,21 +52,17 @@ fn artifact_evidence_binds_exact_version_and_survives_update_delete_restart_and_
         evidence.id.clone()
     };
     {
+        let durable = db.test_knowledge_record(ingested.commit_seq).unwrap();
+        let mut observation = durable.observation;
         let state = db.state.read().unwrap();
-        let mut observation = state
-            .knowledge
-            .observations
-            .values()
-            .next()
-            .unwrap()
-            .clone();
-        let mut evidence = state.knowledge.evidence.get(&evidence_id).unwrap().clone();
+        let mut evidence = durable.evidence.unwrap();
         observation.artifact_ref.as_mut().unwrap().artifact_version = 99;
         evidence.artifact_ref = observation.artifact_ref.clone();
         let record = TransactionRecord {
             format_version: 1,
             commit_seq: ingested.commit_seq,
             committed_at: 0,
+            knowledge_promotion_hook: None,
             observation,
             evidence: Some(evidence),
             claim: state.knowledge.claims.values().next().cloned(),

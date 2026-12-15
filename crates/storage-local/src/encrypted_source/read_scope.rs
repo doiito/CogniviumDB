@@ -70,3 +70,6 @@ impl ByteSource for ScopedSource<'_> {
         self.source.physical_backup_input()
     }
 }
+
+#[cfg(test)]
+mod tests;

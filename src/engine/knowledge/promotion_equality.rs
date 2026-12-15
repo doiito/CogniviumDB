@@ -327,3 +327,6 @@ fn memory_error() -> Error {
 fn overflow() -> Error {
     Error::InvalidInput("promotion equality workspace size overflows".into())
 }
+
+#[cfg(test)]
+mod tests;

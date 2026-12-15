@@ -3,6 +3,58 @@
 use super::*;
 
 #[test]
+fn encrypted_binding_survives_wal_replay_and_refuses_plaintext_backup_substitution() {
+    let directory = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let backup_parent = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let backup = backup_parent
+        .path()
+        .join("encrypted-binding-plaintext-substitution");
+    let config = test_config::bounded_database_fixture(directory.path());
+    let db = Database::open(config.clone()).unwrap();
+    db.ingest("tenant-a", "base", super::super::tests::input())
+        .unwrap();
+    // A real plaintext artifact has the same generation and logical digest.
+    // It must never stand in for the separately authenticated physical binding.
+    let mut record = ready_with_artifact(&db, 1, 1, 1);
+    record.artifact.as_mut().unwrap().encryption = Some(Box::new(
+        cognivium_retention_catalog::RetentionArtifactEncryption {
+            format_version: 2,
+            encrypted_manifest_digest: Digest::blake3(b"encrypted-physical-selection"),
+        },
+    ));
+    commit(
+        &db,
+        "encrypted-bound",
+        IntegrationOperation::PublishRetentionGeneration {
+            generation: record.clone(),
+        },
+    );
+    assert_eq!(
+        db.test_integration_record(2).unwrap().format_version,
+        crate::model::ENCRYPTED_RETENTION_RECORD_FORMAT
+    );
+    let before = db.state.read().unwrap().commit_seq;
+    assert!(db.backup(&backup).is_err());
+    assert!(!backup.exists());
+    assert_eq!(db.state.read().unwrap().commit_seq, before);
+    drop(db);
+    let reopened = Database::open(config).unwrap();
+    assert_eq!(
+        reopened
+            .state
+            .read()
+            .unwrap()
+            .catalog
+            .retention_catalog
+            .get(Generation(1))
+            .unwrap(),
+        Some(record)
+    );
+    assert!(reopened.backup(&backup).is_err());
+    assert!(!backup.exists());
+}
+
+#[test]
 fn failed_bound_retention_generation_is_copied_and_recovered() {
     let directory = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
     let backup_parent = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();

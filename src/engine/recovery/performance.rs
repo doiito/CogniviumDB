@@ -29,11 +29,12 @@ fn sample(config: &DatabaseConfig, storage: &LocalStorage) -> (State, u64, Value
             cognivium_resource_governor::IoContext::commit_recovery(),
         )
         .unwrap();
-    let replay_memory = memory_consolidation_memory::MemoryConsolidationMemory::new_replay(
-        cognivium_common::SharedMemoryBudget::new(config.resources.retained_memory_hard_bytes),
-    );
+    let parent =
+        cognivium_common::SharedMemoryBudget::new(config.resources.retained_memory_hard_bytes);
+    let replay_memory =
+        memory_consolidation_memory::MemoryConsolidationMemory::new_replay(parent.clone());
     let (state, stats) = proof
-        .restore(config, &wal, storage, None, &replay_memory)
+        .restore(config, &wal, storage, None, &replay_memory, &parent)
         .unwrap();
     let ns = u64::try_from(start.elapsed().as_nanos()).unwrap();
     let io = before.zip(process_io_counters()).map(|(a,b)| json!({

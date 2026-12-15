@@ -150,14 +150,6 @@ impl AuthorityReadSnapshot for Snapshot {
     fn evidence(&self, _: &str, _: &str) -> crate::Result<Evidence> {
         panic!("unexpected point read")
     }
-    fn evidences(
-        &self,
-        _: &str,
-        _: &[String],
-        _: Deadline,
-    ) -> crate::Result<Vec<Option<Evidence>>> {
-        panic!("unexpected point read")
-    }
     fn claim(&self, _: &str, _: &str) -> crate::Result<Claim> {
         panic!("unexpected point read")
     }

@@ -162,6 +162,82 @@ fn open(
 }
 
 #[test]
+fn reader_statistics_are_shared_by_clones_only() {
+    let config = limits();
+    let rows = (0..64).map(|n| row(n * 2, 1)).collect();
+    let (source, reader, cache) = open(rows, config.clone());
+    let other = SegmentReader::open_source_region_with_cache(
+        source.clone(),
+        0..source.len(),
+        config,
+        cache,
+    )
+    .unwrap();
+    println!("reader_bytes={}", size_of::<SegmentReader>());
+    let filters = reader.point_filter_usage();
+    assert_eq!(filters.partitions, 4);
+    assert_eq!(filters.encoded_bytes, 4 * 96);
+    let initial = reader.integrity_usage();
+    assert_eq!(initial.full_opens, 1);
+    assert_eq!(
+        initial.source_schema_summary_available_groups
+            + initial.source_schema_summary_unavailable_groups,
+        4
+    );
+    let codec = reader.payload_codec_usage();
+    let copy = reader.clone();
+    copy.verify().unwrap();
+    assert_eq!(reader.integrity_usage().full_verifications, 1);
+    assert_eq!(reader.payload_codec_usage(), copy.payload_codec_usage());
+    assert_ne!(reader.payload_codec_usage(), codec);
+
+    let key = ResourceId::parse("key-0001").unwrap();
+    // Warm the shared cache before checking concurrent negative probes.
+    assert!(reader.visible(&key, CommitSeq(1)).unwrap().is_none());
+    std::thread::scope(|threads| {
+        for _ in 0..4 {
+            let worker = reader.clone();
+            let key = &key;
+            threads.spawn(move || {
+                for _ in 0..8 {
+                    assert!(worker.visible_lazy(key, CommitSeq(1)).unwrap().is_none());
+                }
+            });
+        }
+    });
+    let usage = copy.point_filter_usage();
+    assert_eq!(usage.probes, 33);
+    assert_eq!(usage.negatives, 33);
+    assert_eq!(usage.read_calls, 1);
+    assert_eq!(usage, reader.point_filter_usage());
+
+    source.bytes.lock().unwrap().truncate(64);
+    assert!(copy.verify().is_err());
+    assert_eq!(reader.integrity_usage().full_verifications, 2);
+    assert_eq!(reader.integrity_usage().full_verification_failures, 1);
+    assert_eq!(other.integrity_usage(), initial);
+    assert_eq!(other.point_filter_usage(), filters);
+    assert_eq!(other.payload_codec_usage(), codec);
+}
+
+#[test]
+fn lazy_row_still_materializes_after_last_reader_is_dropped() {
+    let expected = row(2, 1);
+    let lazy = {
+        let (_, reader, _) = open((0..16).map(|n| row(n * 2, 1)).collect(), limits());
+        let copy = reader.clone();
+        let lazy = copy
+            .visible_lazy(&expected.resource_id, CommitSeq(1))
+            .unwrap()
+            .unwrap();
+        assert_eq!(reader.lazy_usage(), copy.lazy_usage());
+        assert_eq!(reader.lazy_usage().payload_materializations, 0);
+        lazy
+    };
+    assert_eq!(lazy.materialize().unwrap(), expected);
+}
+
+#[test]
 fn partition_is_loaded_once_and_negative_skips_authority_and_payload() {
     for compression in [
         PayloadCompression::Raw,
@@ -290,10 +366,11 @@ fn changed_filter_never_becomes_an_absence_proof_even_with_new_crc() {
         if forged_crc {
             let crc =
                 cognivium_common::checksum::hash(&source.bytes.lock().unwrap()[range.clone()]);
-            let GroupStorage::V3(layout) = &mut Arc::make_mut(&mut reader.groups)[0].storage else {
+            let GroupStorage::V3(layout) = &mut reader.groups.unique_entries_mut()[0].storage
+            else {
                 unreachable!()
             };
-            Arc::make_mut(&mut Arc::make_mut(layout).columns)[9].crc32 = crc;
+            layout.columns[9].crc32 = crc;
         }
         assert_eq!(
             reader

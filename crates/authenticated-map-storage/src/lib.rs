@@ -230,3 +230,6 @@ fn storage_error(error: cognivium_common::StableError) -> MapError {
         _ => MapError::SourceUnavailable,
     }
 }
+
+#[cfg(test)]
+mod tests;

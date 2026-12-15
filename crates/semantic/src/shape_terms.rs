@@ -129,3 +129,6 @@ pub(super) fn scratch_bytes(
 fn overflow() -> StableError {
     error("SHAPE_MEMORY_PLAN", "canonical RDF item scratch overflows")
 }
+
+#[cfg(test)]
+mod tests;

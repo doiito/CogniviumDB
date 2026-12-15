@@ -1,0 +1,16 @@
+{
+  "members": [
+    {
+      "test": "engine::encrypted_database::retention::tests::recovery::real_interrupted_ciphertext_recovers_all_source_sync_modes_and_replays_without_new_io"
+    },
+    {
+      "test": "engine::encrypted_database::retention::tests::recovery::successful_recovery_progress_and_original_response_fees_survive_later_real_kms_refusal"
+    },
+    {
+      "test": "engine::encrypted_database::retention::tests::recovery::actual_escaped_reader_blocks_interrupted_recovery_without_output_or_logical_mutation"
+    },
+    {
+      "test": "engine::encrypted_database::retention::tests::recovery::real_interrupted_rename_errors_unwind_and_expiry_preserve_progress_and_fence_only_uncertainty"
+    }
+  ]
+}
