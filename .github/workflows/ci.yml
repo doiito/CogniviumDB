@@ -268,7 +268,9 @@ jobs:
         run: cargo audit --version
       - name: Audit workspace dependencies
         id: audit_workspace
-        run: cargo audit --deny warnings --file Cargo.lock
+        # Accept only chrono's maintenance notice while arrow-array requires it.
+        # Remove this exception when arrow-array no longer depends on chrono.
+        run: cargo audit --deny warnings --ignore RUSTSEC-2026-0543 --file Cargo.lock
       - name: Audit fuzz dependencies
         if: ${{ !cancelled() && steps.audit_workspace.outcome != 'skipped' }}
         run: cargo audit --deny warnings --file fuzz/Cargo.lock
