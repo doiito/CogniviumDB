@@ -108,11 +108,11 @@ pub(super) fn signed_rule(
     )
 }
 
-async fn execute(
+async fn post_query(
     app: &axum::Router,
     path: &str,
     body: serde_json::Value,
-) -> (StatusCode, serde_json::Value) {
+) -> axum::response::Response {
     let request = Request::builder()
         .method("POST")
         .uri(path)
@@ -122,7 +122,15 @@ async fn execute(
         .header(WORKSPACE_HEADER, "space-a")
         .body(Body::from(body.to_string()))
         .unwrap();
-    let response = app.clone().oneshot(request).await.unwrap();
+    app.clone().oneshot(request).await.unwrap()
+}
+
+async fn execute(
+    app: &axum::Router,
+    path: &str,
+    body: serde_json::Value,
+) -> (StatusCode, serde_json::Value) {
+    let response = post_query(app, path, body).await;
     let status = response.status();
     let bytes = to_bytes(response.into_body(), 32 * 1024).await.unwrap();
     (

@@ -44,6 +44,66 @@ fn signed_audit_fixture() -> (
     (fixture, admin, revoke, stamp)
 }
 
+// A signed rule can be revoked between HTTP headers and the only page frame.
+// Distinguish that transport failure from a 403 returned before headers.
+async fn read_first_page(
+    response: axum::response::Response,
+) -> Option<(StatusCode, serde_json::Value)> {
+    let status = response.status();
+    let mut stream = response.into_body().into_data_stream();
+    let first = std::future::poll_fn(|cx| Pin::new(&mut stream).poll_next(cx))
+        .await
+        .unwrap();
+    let next = std::future::poll_fn(|cx| Pin::new(&mut stream).poll_next(cx)).await;
+    assert!(next.is_none(), "unexpected second page frame");
+    match first {
+        Ok(bytes) => {
+            assert!(bytes.len() <= 32 * 1024);
+            Some((status, serde_json::from_slice(&bytes).unwrap()))
+        }
+        Err(error) => {
+            assert_eq!(status, StatusCode::OK);
+            let mut source: &(dyn std::error::Error + 'static) = &error;
+            while let Some(inner) = source.source() {
+                source = inner;
+            }
+            assert!(
+                matches!(
+                    source.downcast_ref::<crate::Error>(),
+                    Some(crate::Error::Forbidden)
+                ),
+                "{error:?}"
+            );
+            None
+        }
+    }
+}
+
+fn first_page_request(execution: &str) -> serde_json::Value {
+    serde_json::json!({"query":query(),"page_rows":1,"execution":execution})
+}
+
+#[tokio::test]
+async fn revocation_between_headers_and_body_exposes_no_page_frame() {
+    let (fixture, admin, revoke, _) = signed_audit_fixture();
+    let response = post_query(
+        &app(&fixture),
+        "/v1/query/pages",
+        first_page_request("auto"),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    fixture
+        .db
+        .publish_hook_rule(&admin, "query-audit-page-revoke-before-body", &revoke)
+        .unwrap();
+    assert!(read_first_page(response).await.is_none());
+    let counters = fixture.db.metrics().unwrap();
+    assert_eq!(counters.query_egress_handoffs_total, 0);
+    assert_eq!(counters.query_egress_handoff_bytes_total, 0);
+    assert_eq!(counters.query_egress_continuations_total, 0);
+}
+
 async fn assert_first_page_revoke_order(execution: &'static str) {
     let (fixture, admin, revoke, stamp) = signed_audit_fixture();
     let history_request = crate::model::QueryAuditHistoryRequest {
@@ -61,15 +121,15 @@ async fn assert_first_page_revoke_order(execution: &'static str) {
             .enable_all()
             .build()
             .unwrap()
-            .block_on(execute(
-                &pending_app,
-                "/v1/query/pages",
-                serde_json::json!({
-                    "query":query(),
-                    "page_rows":1,
-                    "execution":execution,
-                }),
-            ))
+            .block_on(async {
+                let response = post_query(
+                    &pending_app,
+                    "/v1/query/pages",
+                    first_page_request(execution),
+                )
+                .await;
+                read_first_page(response).await
+            })
     });
     entered.recv_timeout(Duration::from_secs(30)).unwrap();
     let revoker_db = std::sync::Arc::clone(&fixture.db);
@@ -80,7 +140,7 @@ async fn assert_first_page_revoke_order(execution: &'static str) {
     });
     attempted.recv_timeout(Duration::from_secs(30)).unwrap();
     release.send(()).unwrap();
-    let (status, response) = pending.join().unwrap();
+    let delivered = pending.join().unwrap();
     let query_elapsed = query_started.elapsed();
     let revoked = revoker.join().unwrap().unwrap();
     let history = fixture
@@ -101,39 +161,46 @@ async fn assert_first_page_revoke_order(execution: &'static str) {
         "streaming" => assert_eq!(audit.page.publication, QueryAuditPublication::StreamingPage),
         _ => {}
     }
-    if status == StatusCode::OK {
-        let rows = response["rows"].as_array().unwrap();
-        assert_eq!(audit.page.row_count, u32::try_from(rows.len()).unwrap());
-        assert_eq!(
-            audit.page.snapshot_seq,
-            response["snapshot_seq"].as_u64().unwrap()
-        );
-        assert_eq!(response["receipt"]["ordinal"], 0);
-        let token = response["continuation"].as_str().unwrap();
-        let (retry_status, retry) = execute(
-            &app(&fixture),
-            "/v1/query/pages",
-            serde_json::json!({"continuation":token}),
-        )
-        .await;
-        assert_ne!(retry_status, StatusCode::OK, "{execution}: {retry}");
-        assert!(retry.get("rows").is_none());
-        assert!(retry.get("continuation").is_none());
-    } else {
-        match status {
-            StatusCode::FORBIDDEN => assert_eq!(response["code"], "FORBIDDEN"),
-            StatusCode::REQUEST_TIMEOUT => {
-                assert_eq!(response["code"], "DEADLINE_EXCEEDED");
-                assert!(query_elapsed >= Duration::from_millis(1_000));
+    if let Some((status, response)) = delivered {
+        if status == StatusCode::OK {
+            let rows = response["rows"].as_array().unwrap();
+            assert_eq!(audit.page.row_count, u32::try_from(rows.len()).unwrap());
+            assert_eq!(
+                audit.page.snapshot_seq,
+                response["snapshot_seq"].as_u64().unwrap()
+            );
+            assert_eq!(response["receipt"]["ordinal"], 0);
+            let token = response["continuation"].as_str().unwrap();
+            let (retry_status, retry) = execute(
+                &app(&fixture),
+                "/v1/query/pages",
+                serde_json::json!({"continuation":token}),
+            )
+            .await;
+            assert_ne!(retry_status, StatusCode::OK, "{execution}: {retry}");
+            assert!(retry.get("rows").is_none());
+            assert!(retry.get("continuation").is_none());
+        } else {
+            match status {
+                StatusCode::FORBIDDEN => assert_eq!(response["code"], "FORBIDDEN"),
+                StatusCode::REQUEST_TIMEOUT => {
+                    assert_eq!(response["code"], "DEADLINE_EXCEEDED");
+                    assert!(query_elapsed >= Duration::from_millis(1_000));
+                }
+                StatusCode::SERVICE_UNAVAILABLE => {
+                    assert_eq!(response["code"], "OBJECT_POLICY_READ_BUSY");
+                    assert_eq!(response["retryable"], true);
+                }
+                _ => panic!("unexpected {execution} status {status}: {response}"),
             }
-            StatusCode::SERVICE_UNAVAILABLE => {
-                assert_eq!(response["code"], "OBJECT_POLICY_READ_BUSY");
-                assert_eq!(response["retryable"], true);
-            }
-            _ => panic!("unexpected {execution} status {status}: {response}"),
+            assert!(response.get("rows").is_none());
+            assert!(response.get("continuation").is_none());
         }
-        assert!(response.get("rows").is_none());
-        assert!(response.get("continuation").is_none());
+    } else {
+        let counters = fixture.db.metrics().unwrap();
+        assert_eq!(counters.query_egress_handoffs_total, 0);
+        assert_eq!(counters.query_egress_handoff_bytes_total, 0);
+        assert_eq!(counters.query_egress_continuations_total, 0);
     }
 
     let (status, after_revocation) = execute(&app(&fixture), "/v1/query", query()).await;

@@ -51,7 +51,19 @@ jobs:
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '21'
+          # Keep --release 8, -Xlint:all and -Werror together.
+          java-version: '17'
+      - uses: actions/cache@v4
+        with:
+          path: target/client-sdk/java-deps
+          key: java-httpcore-${{ hashFiles('sdk/java/dependency-lock.json', 'scripts/prepare-java-sdk-deps.py') }}
+      - name: Verify locked Java jars before starting bounded gRPC clients
+        run: |
+          for delay in 0 15 45; do
+            sleep "$delay"
+            if python3 scripts/prepare-java-sdk-deps.py target/client-sdk/java-deps; then exit 0; fi
+          done
+          exit 1
       - uses: actions/setup-python@v5
         with:
           python-version: '3.10'
@@ -79,6 +91,8 @@ jobs:
       - run: ./scripts/check-architecture.sh
       - run: ./scripts/check-formal-docs.sh
       - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+      - name: Prepare the offline Rust client for the bounded live gRPC test
+        run: cargo build --locked --offline -p cognivium-client --example grpc_query_live
       - name: Test all workspace targets on the native runner
         run: |
           df -h . "$RUNNER_TEMP"

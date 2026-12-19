@@ -3,6 +3,7 @@
 
 import argparse
 import hashlib
+import ipaddress
 from pathlib import Path
 import re
 import subprocess
@@ -25,6 +26,8 @@ CREDENTIAL = re.compile(
 )
 EMAIL = re.compile(rb"[\w.+-]+@([\w.-]+\.[A-Za-z]{2,})\b")
 ADDRESS = re.compile(rb"(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?![\w.])")
+IPV6 = re.compile(rb"(?<![\w:])(?:[a-fA-F0-9]{0,4}:){2,8}[a-fA-F0-9]{0,4}(?![\w:{])")
+EXAMPLE_V6 = ipaddress.IPv6Network("2001:db8::/32")
 CASE = re.compile(r"[（(](?:19|20)\d\d[）)]\S{1,12}号")
 IDENTIFIER = re.compile(rb"(?<!\d)[1-9]\d{5}(?:19|20)\d\d(?:0[1-9]|1[012])(?:0[1-9]|[12][0-9]|3[01])\d{3}[0-9X](?!\d)")
 # Network parser tests cover reserved ranges and public resolver examples.
@@ -40,25 +43,36 @@ def inspect(name: bytes, data: bytes, binary: bool = False, evidence: bool = Fal
         failures.add("excluded file")
     if PATH.search(data) or PATH.search(name):
         failures.add("host path")
-    if CREDENTIAL.search(data):
+    if CREDENTIAL.search(data) or CREDENTIAL.search(name):
         failures.add("credential")
     if binary:
         return failures
     if b"\0" in data:
         failures.add("unreviewed binary")
         return failures
-    if IDENTIFIER.search(data) or CASE.search(data.decode("utf-8", "replace")):
+    text = name + b"\n" + data
+    if IDENTIFIER.search(text) or CASE.search(text.decode("utf-8", "replace")):
         failures.add("identifiable sample")
-    for match in EMAIL.finditer(data):
+    for match in EMAIL.finditer(text):
         domain = match[1].lower()
         if domain not in (b"example.com", b"example.org", b"example.net") and not domain.endswith((b".invalid", b".example")) and match[0] != b"profile_id@major.minor":
             failures.add("email")
     if name not in NETWORK_TESTS or hashlib.sha256(data).hexdigest() != NETWORK_TESTS[name]:
-        for match in ADDRESS.finditer(data):
+        for match in ADDRESS.finditer(text):
             address = match[0]
             if address == b"0.0.0.0" or address.startswith((b"127.", b"192.0.2.", b"198.51.100.", b"203.0.113.")):
                 continue
             if all(int(x) <= 255 for x in address.split(b".")):
+                failures.add("network address")
+        for match in IPV6.finditer(text):
+            token = match[0]
+            if token in (b"::", b"::1") or (b"::" not in token and token.count(b":") != 7):
+                continue
+            try:
+                ip = ipaddress.IPv6Address(token.decode("ascii"))
+            except ValueError:
+                continue
+            if not (ip.is_loopback or ip.is_unspecified or ip in EXAMPLE_V6):
                 failures.add("network address")
     return failures
 
@@ -101,8 +115,26 @@ def check_index() -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--binary", type=Path)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--binary", type=Path)
+    mode.add_argument("--metadata", nargs=2, metavar=("OBJECT", "REF"))
     args = parser.parse_args()
+    if args.metadata:
+        oid, ref = args.metadata
+        if not re.fullmatch("[a-f0-9]{40,64}", oid):
+            raise SystemExit("Expected Git object ID")
+        metadata = subprocess.check_output(["git", "cat-file", "-p", oid])
+        # The Git headers include tree and parent IDs. Only public noreply
+        # accounts may be used in author, committer or tagger fields.
+        headers, _, message = metadata.partition(b"\n\n")
+        for line in headers.splitlines():
+            if line.startswith((b"author ", b"committer ", b"tagger ")):
+                if not re.search(rb" <[^<>\s]+@users\.noreply\.github\.com> \d+ [+-]\d{4}$", line):
+                    raise SystemExit("Use a GitHub noreply account for public Git metadata")
+        clean = re.sub(rb"<[^<>\s]+@users\.noreply\.github\.com>", b"", headers)
+        if inspect(ref.encode(), clean + b"\n" + message):
+            raise SystemExit("Private information in commit, tag or ref metadata")
+        return 0
     if args.binary is None:
         return check_index()
     if not args.binary.is_file() or args.binary.is_symlink() or not 0 < args.binary.stat().st_size <= 512 << 20:
