@@ -1,0 +1,131 @@
+name: Linux release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Workspace version with v prefix and optional -preview.N
+        required: true
+        type: string
+      mode:
+        description: Build only, publish, or recheck anonymous GHCR access
+        type: choice
+        options: [verify, publish, check-public]
+        default: verify
+        required: true
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cogniviumdb-linux-release
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    if: github.repository == 'doiito/CogniviumDB' && (github.event_name == 'push' || github.ref == 'refs/heads/main')
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.inputs.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: inputs
+        name: Check source and version
+        env:
+          RELEASE_VERSION: ${{ inputs.version || github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha)" = "$GITHUB_SHA"
+          python3 -B scripts/check-public-export.py
+          version="$(bash scripts/release/version.sh "$RELEASE_VERSION")"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  native:
+    needs: prepare
+    if: inputs.mode != 'check-public'
+    name: Linux ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            native: x86-64
+            runner: ubuntu-24.04
+          - arch: arm64
+            native: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-native-gcc
+      - name: Select pinned compiler and verify the native host
+        env:
+          COGNIVIUM_EXPECTED_NATIVE_ARCH: ${{ matrix.native }}
+        run: |
+          rustup toolchain install 1.98.1 --profile minimal --no-self-update
+          export RUSTUP_TOOLCHAIN=1.98.1
+          echo "RUSTUP_TOOLCHAIN=$RUSTUP_TOOLCHAIN" >> "$GITHUB_ENV"
+          ./scripts/check-native-architecture.sh
+          docker buildx version
+          docker compose version
+      - name: Package and run the native server and image
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          ARCH: ${{ matrix.arch }}
+        run: bash scripts/release/build-linux.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-${{ matrix.arch }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
+
+  publish:
+    needs: [prepare, native]
+    if: github.event_name == 'push' || inputs.mode == 'publish'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      packages: write
+    outputs:
+      digest: ${{ steps.publish.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: linux-*
+          merge-multiple: true
+          path: dist
+      - id: publish
+        name: Verify both packages and publish the image index and GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: bash scripts/release/publish.sh
+
+  public:
+    needs: [prepare, publish]
+    if: >-
+      !cancelled() && needs.prepare.result == 'success' &&
+      (needs.publish.result == 'success' || inputs.mode == 'check-public')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Pull both platforms without credentials
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          EXPECTED_DIGEST: ${{ needs.publish.outputs.digest }}
+        run: bash scripts/release/check-public-image.sh

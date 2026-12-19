@@ -1,17 +1,16 @@
 services:
   cogniviumdb:
-    build: .
+    image: ghcr.io/doiito/cogniviumdb:preview
+    network_mode: host
     restart: unless-stopped
     read_only: true
     tmpfs:
-      - /tmp:size=64m,mode=1770
+      - /tmp:size=64m,mode=1777
     volumes:
       - cognivium-data:/var/lib/cognivium
     environment:
       COGNIVIUM_API_KEYS: ${COGNIVIUM_API_KEYS:?set COGNIVIUM_API_KEYS}
       RUST_LOG: ${RUST_LOG:-info}
-    ports:
-      - "127.0.0.1:8080:8080"
     security_opt:
       - no-new-privileges:true
     cap_drop:

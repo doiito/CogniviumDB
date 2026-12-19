@@ -8,6 +8,8 @@ import re
 import subprocess
 import sys
 
+import public_evidence
+
 BLOCKED = re.compile(
     rb"(?i)(?:^|/)(?:agents?\.md|\.env(?:\..+)?|[^/]+\.(?:key|pem|pfx|p12|onnx|safetensors|sqlite|parquet|jsonl|tar\.gz|zip|7z|zst))$"
     rb"|^(?:docs/)?(?:performance-reports|evidence)/|(?:^|/)(?:node_modules|target|\.aws|\.ssh)/"
@@ -32,9 +34,9 @@ NETWORK_TESTS = {
 }
 
 
-def inspect(name: bytes, data: bytes, binary: bool = False) -> set[str]:
+def inspect(name: bytes, data: bytes, binary: bool = False, evidence: bool = False) -> set[str]:
     failures = set()
-    if name.lower().startswith(b"docs/") or BLOCKED.search(name):
+    if not evidence and (name.lower().startswith(b"docs/") or BLOCKED.search(name)):
         failures.add("excluded file")
     if PATH.search(data) or PATH.search(name):
         failures.add("host path")
@@ -64,6 +66,7 @@ def inspect(name: bytes, data: bytes, binary: bool = False) -> set[str]:
 def check_index() -> int:
     entries = subprocess.check_output(["git", "ls-files", "--stage", "-z"]).split(b"\0")[:-1]
     failed = 0
+    found_evidence = False
     with subprocess.Popen(["git", "cat-file", "--batch"], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
         for entry in entries:
             meta, name = entry.split(b"\t", 1)
@@ -73,11 +76,16 @@ def check_index() -> int:
             proc.stdin.write(oid + b"\n")
             proc.stdin.flush()
             actual, kind, size = proc.stdout.readline().split()
-            if actual != oid or kind != b"blob" or int(size) > 2_000_000:
+            limit = public_evidence.MAX_ARCHIVE if name == public_evidence.NAME else 2_000_000
+            if actual != oid or kind != b"blob" or int(size) > limit:
                 raise SystemExit("Unexpected or oversized Git object")
             data = proc.stdout.read(int(size))
             if len(data) != int(size) or proc.stdout.read(1) != b"\n":
                 raise SystemExit("Incomplete Git object")
+            if name == public_evidence.NAME:
+                public_evidence.validate(data, inspect)
+                found_evidence = True
+                continue
             reasons = inspect(name, data)
             if reasons:
                 failed += 1
@@ -85,6 +93,8 @@ def check_index() -> int:
         proc.stdin.close()
         if proc.wait() != 0:
             raise SystemExit("Cannot verify Git objects")
+    if not found_evidence:
+        raise SystemExit("Missing approved evidence archive")
     print(f"Public export checked {len(entries)} files, {failed} blocked")
     return int(failed != 0)
 

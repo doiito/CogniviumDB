@@ -37,7 +37,7 @@ if [[ "$(printf '%s\n' "${ci_toolchains}" | command rg -c "toolchain: ${expected
   echo "RUST TOOLCHAIN FAIL: all three native CI jobs must pin ${expected}" >&2
   exit 1
 fi
-if ! command rg -q "^FROM rust:${expected}-bookworm AS builder$" Dockerfile; then
+if ! command rg -q "^FROM rust:${expected}-trixie AS builder$" Dockerfile; then
   echo "RUST TOOLCHAIN FAIL: Docker builder must pin ${expected}" >&2
   exit 1
 fi

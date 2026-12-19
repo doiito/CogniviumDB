@@ -8,9 +8,9 @@
 [![Star on GitHub](https://img.shields.io/github/stars/doiito/CogniviumDB?style=flat)](https://github.com/doiito/CogniviumDB)
 [![Rust](https://img.shields.io/badge/Rust-1.98.1-orange.svg)](https://www.rust-lang.org/)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
-[![Status](https://img.shields.io/badge/status-Production%20Preview-yellow.svg)](docs/REQUIREMENTS_TRACEABILITY.md)
-[![API](https://img.shields.io/badge/API-HTTP%2FJSON%20%2B%20gRPC-green.svg)](docs/openapi.yaml)
-[![MCP](https://img.shields.io/badge/MCP-stdio-purple.svg)](docs/MCP_SERVER.md)
+![Status](https://img.shields.io/badge/status-Production%20Preview-yellow.svg)
+![API](https://img.shields.io/badge/API-HTTP%2FJSON%20%2B%20gRPC-green.svg)
+![MCP](https://img.shields.io/badge/MCP-stdio-purple.svg)
 
 [**简体中文**](README.md) · [**English**](README.en.md) · [**日本語**](README.ja.md) · [**Changelog**](CHANGELOG.md)
 
@@ -131,7 +131,7 @@ Built-in tenant isolation, policy and field/object controls, TLS 1.3/mTLS, SPIFF
 | **Knowledge semantics** | Claim / Evidence / Provenance / Contradiction / bitemporality / Agent Memory / JSON-LD | Defines what counts as a fact, how it evolves, and how it is explained |
 | **Storage kernel** | Segmented WAL, Columnar MVCC, Delta Runs, Manifest, Checkpoint, Backup, Replica Seed, encrypted instances | Persistence, recovery, snapshots, space reclamation, and replica management |
 | **Retrieval and graphs** | BM25, exact and ANN vector search, quantization and reranking, learned sparse, CSR/CSC Claim graph, graph analytics, GraphRAG | Multi-channel candidate recall and re-validation under shared budgets, authorization, and snapshots |
-| **Interfaces and tooling** | HTTP/JSON v1 ([`docs/openapi.yaml`](docs/openapi.yaml)), gRPC `QueryService.StreamPages`, `cognivium-mcp`, five SDKs, embedded API, and C ABI | Consistent contracts for agents, applications, and services |
+| **Interfaces and tooling** | HTTP/JSON v1, gRPC `QueryService.StreamPages`, `cognivium-mcp`, five SDKs, embedded API, and C ABI | Consistent contracts for agents, applications, and services |
 | **Governance and observability** | Tenancy and policy, TLS/mTLS/OIDC, audit, `/metrics`, retained-memory parent pool, I/O governor | Makes real deployments manageable, controllable, and observable |
 
 Core invariants:
@@ -148,7 +148,7 @@ Core invariants:
 
 **Current stage: Production Preview—not GA and not a turnkey certified production release.**
 
-The table below summarizes each area. Detailed per-item status, evidence, and remaining gates live in the latest requirements traceability matrix in the development repository; [`docs/REQUIREMENTS_TRACEABILITY.md`](docs/REQUIREMENTS_TRACEABILITY.md) in this public repository may be a historical snapshot.
+The table summarizes the capabilities and limits of the public version.
 
 | Area | Status | Notes |
 |---|---|---|
@@ -172,7 +172,7 @@ The table below summarizes each area. Detailed per-item status, evidence, and re
 
 ### Performance and test records
 
-Raw test data and reports stay local. See the [performance notes](docs/PERFORMANCE.md) for results, conditions and limits.
+[Download the sanitized performance reports and test records](docs/performance-reports-and-evidence.tar.gz). Extract the archive to inspect JSON and CSV metrics under `docs/performance-reports/` and `docs/evidence/`. Local paths, original text and identities are withheld. Historical hashes refer to the original inputs and cannot validate the sanitized files.
 
 ### Major open gates
 
@@ -190,7 +190,7 @@ Raw test data and reports stay local. See the [performance notes](docs/PERFORMAN
 - No distributed sharding, consensus, automatic failover, or multi-node multi-writer today (static single-process multi-database mode supports up to 32 private catalogs, each with its own listener/config).
 - Memory governance covers many critical owners but is **not a hard cap on total process RSS**; some temporary collections, socket/TLS buffers, and client buffers may still sit outside the parent pool.
 - Conservative defaults: Raw page codec, exact vector oracle, point-filter off by default, advanced persistent indexes require explicit build/activate, and offline learned-sparse models are off by default.
-- Physical media, real-model quality/tail latency, performance SLAs, and long-term stability still require independent verification. See [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md).
+- Physical media, model quality, tail latency, performance SLAs and long-term stability still require independent verification.
 
 ---
 
@@ -259,7 +259,7 @@ cargo run --release --bin cogniviumd -- backup --data-dir ./data --output ./back
 cargo run --release --bin cogniviumd -- verify-backup --directory ./backups/snapshot-1
 ```
 
-`verify-backup` only inspects the manifest and files read-only without opening the database; a restore drill should still run normal `verify` and business checks in a fresh recovery directory. See [`docs/OPERATIONS.md`](docs/OPERATIONS.md) for full commands and configuration.
+`verify-backup` only inspects the manifest and files read-only without opening the database; a restore drill should still run normal `verify` and business checks in a fresh recovery directory.
 
 ### 4. Use MCP over stdio
 
@@ -272,16 +272,31 @@ export COGNIVIUM_API_TOKEN='replace-with-a-scoped-token'
   --allow-insecure-loopback
 ```
 
-All default tools are read-only. Write, governance, and Retention management tools must be enabled through an explicit `--tools` allowlist; write operations require a stable caller-generated `idempotency_key` according to their contracts (some read-only management tools do not accept idempotency keys). In production use HTTPS and explicit CA/mTLS material, and do not pass `--allow-insecure-loopback`. See [`docs/MCP_SERVER.md`](docs/MCP_SERVER.md).
+All default tools are read-only. Write, governance, and Retention management tools must be enabled through an explicit `--tools` allowlist; write operations require a stable caller-generated `idempotency_key` according to their contracts (some read-only management tools do not accept idempotency keys). In production use HTTPS and explicit CA/mTLS material, and do not pass `--allow-insecure-loopback`.
 
-### 5. Container evaluation
+### 5. Run with Docker
+
+[GitHub Releases](https://github.com/doiito/CogniviumDB/releases) provides Linux x64 and ARM64 archives and `SHA256SUMS`. Download both archives and verify them with `sha256sum -c SHA256SUMS`. Docker selects the host architecture automatically. This example uses Docker Engine on Linux, OpenSSL, curl and a free port 8080.
 
 ```bash
-# Local container evaluation (see compose.yaml)
-COGNIVIUM_API_KEYS='demo-key=tenant-a' docker compose up --build
+export COGNIVIUM_TOKEN="$(openssl rand -hex 32)"
+export COGNIVIUM_API_KEYS="${COGNIVIUM_TOKEN}=tenant-a"
+image=ghcr.io/doiito/cogniviumdb:v0.1.0-preview.1
+docker pull "$image"
+docker run -d --name cogniviumdb --network host \
+  --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+  --tmpfs /tmp:size=64m,mode=1777 \
+  -e COGNIVIUM_API_KEYS \
+  --mount type=volume,source=cognivium-data,target=/var/lib/cognivium \
+  "$image"
+curl --fail --retry 10 --retry-connrefused --retry-delay 1 http://localhost:8080/health/ready
 ```
 
-The public repository provides a single binary, a non-root container image ([`Dockerfile`](Dockerfile)), [`compose.yaml`](compose.yaml), and a systemd unit ([`deploy/cogniviumdb.service`](deploy/cogniviumdb.service)) for local evaluation. Production deployments still need TLS/mTLS, key files, and an independent data directory configured per [`docs/OPERATIONS.md`](docs/OPERATIONS.md).
+Once ready, use `-H "Authorization: Bearer $COGNIVIUM_TOKEN"` in the ingestion and retrieval examples above. Check startup with `docker logs cogniviumdb`. Run `docker stop cogniviumdb && docker rm cogniviumdb` to remove the container. Reuse the `cognivium-data` volume and the same key on the next run.
+
+For an independent [Compose deployment](compose.yaml), keep the key environment variables and run `docker compose up -d` from the repository root. Stop it with `docker compose down`. Run one example at a time because both use the same port. Compose tracks the `preview` tag. Pin a version or digest for deployment.
+
+The [image](Dockerfile) runs as UID 10001. Host networking keeps the default listener on loopback. For remote clients or bridge networking, mount TLS configuration and certificates, then set `COGNIVIUM_TLS_CONFIG_FILE` and `COGNIVIUM_LISTEN`. In production, replace inline keys with a read-only `COGNIVIUM_API_KEYS_FILE` and give each instance a private volume.
 
 ---
 
@@ -317,16 +332,9 @@ The directions below are based on the repository's current state and on the deve
 | Document | Contents |
 |---|---|
 | [`CHANGELOG.md`](CHANGELOG.md) | Historical status, verification, and release-tracking log preserved from the original README |
-| [`docs/REQUIREMENTS_TRACEABILITY.md`](docs/REQUIREMENTS_TRACEABILITY.md) | Historical requirements-tracking snapshot in this public repository; latest status lives in the development repository |
-| [`docs/ASSESSMENT.md`](docs/ASSESSMENT.md) | Historical Preview acceptance-boundary and incomplete-items assessment snapshot in this public repository |
-| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) / [`docs/DESIGN.md`](docs/DESIGN.md) | Architecture, invariants, component boundaries, and ports-and-adapters rules |
-| [`docs/OPERATIONS.md`](docs/OPERATIONS.md) | Start/stop, key/certificate/policy files, recovery, replication, and operational limits |
-| [`docs/TESTING.md`](docs/TESTING.md) | Test tiers, gate commands, cross-architecture and performance/fault verification rules |
-| [`docs/MCP_SERVER.md`](docs/MCP_SERVER.md) | MCP tools, resources, TLS/mTLS, and private approval flows |
+| [`docs/performance-reports-and-evidence.tar.gz`](docs/performance-reports-and-evidence.tar.gz) | Sanitized performance and test records |
 | [`sdk/README.md`](sdk/README.md) | Five-language SDK guide, TLS fields, and protocol contracts |
-| [`docs/openapi.yaml`](docs/openapi.yaml) | HTTP/JSON v1 OpenAPI description |
 | [`proto/cognivium/query/v1/query.proto`](proto/cognivium/query/v1/query.proto) | gRPC streaming query contract |
-| [`docs/adr/`](docs/adr/) | Architecture decision records and design rationale (1,058 in the development repository; a subset is retained here) |
 
 The development repository also contains `docs/SQL_AND_ORDINARY_OPERATIONS.md`, `docs/PRODUCTION_COMPLETION_PLAN.md`, and `proposal/`; these documents are not part of the public source export.
 
@@ -339,7 +347,7 @@ CogniviumDB is still in preview; real-world trial feedback, cross-platform verif
 - **Try it and report issues**: file reproducible issues with the commit, OS/architecture, commands and config, expected vs. actual behavior, and a minimal reproducer. Do not include real secrets or customer data.
 - **Contribute code or docs**: read [`CONTRIBUTING.md`](CONTRIBUTING.md) first. Changes to storage formats, APIs, authorization, or time semantics require an ADR, compatibility notes, and recovery tests; run the relevant gates and `./scripts/verify.sh` before submitting.
 - **Performance changes**: include a correctness diff, data scale, latency quantiles, and hardware/media details. Shared-host or virtual-disk results must not be presented as physical-HDD or native-ARM64 conclusions.
-- **Help close Partial items**: pick an open gate or Partial item from [`docs/REQUIREMENTS_TRACEABILITY.md`](docs/REQUIREMENTS_TRACEABILITY.md). Documentation, examples, translations, SDK tests, and physical HDD / ARM64 / long-soak verification are all welcome.
+- **Help close Partial items** by contributing physical HDD, ARM64, long-running tests, SDK examples, translations or documentation.
 - **Security disclosure**: do not disclose vulnerabilities in public issues. Follow [`SECURITY.md`](SECURITY.md) and report reproduction steps, affected versions, and suggested fixes privately through GitHub Security Advisories.
 - **Support the project**: if it helps your agent/RAG or auditable knowledge-base work, star the repository, share it with colleagues, run verification on real hardware, or open issues and design discussions to help close the Preview gates one by one.
 

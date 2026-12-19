@@ -8,9 +8,9 @@
 [![Star on GitHub](https://img.shields.io/github/stars/doiito/CogniviumDB?style=flat)](https://github.com/doiito/CogniviumDB)
 [![Rust](https://img.shields.io/badge/Rust-1.98.1-orange.svg)](https://www.rust-lang.org/)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
-[![Status](https://img.shields.io/badge/status-Production%20Preview-yellow.svg)](docs/REQUIREMENTS_TRACEABILITY.md)
-[![API](https://img.shields.io/badge/API-HTTP%2FJSON%20%2B%20gRPC-green.svg)](docs/openapi.yaml)
-[![MCP](https://img.shields.io/badge/MCP-stdio-purple.svg)](docs/MCP_SERVER.md)
+![Status](https://img.shields.io/badge/status-Production%20Preview-yellow.svg)
+![API](https://img.shields.io/badge/API-HTTP%2FJSON%20%2B%20gRPC-green.svg)
+![MCP](https://img.shields.io/badge/MCP-stdio-purple.svg)
 
 [**简体中文**](README.md) · [**English**](README.en.md) · [**日本語**](README.ja.md) · [**更新日志**](CHANGELOG.md)
 
@@ -131,7 +131,7 @@ CogniviumDB 的回答是：**把知识建模为带证据的 Claim，把变化记
 | **知识语义** | Claim / Evidence / Provenance / Contradiction / 双时态 / Agent Memory / JSON-LD | 定义“什么算事实、如何演进、如何解释” |
 | **存储内核** | 分段 WAL、Columnar MVCC、Delta Run、Manifest、Checkpoint、Backup、Replica Seed、加密实例 | 持久化、恢复、快照、空间回收与副本管理 |
 | **检索与图** | BM25、向量精确与 ANN、量化重排、学习稀疏、CSR/CSC Claim 图、图分析、GraphRAG | 在统一预算、权限与快照下完成多路候选召回与复核 |
-| **接口与工具** | HTTP/JSON v1（[`docs/openapi.yaml`](docs/openapi.yaml)）、gRPC `QueryService.StreamPages`、`cognivium-mcp`、五语言 SDK、嵌入式与 C ABI | 让 Agent、应用与服务以一致契约接入 |
+| **接口与工具** | HTTP/JSON v1、gRPC `QueryService.StreamPages`、`cognivium-mcp`、五语言 SDK、嵌入式与 C ABI | 让 Agent、应用与服务以一致契约接入 |
 | **治理与可观测** | 租户与策略、TLS/mTLS/OIDC、审计、指标 `/metrics`、retained-memory 父池与 I/O governor | 让系统在真实部署中可管、可控、可追踪 |
 
 核心不变量：
@@ -148,7 +148,7 @@ CogniviumDB 的回答是：**把知识建模为带证据的 Claim，把变化记
 
 **当前阶段：Production Preview，不是 GA，也不是开箱即用的生产认证版本。**
 
-下表概括各领域状态；逐项状态、证据与剩余门禁以开发仓库的最新需求追踪矩阵为准，公开仓库中的 [`docs/REQUIREMENTS_TRACEABILITY.md`](docs/REQUIREMENTS_TRACEABILITY.md) 可能为历史快照。
+下表概括公开版本的功能状态和已知限制。
 
 | 领域 | 状态 | 说明 |
 |---|---|---|
@@ -172,7 +172,7 @@ CogniviumDB 的回答是：**把知识建模为带证据的 Claim，把变化记
 
 ### 性能与测试记录
 
-原始测试数据和报告保留在本地。公开的性能结论、适用环境和限制见 [性能说明](docs/PERFORMANCE.md)。
+[下载脱敏后的性能报告和测试记录](docs/performance-reports-and-evidence.tar.gz)。解压后可在 `docs/performance-reports/` 和 `docs/evidence/` 中查看指标。公开副本只含 JSON 和 CSV，已隐去本机路径、原始文本和身份信息。记录中的历史摘要对应原始输入，不能用来验证脱敏后的文件。
 
 ### 尚未关闭的主要门禁
 
@@ -190,7 +190,7 @@ CogniviumDB 的回答是：**把知识建模为带证据的 Claim，把变化记
 - 当前不提供分布式分片、共识、自动 failover 或跨节点多写（静态单进程多库最多 32 个私有 catalog，且每个库独立监听器/配置）。
 - 内存治理覆盖许多关键 owner，但**不等于完整进程 RSS 硬上限**；部分临时集合、socket/TLS 与客户端缓冲仍可能位于父池之外。
 - 默认保守配置：Raw 页编码、精确向量 oracle、点查过滤默认关闭、高级持久索引需显式 build/activate、学习稀疏离线模型默认关闭。
-- 物理介质、真实模型质量/尾延迟、性能 SLA 与长期稳定性仍需独立验证；详见 [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md)。
+- 物理介质、真实模型质量与尾延迟、性能 SLA 和长期稳定性仍需独立验证。
 
 ---
 
@@ -259,7 +259,7 @@ cargo run --release --bin cogniviumd -- backup --data-dir ./data --output ./back
 cargo run --release --bin cogniviumd -- verify-backup --directory ./backups/snapshot-1
 ```
 
-`verify-backup` 只读核对清单与文件，不打开数据库；恢复演练仍需在新目录执行常规 `verify` 与业务核对。完整命令与配置见 [`docs/OPERATIONS.md`](docs/OPERATIONS.md)。
+`verify-backup` 只读核对清单与文件，不打开数据库；恢复演练仍需在新目录执行常规 `verify` 与业务核对。
 
 ### 4. 使用 MCP（stdio）
 
@@ -272,16 +272,31 @@ export COGNIVIUM_API_TOKEN='replace-with-a-scoped-token'
   --allow-insecure-loopback
 ```
 
-默认工具全部只读；写工具与治理/Retention 管理工具必须通过 `--tools` 显式 allowlist 启用，写操作按各自契约携带调用方生成的稳定 `idempotency_key`（部分只读管理工具不接受幂等键）。生产环境使用 HTTPS、显式 CA/mTLS 材料，不要传 `--allow-insecure-loopback`。详见 [`docs/MCP_SERVER.md`](docs/MCP_SERVER.md)。
+默认工具全部只读；写工具与治理/Retention 管理工具必须通过 `--tools` 显式 allowlist 启用，写操作按各自契约携带调用方生成的稳定 `idempotency_key`（部分只读管理工具不接受幂等键）。生产环境使用 HTTPS、显式 CA/mTLS 材料，不要传 `--allow-insecure-loopback`。
 
-### 5. 容器评估
+### 5. 通过 Docker 运行
+
+[GitHub Releases](https://github.com/doiito/CogniviumDB/releases) 提供 Linux x64 和 ARM64 的服务程序与 `SHA256SUMS`。下载两份压缩包和校验文件后，运行 `sha256sum -c SHA256SUMS`。使用 Docker 时会自动选择主机架构。以下示例适用于 Linux Docker Engine，需要 OpenSSL 和 curl。端口 8080 应保持空闲。
 
 ```bash
-# 本地容器评估（Compose 配置见 compose.yaml）
-COGNIVIUM_API_KEYS='demo-key=tenant-a' docker compose up --build
+export COGNIVIUM_TOKEN="$(openssl rand -hex 32)"
+export COGNIVIUM_API_KEYS="${COGNIVIUM_TOKEN}=tenant-a"
+image=ghcr.io/doiito/cogniviumdb:v0.1.0-preview.1
+docker pull "$image"
+docker run -d --name cogniviumdb --network host \
+  --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+  --tmpfs /tmp:size=64m,mode=1777 \
+  -e COGNIVIUM_API_KEYS \
+  --mount type=volume,source=cognivium-data,target=/var/lib/cognivium \
+  "$image"
+curl --fail --retry 10 --retry-connrefused --retry-delay 1 http://localhost:8080/health/ready
 ```
 
-公开仓库提供单二进制、非 root 容器镜像（[`Dockerfile`](Dockerfile)）、[`compose.yaml`](compose.yaml) 与 systemd 单元（[`deploy/cogniviumdb.service`](deploy/cogniviumdb.service)）供本地评估；生产环境仍需按 [`docs/OPERATIONS.md`](docs/OPERATIONS.md) 配置 TLS/mTLS、密钥文件与独立数据目录。
+就绪后，在上面的写入和检索示例中将授权请求头改为 `-H "Authorization: Bearer $COGNIVIUM_TOKEN"`。使用 `docker logs cogniviumdb` 查看启动情况。运行 `docker stop cogniviumdb && docker rm cogniviumdb` 可移除容器，数据保留在 `cognivium-data` 卷。重新运行时复用该卷和原密钥。
+
+也可在仓库根目录保留上述密钥环境变量，用 `docker compose up -d` 和 `docker compose down` 管理[独立的 Compose 实例](compose.yaml)。两种方式使用同一端口，一次启动一个。Compose 跟随 `preview` 标签，正式部署建议固定版本或镜像摘要。
+
+镜像以 UID 10001 运行。示例使用主机网络，服务按默认设置只监听本机回环地址。跨主机访问或使用桥接网络时，需要挂载 TLS 配置和证书，并设置 `COGNIVIUM_TLS_CONFIG_FILE` 与 `COGNIVIUM_LISTEN`。生产环境请改用只读的 `COGNIVIUM_API_KEYS_FILE`，移除密钥环境变量，并为每个实例准备独立数据卷。
 
 ---
 
@@ -317,16 +332,9 @@ COGNIVIUM_API_KEYS='demo-key=tenant-a' docker compose up --build
 | 文档 | 内容 |
 |---|---|
 | [`CHANGELOG.md`](CHANGELOG.md) | 原 README 迁移保留的历史状态、验证与发布追踪记录 |
-| [`docs/REQUIREMENTS_TRACEABILITY.md`](docs/REQUIREMENTS_TRACEABILITY.md) | 公开仓库内的历史需求追踪快照；最新状态以开发仓库为准 |
-| [`docs/ASSESSMENT.md`](docs/ASSESSMENT.md) | 公开仓库内的 Preview 验收边界与未完成项历史评估快照 |
-| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) / [`docs/DESIGN.md`](docs/DESIGN.md) | 架构、不变量、组件边界与端口适配器规则 |
-| [`docs/OPERATIONS.md`](docs/OPERATIONS.md) | 启停、密钥/证书/策略文件、恢复、复制与运维限制 |
-| [`docs/TESTING.md`](docs/TESTING.md) | 测试层级、门禁命令、交叉架构与性能/故障验证规则 |
-| [`docs/MCP_SERVER.md`](docs/MCP_SERVER.md) | MCP 工具、资源、TLS/mTLS 与私有审批 |
+| [`docs/performance-reports-and-evidence.tar.gz`](docs/performance-reports-and-evidence.tar.gz) | 脱敏的性能报告和测试记录 |
 | [`sdk/README.md`](sdk/README.md) | 五语言 SDK 指南、TLS 字段与协议契约 |
-| [`docs/openapi.yaml`](docs/openapi.yaml) | HTTP/JSON v1 OpenAPI 描述 |
 | [`proto/cognivium/query/v1/query.proto`](proto/cognivium/query/v1/query.proto) | gRPC 流式查询契约 |
-| [`docs/adr/`](docs/adr/) | 架构决策记录与设计依据（开发仓库累计 1,058 篇，公开仓库保留部分） |
 
 开发仓库还包含 `docs/SQL_AND_ORDINARY_OPERATIONS.md`、`docs/PRODUCTION_COMPLETION_PLAN.md` 与 `proposal/` 等完整文档；公开源码导出不包含这些文档。
 
@@ -339,7 +347,7 @@ CogniviumDB 仍在预览阶段，真实的试用反馈、跨平台验证与高�
 - **试用与报告问题**：提交可复现的 issue，包含提交版本、操作系统/架构、命令与配置、预期与实际结果、最小复现数据；请勿附带真实密钥或客户数据。
 - **贡献代码或文档**：先阅读 [`CONTRIBUTING.md`](CONTRIBUTING.md)。涉及存储格式、API、鉴权或时间语义的变更必须附 ADR、兼容性说明与恢复测试；提交前运行相关门禁与 `./scripts/verify.sh`。
 - **性能改动**：必须提供正确性差分、数据规模、延迟分位数与硬件/介质说明；不能用共享宿主或虚拟盘结果冒充物理 HDD/原生 ARM64 结论。
-- **补齐 Partial 项**：可从 [`docs/REQUIREMENTS_TRACEABILITY.md`](docs/REQUIREMENTS_TRACEABILITY.md) 中选择开放门禁或 Partial 条目；也欢迎补充物理 HDD、ARM64、长稳、SDK 示例、翻译与文档。
+- **补齐 Partial 项**。欢迎补充物理 HDD、ARM64、长时间运行、SDK 示例、翻译与文档方面的验证。
 - **安全披露**：请勿在公开 issue 中披露漏洞；按 [`SECURITY.md`](SECURITY.md) 通过 GitHub Security Advisories 私密报告复现步骤、影响版本与建议修复。
 - **支持项目**：如果它对你的 Agent/RAG 或可审计知识库场景有帮助，欢迎 Star、分享给同事、在真实硬件上参与验证，或提交 issue 与设计讨论帮助项目把 Preview 门禁逐项关闭。
 

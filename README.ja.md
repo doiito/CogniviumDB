@@ -8,9 +8,9 @@
 [![Star on GitHub](https://img.shields.io/github/stars/doiito/CogniviumDB?style=flat)](https://github.com/doiito/CogniviumDB)
 [![Rust](https://img.shields.io/badge/Rust-1.98.1-orange.svg)](https://www.rust-lang.org/)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
-[![Status](https://img.shields.io/badge/status-Production%20Preview-yellow.svg)](docs/REQUIREMENTS_TRACEABILITY.md)
-[![API](https://img.shields.io/badge/API-HTTP%2FJSON%20%2B%20gRPC-green.svg)](docs/openapi.yaml)
-[![MCP](https://img.shields.io/badge/MCP-stdio-purple.svg)](docs/MCP_SERVER.md)
+![Status](https://img.shields.io/badge/status-Production%20Preview-yellow.svg)
+![API](https://img.shields.io/badge/API-HTTP%2FJSON%20%2B%20gRPC-green.svg)
+![MCP](https://img.shields.io/badge/MCP-stdio-purple.svg)
 
 [**简体中文**](README.md) · [**English**](README.en.md) · [**日本語**](README.ja.md) · [**変更履歴**](CHANGELOG.md)
 
@@ -131,7 +131,7 @@ Working / Episodic / Procedural / Reflective メモリ、TTL、イベント時�
 | **知識意味論** | Claim / Evidence / Provenance / Contradiction / 双時間 / Agent Memory / JSON-LD | 何を事実とみなし、どう進化し、どう説明するかを定義 |
 | **ストレージカーネル** | セグメント WAL、列指向 MVCC、Delta Run、Manifest、Checkpoint、Backup、Replica Seed、暗号化インスタンス | 永続化、復旧、スナップショット、領域回収、レプリカ管理 |
 | **検索とグラフ** | BM25、ベクトル正確検索と ANN、量子化・リランキング、学習スパース、CSR/CSC Claim グラフ、グラフ分析、GraphRAG | 共通予算・認可・スナップショットの下で複数経路の候補想起と再検証 |
-| **インターフェースとツール** | HTTP/JSON v1（[`docs/openapi.yaml`](docs/openapi.yaml)）、gRPC `QueryService.StreamPages`、`cognivium-mcp`、5 言語 SDK、組み込み API、C ABI | エージェント、アプリ、サービスに一貫した契約を提供 |
+| **インターフェースとツール** | HTTP/JSON v1、gRPC `QueryService.StreamPages`、`cognivium-mcp`、5 言語 SDK、組み込み API、C ABI | エージェント、アプリ、サービスに一貫した契約を提供 |
 | **ガバナンスと可観測性** | テナントとポリシー、TLS/mTLS/OIDC、監査、`/metrics`、retained-memory 親プール、I/O governor | 実運用で管理可能・制御可能・追跡可能にする |
 
 中核不変条件：
@@ -148,7 +148,7 @@ Working / Episodic / Procedural / Reflective メモリ、TTL、イベント時�
 
 **現在の段階：Production Preview。GA ではなく、すぐに本番認証済みとして使えるリリースでもありません。**
 
-下表は領域ごとの概要です。項目ごとの状態、証拠、残るゲートは開発リポジトリの最新の要件追跡マトリクスを基準にしてください。この公開リポジトリの [`docs/REQUIREMENTS_TRACEABILITY.md`](docs/REQUIREMENTS_TRACEABILITY.md) は履歴スナップショットである場合があります。
+以下の表は公開版の機能と制約をまとめたものです。
 
 | 領域 | 状態 | 説明 |
 |---|---|---|
@@ -172,7 +172,7 @@ Working / Episodic / Procedural / Reflective メモリ、TTL、イベント時�
 
 ### 性能とテストの記録
 
-生のテストデータと報告書はローカルに保管しています。測定結果と条件は[性能資料](docs/PERFORMANCE.md)を参照してください。
+[匿名化済みの性能レポートとテスト記録](docs/performance-reports-and-evidence.tar.gz)を展開すると、`docs/performance-reports/` と `docs/evidence/` に JSON と CSV の測定結果が入っています。ローカルパス、原文、個人情報は除去済みです。過去のハッシュは元の入力に対するもので、匿名化したファイルの検証には使えません。
 
 ### 主な未クローズゲート
 
@@ -190,7 +190,7 @@ Working / Episodic / Procedural / Reflective メモリ、TTL、イベント時�
 - 現在、分散シャーディング、合意形成、自動フェイルオーバー、マルチノード多書き込みはありません（静的単一プロセスマルチ DB は最大 32 のプライベートカタログをサポートし、各 DB に独立したリスナー/設定を持ちます）。
 - メモリガバナンスは多くの重要 owner をカバーしますが、**プロセス全体の RSS のハード上限ではありません**。一部の一時コレクション、socket/TLS バッファ、クライアントバッファは親プール外に残る可能性があります。
 - 保守的な既定値：Raw ページコーデック、正確なベクトル oracle、ポイントフィルタは既定オフ、高度な永続インデックスは明示的 build/activate が必要、オフライン学習スパースモデルは既定オフ。
-- 物理メディア、実モデル品質/テールレイテンシ、性能 SLA、長期安定性は独立した検証が必要です。[`docs/PERFORMANCE.md`](docs/PERFORMANCE.md)。
+- 物理メディア、モデル品質、テール遅延、性能 SLA、長期安定性には個別の検証が必要です。
 
 ---
 
@@ -259,7 +259,7 @@ cargo run --release --bin cogniviumd -- backup --data-dir ./data --output ./back
 cargo run --release --bin cogniviumd -- verify-backup --directory ./backups/snapshot-1
 ```
 
-`verify-backup` はデータベースを開かず、マニフェストとファイルを読み取り専用で確認します。復元訓練では新しい復元ディレクトリで通常の `verify` と業務チェックを実行してください。完全なコマンドと設定は [`docs/OPERATIONS.md`](docs/OPERATIONS.md) を参照してください。
+`verify-backup` はデータベースを開かず、マニフェストとファイルを読み取り専用で確認します。復元訓練では新しい復元ディレクトリで通常の `verify` と業務チェックを実行してください。
 
 ### 4. MCP（stdio）の使用
 
@@ -272,16 +272,31 @@ export COGNIVIUM_API_TOKEN='replace-with-a-scoped-token'
   --allow-insecure-loopback
 ```
 
-既定ツールはすべて読み取り専用です。書き込みツール、ガバナンス/Retention 管理ツールは `--tools` による明示的な allowlist 有効化が必要です。書き込み操作は契約に従い呼び出し側が生成した安定した `idempotency_key` を伴います（一部の読み取り専用管理ツールは冪等キーを受け付けません）。本番では HTTPS と明示的な CA/mTLS マテリアルを使用し、`--allow-insecure-loopback` を渡さないでください。詳細は [`docs/MCP_SERVER.md`](docs/MCP_SERVER.md) を参照してください。
+既定ツールはすべて読み取り専用です。書き込みツール、ガバナンス/Retention 管理ツールは `--tools` による明示的な allowlist 有効化が必要です。書き込み操作は契約に従い呼び出し側が生成した安定した `idempotency_key` を伴います（一部の読み取り専用管理ツールは冪等キーを受け付けません）。本番では HTTPS と明示的な CA/mTLS マテリアルを使用し、`--allow-insecure-loopback` を渡さないでください。
 
-### 5. コンテナ評価
+### 5. Docker で起動する
+
+[GitHub Releases](https://github.com/doiito/CogniviumDB/releases) から Linux x64 版と ARM64 版および `SHA256SUMS` を取得し、`sha256sum -c SHA256SUMS` で検証できます。Docker はホストのアーキテクチャを自動選択します。以下の例では Linux の Docker Engine、OpenSSL、curl と空きポート 8080 が必要です。
 
 ```bash
-# ローカルコンテナ評価（compose.yaml を参照）
-COGNIVIUM_API_KEYS='demo-key=tenant-a' docker compose up --build
+export COGNIVIUM_TOKEN="$(openssl rand -hex 32)"
+export COGNIVIUM_API_KEYS="${COGNIVIUM_TOKEN}=tenant-a"
+image=ghcr.io/doiito/cogniviumdb:v0.1.0-preview.1
+docker pull "$image"
+docker run -d --name cogniviumdb --network host \
+  --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+  --tmpfs /tmp:size=64m,mode=1777 \
+  -e COGNIVIUM_API_KEYS \
+  --mount type=volume,source=cognivium-data,target=/var/lib/cognivium \
+  "$image"
+curl --fail --retry 10 --retry-connrefused --retry-delay 1 http://localhost:8080/health/ready
 ```
 
-公開リポジトリは単一バイナリ、非 root コンテナイメージ（[`Dockerfile`](Dockerfile)）、[`compose.yaml`](compose.yaml)、systemd ユニット（[`deploy/cogniviumdb.service`](deploy/cogniviumdb.service)）をローカル評価用に提供します。本番環境では引き続き [`docs/OPERATIONS.md`](docs/OPERATIONS.md) に従い TLS/mTLS、鍵ファイル、専用データディレクトリを設定してください。
+起動後は上記の書き込みと検索の例で `-H "Authorization: Bearer $COGNIVIUM_TOKEN"` を指定します。`docker logs cogniviumdb` でログを確認できます。`docker stop cogniviumdb && docker rm cogniviumdb` でコンテナを削除してもデータは `cognivium-data` ボリュームに残ります。次回も同じボリュームと鍵を使用してください。
+
+[Compose](compose.yaml) を使う場合は上記の鍵を環境変数に設定し、リポジトリのルートで `docker compose up -d` を実行します。停止には `docker compose down` を使います。Compose は独立したボリュームを使いますが、ポートが重なるので同時には起動できません。Compose のタグは `preview` です。運用時にはバージョンまたはダイジェストを固定してください。
+
+[イメージ](Dockerfile) は UID 10001 で実行します。ホストネットワークを使い、既定ではループバックだけで待ち受けます。外部接続やブリッジネットワークには TLS 設定と証明書をマウントし、`COGNIVIUM_TLS_CONFIG_FILE` と `COGNIVIUM_LISTEN` を設定します。本番では環境変数の鍵を読み取り専用の `COGNIVIUM_API_KEYS_FILE` に切り替え、インスタンスごとに専用のボリュームを用意してください。
 
 ---
 
@@ -317,16 +332,9 @@ COGNIVIUM_API_KEYS='demo-key=tenant-a' docker compose up --build
 | ドキュメント | 内容 |
 |---|---|
 | [`CHANGELOG.md`](CHANGELOG.md) | 元の README から移した履歴状態・検証・リリース追跡記録 |
-| [`docs/REQUIREMENTS_TRACEABILITY.md`](docs/REQUIREMENTS_TRACEABILITY.md) | この公開リポジトリ内の履歴要件追跡スナップショット。最新状態は開発リポジトリ |
-| [`docs/ASSESSMENT.md`](docs/ASSESSMENT.md) | この公開リポジトリ内の Preview 受け入れ境界と未完了項目の履歴評価スナップショット |
-| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) / [`docs/DESIGN.md`](docs/DESIGN.md) | アーキテクチャ、不変条件、コンポーネント境界、ポート&アダプタ規則 |
-| [`docs/OPERATIONS.md`](docs/OPERATIONS.md) | 起動/停止、鍵/証明書/ポリシーファイル、復旧、レプリケーション、運用上限 |
-| [`docs/TESTING.md`](docs/TESTING.md) | テスト階層、ゲートコマンド、クロスアーキテクチャ、性能/障害検証規則 |
-| [`docs/MCP_SERVER.md`](docs/MCP_SERVER.md) | MCP ツール、リソース、TLS/mTLS、プライベート承認 |
+| [`docs/performance-reports-and-evidence.tar.gz`](docs/performance-reports-and-evidence.tar.gz) | 匿名化済みの性能レポートとテスト記録 |
 | [`sdk/README.md`](sdk/README.md) | 5 言語 SDK ガイド、TLS フィールド、プロトコル契約 |
-| [`docs/openapi.yaml`](docs/openapi.yaml) | HTTP/JSON v1 OpenAPI 記述 |
 | [`proto/cognivium/query/v1/query.proto`](proto/cognivium/query/v1/query.proto) | gRPC ストリーミングクエリ契約 |
-| [`docs/adr/`](docs/adr/) | アーキテクチャ決定記録と設計根拠（開発リポジトリに 1,058 件、公開リポジトリは一部を保持） |
 
 開発リポジトリには `docs/SQL_AND_ORDINARY_OPERATIONS.md`、`docs/PRODUCTION_COMPLETION_PLAN.md`、`proposal/` も含まれますが、公開ソースエクスポートには含まれません。
 
@@ -339,7 +347,7 @@ CogniviumDB はまだプレビュー段階であり、実際の試用フィー�
 - **試用と問題報告**：コミット、OS/アーキテクチャ、コマンドと設定、期待結果と実際の結果、最小再現を含む再現可能な issue を提出してください。実際の秘密情報や顧客データを含めないでください。
 - **コードやドキュメントへの貢献**：まず [`CONTRIBUTING.md`](CONTRIBUTING.md) を読んでください。ストレージ形式、API、認可、時間意味論の変更には ADR、互換性説明、復旧テストが必要です。提出前に関連ゲートと `./scripts/verify.sh` を実行してください。
 - **性能変更**：正しさの差分、データ規模、レイテンシ分位点、ハードウェア/メディア情報を提示してください。共有ホストや仮想ディスクの結果を物理 HDD/ネイティブ ARM64 の結論として扱わないでください。
-- **Partial 項目の解消**：[`docs/REQUIREMENTS_TRACEABILITY.md`](docs/REQUIREMENTS_TRACEABILITY.md) から未クローズゲートや Partial 項目を選んでください。物理 HDD、ARM64、長期ソーク、SDK サンプル、翻訳、ドキュメントの貢献も歓迎します。
+- **Partial 項目への貢献**。実機 HDD、ARM64、長期運用、SDK の例、翻訳、ドキュメントの検証を歓迎します。
 - **セキュリティ開示**：公開 issue で脆弱性を開示しないでください。[`SECURITY.md`](SECURITY.md) に従い、GitHub Security Advisories の非公開窓口から再現手順、影響バージョン、修正案を報告してください。
 - **プロジェクト支援**：エージェント/RAG や監査可能なナレッジベースの用途に役立つ場合、スター、同僚への共有、実ハードウェアでの検証、issue や設計議論を通じた Preview ゲートの解消への協力をお願いします。
 
