@@ -34,7 +34,7 @@ NETWORK_TESTS = {
 
 def inspect(name: bytes, data: bytes, binary: bool = False) -> set[str]:
     failures = set()
-    if BLOCKED.search(name):
+    if name.lower().startswith(b"docs/") or BLOCKED.search(name):
         failures.add("excluded file")
     if PATH.search(data) or PATH.search(name):
         failures.add("host path")
