@@ -45,7 +45,7 @@ TMPDIR=<持久ext4目录> COGNIVIUM_E2E_PORT=18137 ./scripts/test-e2e.sh
   PASS；包含生产进程重启、独立snapshot seed、seed副本查询、写拒绝、WAL字节不变及停止后的完整verify
 ```
 
-E2E 工作目录位于 `/dev/sdd1` 上的 `/dev-data` ext4，不使用 `/tmp` 或 tmpfs。该设备在当前环境中是虚拟块
+E2E 工作目录位于 `${TEST_BLOCK_DEVICE}` 上的 `${PERSISTENT_DIR}` ext4，不使用 `/tmp` 或 tmpfs。该设备在当前环境中是虚拟块
 设备，因此此结果只证明持久文件系统功能闭环，不作为物理 HDD cold/warm 性能认证。
 
 ## 性能判断

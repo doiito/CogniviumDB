@@ -26,15 +26,15 @@
 
 ## 30 样本成本
 
-原始报告：[publication recovery cost](performance-reports/2026-09-10-publication-recovery-cost.json)。运行命令：
+原始报告：publication recovery cost（本地留存）。运行命令：
 
 ```sh
-TMPDIR=/dev-data/ai-test/project_report/td_agent/CogniviumDB-verify-tmp \
-COGNIVIUM_RECOVERY_BENCH_REPORT=/dev-data/ai-test/project_report/td_agent/CogniviumDB-verify-tmp/publication-recovery-cost-r1.json \
+TMPDIR=${PERSISTENT_DIR} \
+COGNIVIUM_RECOVERY_BENCH_REPORT=${PERSISTENT_DIR}/publication-recovery-cost-r1.json \
 cargo test --locked --offline --profile production --lib publication_recovery_cost -- --ignored
 ```
 
-代码 SHA 与环境保存在 JSON；默认 features、生产优化，但测试 harness 使用 unwind，与部署 abort 二进制有区别。x86-64、ext4、/dev/sdd1 虚拟磁盘；非独占、OS 热缓存、每次 open 新 decoded cache。全部样本过程块读取和写出计数增量为 0，不能称为物理 HDD 读/写性能；fsync 延迟依然真实计入系统调用。
+代码 SHA 与环境保存在 JSON；默认 features、生产优化，但测试 harness 使用 unwind，与部署 abort 二进制有区别。x86-64、ext4、${TEST_BLOCK_DEVICE} 虚拟磁盘；非独占、OS 热缓存、每次 open 新 decoded cache。全部样本过程块读取和写出计数增量为 0，不能称为物理 HDD 读/写性能；fsync 延迟依然真实计入系统调用。
 
 | 测量 | P50 | P95 | 口径 |
 |---|---:|---:|---|

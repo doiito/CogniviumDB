@@ -95,7 +95,7 @@ x86-64与ARM64必须执行相同名称解析、排序无关fold、旧/新WAL格�
 2. 拆出namespace scanner、O(1) Inventory、verified open与计数器。
 3. 接入recovery/Manifest、rotation、retention和两遍reconcile，清理规范temporary。
 4. 透传Wal/Engine metrics并补齐故障、背压、恢复和兼容测试。
-5. 完整软件门禁后在clean revision和`/dev-data`生成报告并更新正式文档；物理HDD与原生ARM64保持开放。
+5. 完整软件门禁后在clean revision和`${PERSISTENT_DIR}`生成报告并更新正式文档；物理HDD与原生ARM64保持开放。
 
 ## 实施记录
 
@@ -103,4 +103,4 @@ x86-64与ARM64必须执行相同名称解析、排序无关fold、旧/新WAL格�
 - 原始报告：`docs/performance-reports/2026-09-13-wal-namespace-streaming-ab.json`，SHA-256 `a04d675925de17e50b4f48142a7545904f0fceb69ab23012203133f587cd4967`。
 - 64/4,096/65,536 项各 30 对 warm A/B 全部通过；大目录 governed/raw P95 wall 为 0.801/0.688，CPU 为 0.801/0.688，状态模型降低 98.438%/99.902%。
 - 96 次受治理 inventory 共处理 2,230,272 项和 34,944 个量子；35,136 次 Maintenance metadata admission 全部完成，静止 inflight operation/bytes 为零。
-- 报告期间 physical read/write bytes 为零，设备为 WSL2 Virtual Disk 上的 `/dev/sdd1` ext4；这不是物理 HDD、cold-cache 或原生 ARM64 认证。
+- 报告期间 physical read/write bytes 为零，设备为 WSL2 Virtual Disk 上的 `${TEST_BLOCK_DEVICE}` ext4；这不是物理 HDD、cold-cache 或原生 ARM64 认证。

@@ -24,10 +24,10 @@
 
 ## 持久介质性能证据
 
-报告：[2026-09-11-governed-source-lazy-memory.json](performance-reports/2026-09-11-governed-source-lazy-memory.json)
+报告：2026-09-11-governed-source-lazy-memory.json（本地留存）
 SHA-256：`d79702b0746f51eb325c089d1391c74e54f1f169dac6cd3b823619e1cfa9d7ee`
 
-基准使用 production profile，数据根与 `TMPDIR` 均在 `/dev/sdd1` ext4；20 个配置各执行 30 个交替样本，每个样本 128 次点查，并逐结果/文件摘要对拍。设备报告旋转属性，但型号为 WSL2 Virtual Disk；所有 physical read 增量为 0，所以证据等级是“持久文件路径、暖 OS 缓存未知”，不是冷 HDD。
+基准使用 production profile，数据根与 `TMPDIR` 均在 `${TEST_BLOCK_DEVICE}` ext4；20 个配置各执行 30 个交替样本，每个样本 128 次点查，并逐结果/文件摘要对拍。设备报告旋转属性，但型号为 WSL2 Virtual Disk；所有 physical read 增量为 0，所以证据等级是“持久文件路径、暖 OS 缓存未知”，不是冷 HDD。
 
 | 16 source、4 KiB、1-byte cache | planned P50 | P95 | P99 | source peak | lazy extent peak | lazy decode peak |
 |---|---:|---:|---:|---:|---:|---:|

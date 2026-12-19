@@ -39,8 +39,8 @@
   必须保留该事实，不能把它当作clean-tree发布/性能认证。
   主线完整组合在独立target运行；本分支不得复用其结果或修改其冻结源码。
 
-所有构建使用Rust 1.98.1、GCC `/usr/local/gcc-14.2.0`及持久`/dev-data`；
-ARM64交叉仍指定`/base-devp/rust-builder-linux-musl-14.2.0`，不代表原生ARM64执行。
+所有构建使用Rust 1.98.1、GCC `/usr/local/gcc-14.2.0`及持久`${PERSISTENT_DIR}`；
+ARM64交叉仍指定`${COGNIVIUM_RUST_BUILDER_ROOT}`，不代表原生ARM64执行。
 合入后的完整组合production/SDK/ABI/E2E、真实模型质量/RSS、物理介质和长稳门禁保持开放。
 
 ## 后续图诊断

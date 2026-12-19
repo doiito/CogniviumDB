@@ -99,7 +99,7 @@ warm、超缓存、query+ingest+compaction/backup 干扰、队列深度 1/2/4、
 ## 当前验证边界
 
 production-profile 工具、证据缺失使用 `null`、mount→sysfs leaf 拓扑绑定、相关实现 clean-tree
-门禁及非 ignored parser/workload 合同测试已完成。干净提交上的 `/dev-data` 持久 ext4 smoke
+门禁及非 ignored parser/workload 合同测试已完成。干净提交上的 `${PERSISTENT_DIR}` 持久 ext4 smoke
 完成四分布 × 三臂 × 30 样本，Raw/LZ4/Zstandard 输出完全一致；压缩分布 logical scratch write
 下降 78.43%～95.30%，高熵输入保持 0% 增量。介质是 warm-cache Virtual Disk，未声明 block
 devices，故报告只标记 persistent regression；物理 HDD、完整 Engine、超缓存/混合负载和原生

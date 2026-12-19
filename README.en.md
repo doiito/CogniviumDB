@@ -170,11 +170,9 @@ The table below summarizes each area. Detailed per-item status, evidence, and re
 - Development-repository scale: **96 workspace members** (95 crates directories plus the root package); **3,259 `.rs` files and ~1.02 million lines of Rust** under `src/` and `crates/`; **1,058 ADRs** under `docs/adr/`; **1,565 Markdown files** under `docs/` (static counts on that date; this public repository is a partial export).
 - The CI workflow defines x86-64 and native ARM64 quality jobs plus cross-architecture interchange checks for backups, graph artifacts, and scrub artifacts. Per-domain native ARM64 runtime, performance, and media certification are still tracked item by item in the traceability matrix.
 
-### Performance and test evidence archive
+### Performance and test records
 
-- The complete performance reports and test evidence (`docs/performance-reports/` and `docs/evidence/`) are packaged as [`docs/performance-reports-and-evidence.tar.gz`](docs/performance-reports-and-evidence.tar.gz) (about 9.5 MB, 570 files).
-- Extract it from the repository root to restore the original directories: `tar -xzf docs/performance-reports-and-evidence.tar.gz`.
-- The archive contains raw performance samples, failure/recovery records, and dedicated verification evidence from the development repository as of the packaging date. Read the numbers together with each report's environment and scope; they do not mean every capability has passed production certification.
+Raw test data and reports stay local. See the [performance notes](docs/PERFORMANCE.md) for results, conditions and limits.
 
 ### Major open gates
 
@@ -192,7 +190,7 @@ The table below summarizes each area. Detailed per-item status, evidence, and re
 - No distributed sharding, consensus, automatic failover, or multi-node multi-writer today (static single-process multi-database mode supports up to 32 private catalogs, each with its own listener/config).
 - Memory governance covers many critical owners but is **not a hard cap on total process RSS**; some temporary collections, socket/TLS buffers, and client buffers may still sit outside the parent pool.
 - Conservative defaults: Raw page codec, exact vector oracle, point-filter off by default, advanced persistent indexes require explicit build/activate, and offline learned-sparse models are off by default.
-- Physical media, real-model quality/tail latency, performance SLAs, and long-term stability still require independent verification. See [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md), the [performance and test evidence archive](docs/performance-reports-and-evidence.tar.gz), and [`performance-reports/`](performance-reports/).
+- Physical media, real-model quality/tail latency, performance SLAs, and long-term stability still require independent verification. See [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md).
 
 ---
 
@@ -326,7 +324,6 @@ The directions below are based on the repository's current state and on the deve
 | [`docs/TESTING.md`](docs/TESTING.md) | Test tiers, gate commands, cross-architecture and performance/fault verification rules |
 | [`docs/MCP_SERVER.md`](docs/MCP_SERVER.md) | MCP tools, resources, TLS/mTLS, and private approval flows |
 | [`sdk/README.md`](sdk/README.md) | Five-language SDK guide, TLS fields, and protocol contracts |
-| [`docs/performance-reports-and-evidence.tar.gz`](docs/performance-reports-and-evidence.tar.gz) | Performance and test evidence archive (gzip; extract to inspect `docs/performance-reports/` and `docs/evidence/`) |
 | [`docs/openapi.yaml`](docs/openapi.yaml) | HTTP/JSON v1 OpenAPI description |
 | [`proto/cognivium/query/v1/query.proto`](proto/cognivium/query/v1/query.proto) | gRPC streaming query contract |
 | [`docs/adr/`](docs/adr/) | Architecture decision records and design rationale (1,058 in the development repository; a subset is retained here) |
@@ -340,7 +337,7 @@ The development repository also contains `docs/SQL_AND_ORDINARY_OPERATIONS.md`, 
 CogniviumDB is still in preview; real-world trial feedback, cross-platform verification, and high-quality contributions are all valuable.
 
 - **Try it and report issues**: file reproducible issues with the commit, OS/architecture, commands and config, expected vs. actual behavior, and a minimal reproducer. Do not include real secrets or customer data.
-- **Contribute code or docs**: read [`CONTRIBUTING.md`](CONTRIBUTING.md) and [`AGENTS.md`](AGENTS.md) first. Changes to storage formats, APIs, authorization, or time semantics require an ADR, compatibility notes, and recovery tests; run the relevant gates and `./scripts/verify.sh` before submitting.
+- **Contribute code or docs**: read [`CONTRIBUTING.md`](CONTRIBUTING.md) first. Changes to storage formats, APIs, authorization, or time semantics require an ADR, compatibility notes, and recovery tests; run the relevant gates and `./scripts/verify.sh` before submitting.
 - **Performance changes**: include a correctness diff, data scale, latency quantiles, and hardware/media details. Shared-host or virtual-disk results must not be presented as physical-HDD or native-ARM64 conclusions.
 - **Help close Partial items**: pick an open gate or Partial item from [`docs/REQUIREMENTS_TRACEABILITY.md`](docs/REQUIREMENTS_TRACEABILITY.md). Documentation, examples, translations, SDK tests, and physical HDD / ARM64 / long-soak verification are all welcome.
 - **Security disclosure**: do not disclose vulnerabilities in public issues. Follow [`SECURITY.md`](SECURITY.md) and report reproduction steps, affected versions, and suggested fixes privately through GitHub Security Advisories.

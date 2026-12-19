@@ -55,7 +55,7 @@ ADR-0120/0121 把 format minor 1 block-framed Raw/LZ4/Zstandard run 接入同一
 
 行为保持型领域拆分本身没有性能 A/B 意义；在线 Knowledge 投影则确实增加物理行。Committed ingest 由 DurableRecord+Claim+coverage 的 3 行变为 DurableRecord+Observation+Evidence+Claim+coverage 的 5 行（+66.7%）；review/rejected 由 2 行变为 3 行（+50%）；promotion 由 3 行变为包含 Observation closure 的 6 行（+100%）。这是为获得可独立验证的完整权威语义所必需的结构写放大，不是性能改善；本切片没有伪造吞吐结论。
 
-后续必须在 `/dev-data` 持久虚拟 ext4 盘上先执行 30 对 Knowledge 摄取/promotion/checkpoint/reopen 报告，再在指定物理 HDD 执行 cold/warm、并发 compaction/backup 干扰、P50/P95/P99、physical bytes、queue wait/service、CPU、RSS/cgroup peak 和恢复 RTO。当前宿主的 `/dev/sdd1` 虽报告 rotational Virtual Disk，仍不得写为物理 HDD 认证。CRC/压缩继续使用已版本化 adapter；SIMD 只在 x86-64/ARM64 与 portable oracle 逐字节差分通过后使用，`io_uring` 不经上述端到端 HDD 收益证明不启用。
+后续必须在 `${PERSISTENT_DIR}` 持久虚拟 ext4 盘上先执行 30 对 Knowledge 摄取/promotion/checkpoint/reopen 报告，再在指定物理 HDD 执行 cold/warm、并发 compaction/backup 干扰、P50/P95/P99、physical bytes、queue wait/service、CPU、RSS/cgroup peak 和恢复 RTO。当前宿主的 `${TEST_BLOCK_DEVICE}` 虽报告 rotational Virtual Disk，仍不得写为物理 HDD 认证。CRC/压缩继续使用已版本化 adapter；SIMD 只在 x86-64/ARM64 与 portable oracle 逐字节差分通过后使用，`io_uring` 不经上述端到端 HDD 收益证明不启用。
 
 ## 开放硬门禁
 

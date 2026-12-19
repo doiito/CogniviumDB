@@ -121,7 +121,7 @@ x86-64与ARM64必须执行相同公式、故障、格式互换、E2E和原生性
 2. 实现独立计划器、capacity-aware writer、专项计数和单元/故障测试。
 3. 接入publisher，确保namespace准入先于mutation/producer，保持格式与故障点不变。
 4. 接入Config、CLI/env、Engine错误映射与metrics，补齐checkpoint竞争和重试测试。
-5. 完整功能门禁通过后，在clean revision和`/dev-data`持久路径生成A/B原始报告并更新正式文档；物理HDD与native ARM64证据继续开放。
+5. 完整功能门禁通过后，在clean revision和`${PERSISTENT_DIR}`持久路径生成A/B原始报告并更新正式文档；物理HDD与native ARM64证据继续开放。
 
 ## 实施记录
 

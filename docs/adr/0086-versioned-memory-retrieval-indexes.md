@@ -125,7 +125,7 @@ Engine metrics 增加 current memory count、version count、fulltext/temporal g
 
 ## HDD 与性能门禁
 
-所有端到端/介质报告根必须在 `/dev-data` 等持久非 tmpfs 文件系统。环境记录 CPU、内存、kernel、filesystem/mount、块设备链、ROTA/model/scheduler、virtualization、cache 状态和 production revision；Virtual Disk 即使 ROTA=1 也不能称为物理 HDD。
+所有端到端/介质报告根必须在 `${PERSISTENT_DIR}` 等持久非 tmpfs 文件系统。环境记录 CPU、内存、kernel、filesystem/mount、块设备链、ROTA/model/scheduler、virtualization、cache 状态和 production revision；Virtual Disk 即使 ROTA=1 也不能称为物理 HDD。
 
 数据矩阵至少为 10k/100k/1m Memory，Working/Episodic/Procedural/Reflective 与过期比例可控，文本 Zipf/中文/英文混合，event time 顺序/乱序，1/10/1,000 agent，current 与 1/10/100 versions per ID。每项至少 30 个交替样本并保留原始数组、P50/P95/P99、95%配对区间、RSS/分配、logical/physical I/O 和 cache 温度。
 

@@ -144,7 +144,7 @@ Merkle Tree适合随机范围证明和两份已知树之间的差异定位，本
 - ADR-0348已把3个损坏双槽清理动作和7个后继状态发布动作逐点接入仅测试/显式feature可用的controller；10个Error、
   10个panic及10个独立进程`Exit(86)` case全部证明已提交authority不丢失、恢复与完整`inspect`一致且同一根可继续写入。
   后继case先形成generation 0/1双槽并真实删除已有目标槽；默认生产依赖图不链接测试controller。
-- [持久ext4原始报告](../performance-reports/2026-10-01-soak-authority-accelerator-x86-64-persistent-ext4.json)绑定实现提交
+- 持久ext4原始报告（本地留存）绑定实现提交
   `dfc56c4`，使用128个event和30对交替样本。快速重开P50/P95为65.2/112.0 µs，完整inspect为
   3.534/6.042 ms；运行期aggregate为1.4/1.8 µs，完整扫描oracle为3.489/3.536 ms。对应P50约54.2×与
   2,492×，中位read syscall分别从266降到16、从260降到4，所有聚合逐次相同。

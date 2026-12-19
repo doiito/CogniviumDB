@@ -79,5 +79,5 @@ oracle；控制文件使用 BLAKE3 强摘要，不重复实现 CRC。Raw/LZ4/Zst
 - golden round trip、字段/文件/root 集合严格性和 deterministic bytes；
 - metadata/checksum 任意 digest、长度、snapshot、proof、seal 损坏均 fail closed；
 - emitter 两遍来源漂移、final reopen 漂移、部分写、scratch 遗留和第 1～6 文件故障注入；
-- `/dev-data` 上真实文件后端的六文件 build/restart/range query/scrub/E2E；
+- `${PERSISTENT_DIR}` 上真实文件后端的六文件 build/restart/range query/scrub/E2E；
 - x86_64 与 ARM64 原生 runner 相互生产/消费相同 golden，portable/auto CRC 均执行。

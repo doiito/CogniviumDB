@@ -84,7 +84,7 @@ Columnar 对不兼容身份仍映射为 `INCOMPATIBLE_FORMAT`，格式损坏仍�
 
 源码 `8d00cab` 已通过12项page-codec测试、11项recovery-pack测试、完整workspace fmt/clippy/test、locked production构建、架构/正式文档、故障注入/独立进程退出、真实旧writer兼容及六组HTTP E2E。新增测试还分别覆盖encoder/decoder factory失败和输出capacity越界，预留token均归零且越界session立即丢弃。本机是x86-64；CI中的原生ARM64仍是合并硬门禁，不能由本行替代。
 
-[x86-64 CPU 最终报告](../performance-reports/2026-09-11-codec-session-memory-final.json)在`/dev-data`持久ext4路径运行15个配置，每项30个交替样本×128次。成功压缩的16/32/64 KiB页相对旧直接分派均值变化为+1.73%/+1.75%/+1.96%，95%区间上界均不超过+3.29%；Raw单CRC均值改善31.0%～36.8%。32 MiB测试Runtime内同时保留的encoder+decoder reservation峰值分别为12,681,216/12,779,520/12,976,128 bytes，均无拒绝或契约失败。这是热内存、虚拟持久工作盘上的CPU固定成本证据，不是物理HDD或ARM64认证。
+x86-64 CPU 最终报告（本地留存）在`${PERSISTENT_DIR}`持久ext4路径运行15个配置，每项30个交替样本×128次。成功压缩的16/32/64 KiB页相对旧直接分派均值变化为+1.73%/+1.75%/+1.96%，95%区间上界均不超过+3.29%；Raw单CRC均值改善31.0%～36.8%。32 MiB测试Runtime内同时保留的encoder+decoder reservation峰值分别为12,681,216/12,779,520/12,976,128 bytes，均无拒绝或契约失败。这是热内存、虚拟持久工作盘上的CPU固定成本证据，不是物理HDD或ARM64认证。
 
 ## 测试与硬门禁
 

@@ -11,9 +11,9 @@
 
 ## 持久 ext4 A/B
 
-- 原始报告：[2026-09-12-coalesced-metadata-open.json](performance-reports/2026-09-12-coalesced-metadata-open.json)。
+- 原始报告：2026-09-12-coalesced-metadata-open.json（本地留存）。
 - SHA-256：`45b5ba0eb26802788d58fe16d9b7822f0b086924befde6de0215c897d861173b`。
-- 数据和报告位于 `/dev/sdd1` 的 ext4 持久路径，不在 `/tmp`、`/dev/shm` 或 tmpfs；设备报告为 Virtual Disk、ROTA=1，宿主不独占，未 drop cache，因此只记为 warm-cache 虚拟持久盘证据。
+- 数据和报告位于 `${TEST_BLOCK_DEVICE}` 的 ext4 持久路径，不在 `/tmp`、`/dev/shm` 或 tmpfs；设备报告为 Virtual Disk、ROTA=1，宿主不独占，未 drop cache，因此只记为 warm-cache 虚拟持久盘证据。
 - 每项 30 对交替样本。每个样本批量执行 fresh file open 与 manifest-bound deferred `SegmentReader` open，再折算为单次耗时；1/16/128 groups 分别执行 128/32/4 次，以降低微秒级计时噪声。
 - 非计时代表性打开核对 source calls/bytes、row range、末行 payload、Manifest digest/CRC、legacy/coalesced group、metadata bytes 以及 skipped pages/bytes。
 

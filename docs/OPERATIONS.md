@@ -424,8 +424,8 @@ target/production/cognivium-replica-admin promote \
 可恢复复制的介质参数必须先运行显式opt-in门禁，不得在`/tmp`或tmpfs上执行：
 
 ```bash
-COGNIVIUM_REPLICATION_HDD_ROOT=/mnt/benchmark/cognivium \
-COGNIVIUM_REPLICATION_HDD_REPORT=/mnt/benchmark/reports/replication.json \
+COGNIVIUM_REPLICATION_HDD_ROOT=${PERSISTENT_DIR}enchmark/cognivium \
+COGNIVIUM_REPLICATION_HDD_REPORT=${PERSISTENT_DIR}enchmark/reports/replication.json \
 COGNIVIUM_REPLICATION_HDD_SAMPLES=3 \
 COGNIVIUM_REPLICATION_HDD_PACKAGE_BYTES=268435456 \
 ./scripts/bench-replication-resumable-hdd.sh

@@ -53,7 +53,7 @@ metrics 同时记录 probe 调用/input bytes、prescreen rejection、codec atte
 
 CPU component benchmark 在 production profile 下对 16/32/64 KiB 的 repeated、periodic251、mixed 和 random 各做至少 30 个交替配对样本，保存原始值和 95% 区间。必须同时报告 probe-only 与完整 encode/CRC，不能用成功压缩页掩盖随机页回归。随机页完整 writer CPU 均值回归目标不超过 5%，95% 区间上界不超过 10%；若失败则缩小窗口/候选或保留旧探针。
 
-持久文件对照必须在 `/dev-data` 或明确的非 tmpfs 介质上使用 fresh file、`sync_all`、轮换顺序和每 case 至少 30 个样本，报告文件 bytes、write calls、process physical bytes、warm/controlled-cold 读取与 codec usage。periodic251/mixed 必须实际减少文件 bytes；随机页必须与 Raw 逐 byte 相同且不调用 codec。虚拟盘或 physical read 为零的结果不能称为物理 HDD 认证。
+持久文件对照必须在 `${PERSISTENT_DIR}` 或明确的非 tmpfs 介质上使用 fresh file、`sync_all`、轮换顺序和每 case 至少 30 个样本，报告文件 bytes、write calls、process physical bytes、warm/controlled-cold 读取与 codec usage。periodic251/mixed 必须实际减少文件 bytes；随机页必须与 Raw 逐 byte 相同且不调用 codec。虚拟盘或 physical read 为零的结果不能称为物理 HDD 认证。
 
 x86-64 与 ARM64 原生 job 都要运行 probe oracle、完整 workspace、auto/portable CRC × Raw/Zstandard/LZ4 E2E，并双向消费包含修复后结构化压缩页的备份。cross compile/QEMU 只作诊断。探针证据不授权切换 Raw 默认，也不授权 io_uring、Direct I/O、自定义 SIMD 或更高压缩等级。
 
@@ -69,4 +69,4 @@ x86-64 与 ARM64 原生 job 都要运行 probe oracle、完整 workspace、auto/
 
 SPI、注册表、runtime、Columnar/recovery pack 接入、预检、usage、兼容与随机/并发 oracle 已实现。第一版 anchor table 因随机完整 writer CPU 回归超门禁而被拒绝；最终无表算法的 6 个随机 case 均满足均值≤5%、95% 上界≤10%。period=251 持久文件减少 96.7%～98.5%，mixed 减少 15.7%～41.2%，随机页保持 Raw 且不调用 codec。三份 production 原始报告、SHA-256、完整门禁和复现命令见[自适应压缩探测器验证记录](../COMPRESSION_PROBE_VERIFICATION.md)。
 
-本机 `/dev/sdd1` 是 WSL2 `ROTA=1 Virtual Disk`，立即重开 physical read bytes 为零；原生 ARM64 和目标物理 HDD 的 cold/warm、超内存、维护干扰与长稳证据仍保持开放，默认压缩仍为 Raw。
+本机 `${TEST_BLOCK_DEVICE}` 是 WSL2 `ROTA=1 Virtual Disk`，立即重开 physical read bytes 为零；原生 ARM64 和目标物理 HDD 的 cold/warm、超内存、维护干扰与长稳证据仍保持开放，默认压缩仍为 Raw。

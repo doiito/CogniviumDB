@@ -54,7 +54,7 @@ stdout成功时只输出一行版本化JSON，stderr保留诊断：
 
 ## 实现证据
 
-`cognivium-replica-admin`已按上述合同实现三个子命令。进程E2E在`/dev-data`持久工作区建立真实来源数据库与备份，随后执行独立进程
+`cognivium-replica-admin`已按上述合同实现三个子命令。进程E2E在`${PERSISTENT_DIR}`持久工作区建立真实来源数据库与备份，随后执行独立进程
 `seed → install → verify → 重复install`，验证head从1推进到2、一个package被应用、全量verify成功，重复安装返回零package/零clone。
 全workspace/all-feature测试、strict Clippy、production构建、正式文档和架构门禁均通过。测试介质不是认证物理HDD，因此不改变外部性能状态。
 

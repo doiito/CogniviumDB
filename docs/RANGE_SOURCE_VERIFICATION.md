@@ -16,7 +16,7 @@
 
 ## 性能实验口径
 
-[Raw 原始报告](performance-reports/2026-09-10-range-source-raw.json)与[adaptive 原始报告](performance-reports/2026-09-10-range-source-adaptive.json)各 1116 行，绑定上述实现 SHA。production、x86-64、非独占 WSL2 宿主；数据和报告位于 `/dev-data`、ext4 `/dev/sdd1`，Virtual Disk/ROTA=1，非 tmpfs。查询 oracle 预热 OS cache；所有查询测量窗口 `physical_read_bytes=0`，不是真实 HDD 冷读或服务 SLO。没有采集 RSS/cgroup 或硬件计数器，不作为全进程预算证明。
+Raw 原始报告（本地留存）与adaptive 原始报告（本地留存）各 1116 行，绑定上述实现 SHA。production、x86-64、非独占 WSL2 宿主；数据和报告位于 `${PERSISTENT_DIR}`、ext4 `${TEST_BLOCK_DEVICE}`，Virtual Disk/ROTA=1，非 tmpfs。查询 oracle 预热 OS cache；所有查询测量窗口 `physical_read_bytes=0`，不是真实 HDD 冷读或服务 SLO。没有采集 RSS/cgroup 或硬件计数器，不作为全进程预算证明。
 
 两臂采用相同当前查询算法和完整逻辑历史，但独立文件集合、独立 cache；不是新旧二进制对照。高 source 臂显式 soft=32/hard=64；有界臂为默认范围值 4/8。两臂均显式 `compaction_fan_in=32`、`l0_hard_runs=32`，避免普通同层晋升掩盖范围政策的成本；因此诊断基线不是此前的全默认生产配置。过滤 off、decoded cache 1 B、row group 16 行、4 KiB 可压缩 payload，规划上限 256。
 
@@ -69,9 +69,9 @@ Raw old 的平均耗时 **+1.54%**，区间 [+0.26%, +2.98%]，P95 +7.3%；两�
 
 ```bash
 cargo test --offline --profile production -p cognivium-storage-local persistent_range_sources_ab --no-run
-TMPDIR=/dev-data/ai-test/project_report/td_agent/CogniviumDB-verify-tmp \
-COGNIVIUM_SOURCE_BENCH_ROOT=/dev-data/ai-test/project_report/td_agent/CogniviumDB-verify-tmp \
-COGNIVIUM_SOURCE_BENCH_REPORT=/dev-data/ai-test/project_report/td_agent/CogniviumDB-verify-tmp/new-range-report.json \
+TMPDIR=${PERSISTENT_DIR} \
+COGNIVIUM_SOURCE_BENCH_ROOT=${PERSISTENT_DIR} \
+COGNIVIUM_SOURCE_BENCH_REPORT=${PERSISTENT_DIR}/new-range-report.json \
 COGNIVIUM_SOURCE_BENCH_COMPRESSION=raw \
 cargo test --offline --profile production -p cognivium-storage-local \
   read_view::source_bench::persistent_range_sources_ab -- --exact --ignored --nocapture

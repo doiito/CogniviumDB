@@ -53,7 +53,7 @@ helper，Python异步另验feedback/search/proof读回，不冒充全部异步�
 Working TTL回收1条、同key重放、版本化删除和巩固证明通过。优雅停止后公开verify返回
 valid=true、transaction_count=22、commit_seq=22，未把跳过项记作通过。
 
-数据库路径为本记录目录下`service/data`，mount记录确认`/dev/sdd1`持久ext4；编译、包构建
+数据库路径为本记录目录下`service/data`，mount记录确认`${TEST_BLOCK_DEVICE}`持久ext4；编译、包构建
 和源码快照位于独立tmpfs。脚本结尾沿用了旧`DEV/TMPFS`提示，该标签不准确，保留原日志；
 实际介质以脚本data-dir和mount证据为准。服务使用dev-profile，不是production优化构建。
 实际产物来自成功Cargo JSON并记录SHA256：

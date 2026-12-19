@@ -27,7 +27,7 @@
 3. 引擎all-feature库检查通过；首次检查发现旧import告警，已在`bfa74ac3`移除并由全workspace strict Clippy复核。
 4. 架构门禁通过（每源文件不超过3,000行、依赖方向、安全核心、固定工具链及72个授权handler）；正式文档门禁通过。
 5. `./scripts/check-arm64-cross.sh -j 2`完整workspace/all-target/all-feature检查退出0；使用
-   `/base-devp/rust-builder-linux-musl-14.2.0` AArch64 musl GCC 14.2.0，不代表原生ARM64执行。
+   `${COGNIVIUM_RUST_BUILDER_ROOT}` AArch64 musl GCC 14.2.0，不代表原生ARM64执行。
 6. 合入后ADR-0358的35项soak测试通过，包含六槽25窗口、七槽29窗口、七槽21个已提交前缀恢复及backup/restore。
    这不替代当前合并代码的完整workspace和生产门禁。
 
@@ -35,7 +35,7 @@
 
 production优化构建，测试入口`frontier_bench::catalog_frontier_history_cpu_ab`，变量
 `COGNIVIUM_CATALOG_FRONTIER_REPORT`指定持久目录中的create-new报告。执行绑定clean提交`079484d0`，日志位于
-`target/verification/adr-0359/`，完整[原始报告](performance-reports/2026-10-05-index-catalog-frontier-cpu.json)已逐字节归档。
+`target/verification/adr-0359/`，完整原始报告（本地留存）已逐字节归档。
 0、4,096、65,536个终态历史分别与固定八个replayable成员组合，另保留一个不推进的eventual成员。
 每组30对，先后交替，两臂使用相同单调commit数量；每对计时外完整序列化对拍authority并核对两个派生映射。
 

@@ -2,7 +2,7 @@
 
 ## 范围与结论
 
-本记录验证 ADR-0081 的 Provider 解码、构建、增量变更与所有权治理。实现版本为 `a945e5dc505d1faf2bd4708ebd3f745bafb4b7b8`，原始报告为 [`performance-reports/2026-09-11-index-provider-memory.json`](performance-reports/2026-09-11-index-provider-memory.json)，SHA-256 为 `ee5b31ccd0d4160213bbb127d2651c3c6b3496f1f534e8bfbe3817b7cd1f1cef`。
+本记录验证 ADR-0081 的 Provider 解码、构建、增量变更与所有权治理。实现版本为 `a945e5dc505d1faf2bd4708ebd3f745bafb4b7b8`，原始报告为 `performance-reports/2026-09-11-index-provider-memory.json`（本地留存），SHA-256 为 `ee5b31ccd0d4160213bbb127d2651c3c6b3496f1f534e8bfbe3817b7cd1f1cef`。
 
 结论分为两层：内存正确性、所有权和 Engine 失败语义已经接通；本机 x86-64 的 build 与 warm open 性能门禁通过。单条 apply 的 3% 尾延迟门禁只在 BM25 与 ANN 关闭，memory、scalar、graph 仍保持开放。原生 ARM64、物理 HDD cold/warm、超内存重开、查询与重建干扰和长稳也没有由本记录关闭。因此这不是完整进程内存或全产品生产认证。
 
@@ -19,11 +19,11 @@
 
 合同测试覆盖五个 Provider 的 build/open/apply 声明不低于实际 ownership、替换/删除/Noop、水位与结构限制；图格式覆盖新格式 round-trip、旧格式兼容、截短、尾随字节、计数伪造和 shape 低报。runtime spy 覆盖准入先于 create/open/apply、父池竞争、低报合同违规、artifact buffer 持有、ephemeral 丢弃、Arc 最后 owner 释放和拒绝零泄漏。
 
-Engine 测试覆盖配置在目录创建前失败、运行中 charge 可见、Database 最后 owner 释放、在线拒绝先于 publish/Catalog，以及启动内存压力保留 active artifact 并可重试。2026-09-12 的本地发布门禁已通过 workspace 全目标 fmt/Clippy/test、locked offline production build、3,000 行/依赖/安全核心架构检查、正式文档中性检查、Rust/Go/Java 8 SDK、C ABI 符号白名单与 shared/static/ASan/UBSan、发布/WAL/backup/checkpoint 故障和独立进程 crash 矩阵、实际旧 writer 拒绝新格式，以及八组 Raw/Zstandard/LZ4/portable CRC/分区过滤 HTTP E2E。所有功能/E2E 临时目录也显式位于 `/dev-data` 持久 ext4，未用 `/tmp` 形成介质结论；性能报告本身只绑定上述实现版本。
+Engine 测试覆盖配置在目录创建前失败、运行中 charge 可见、Database 最后 owner 释放、在线拒绝先于 publish/Catalog，以及启动内存压力保留 active artifact 并可重试。2026-09-12 的本地发布门禁已通过 workspace 全目标 fmt/Clippy/test、locked offline production build、3,000 行/依赖/安全核心架构检查、正式文档中性检查、Rust/Go/Java 8 SDK、C ABI 符号白名单与 shared/static/ASan/UBSan、发布/WAL/backup/checkpoint 故障和独立进程 crash 矩阵、实际旧 writer 拒绝新格式，以及八组 Raw/Zstandard/LZ4/portable CRC/分区过滤 HTTP E2E。所有功能/E2E 临时目录也显式位于 `${PERSISTENT_DIR}` 持久 ext4，未用 `/tmp` 形成介质结论；性能报告本身只绑定上述实现版本。
 
 ## x86-64 持久文件系统性能
 
-环境为 `/dev/sdd1` 上 ext4，设备报告 `ROTA=1 Virtual Disk`，共享宿主、warm page cache。它不是 `/tmp`、tmpfs 或 ramfs，也不是经认证的物理 HDD。每个 Provider 使用 256 个多租户文档；build/open 各 30 组交替样本，单条已有文档 replacement apply 各 300 组交替样本。正数表示 governed 较慢。
+环境为 `${TEST_BLOCK_DEVICE}` 上 ext4，设备报告 `ROTA=1 Virtual Disk`，共享宿主、warm page cache。它不是 `/tmp`、tmpfs 或 ramfs，也不是经认证的物理 HDD。每个 Provider 使用 256 个多租户文档；build/open 各 30 组交替样本，单条已有文档 replacement apply 各 300 组交替样本。正数表示 governed 较慢。
 
 | Provider | estimator P95 / 256 条 | 父子 reservation P95 | build raw / governed P95 | build 95% 上界 | warm open raw / governed P95 | open 95% 上界 |
 |---|---:|---:|---:|---:|---:|---:|

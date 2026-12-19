@@ -36,9 +36,9 @@ frame 独立拆为 header/version、decoder、vectored/fault writer；Manifest �
 
 ## 2026-09-10 实测与原始数据
 
-两项测试在本轮本地 I/O 测试全部结束后先后运行，使用普通宿主执行路径、上述干净源码和 production profile；测试 harness 为 unwind，部署二进制为 abort。CRC auto 报告 `x86_pclmulqdq`，磁盘路径为 `/dev/sdd1` 的 ext4 `/dev-data`，不在 `/tmp`。宿主未独占，也未清空 OS cache 或改变设备设置。CPU 测试耗时 0.99 s；磁盘基准耗时 680.35 s，不能把整个基准时长或沙箱内正确性测试时长当作产品延迟。
+两项测试在本轮本地 I/O 测试全部结束后先后运行，使用普通宿主执行路径、上述干净源码和 production profile；测试 harness 为 unwind，部署二进制为 abort。CRC auto 报告 `x86_pclmulqdq`，磁盘路径为 `${TEST_BLOCK_DEVICE}` 的 ext4 `${PERSISTENT_DIR}`，不在 `/tmp`。宿主未独占，也未清空 OS cache 或改变设备设置。CPU 测试耗时 0.99 s；磁盘基准耗时 680.35 s，不能把整个基准时长或沙箱内正确性测试时长当作产品延迟。
 
-[原始数据索引](performance-reports/2026-09-10-wal-v2/index.json)保留全部环境、样本和配对区间。I/O 原报告共 5,212 行，按 case 无损拆分为七个 JSON，每个至多 859 行；重组后已与原报告做结构化全字段等价核验。原 I/O 报告 SHA-256 为 `67829ec3d43d3d28b67ce971117184807d22f6a7089c908a003901b4340bbcfc`。[CPU 原报告](performance-reports/2026-09-10-wal-v2/header-cpu.json)逐字节保存，SHA-256 为 `4c0f6bea4f43cf5ea33b6079b173b370afe04b86be9c030fec62f4890fee77ff`。
+原始数据索引（本地留存）保留全部环境、样本和配对区间。I/O 原报告共 5,212 行，按 case 无损拆分为七个 JSON，每个至多 859 行；重组后已与原报告做结构化全字段等价核验。原 I/O 报告 SHA-256 为 `67829ec3d43d3d28b67ce971117184807d22f6a7089c908a003901b4340bbcfc`。CPU 原报告（本地留存）逐字节保存，SHA-256 为 `4c0f6bea4f43cf5ea33b6079b173b370afe04b86be9c030fec62f4890fee77ff`。
 
 ### 头构造 CPU 安全成本
 

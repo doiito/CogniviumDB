@@ -5,8 +5,8 @@
 ## 可复现输入
 
 - 设计提交：`bb825a0`；实现提交：`af0d8e986945fcf5d07b024ffa77fc82865c974b`。
-- 原始报告：[2026-09-11-storage-directory-stream-memory-ab.json](performance-reports/2026-09-11-storage-directory-stream-memory-ab.json)，SHA-256 `6028cbd0fe94e3182aabfa7b392938baa59e636922d8622cf2a0b73d2030f6ba`。
-- production profile，x86-64，Linux 6.18 WSL2；根目录与报告均位于 `/dev/sdd1` 映射的 ext4 持久工作盘。设备报告 `ROTA=1`、型号为 Virtual Disk，宿主不独占。
+- 原始报告：2026-09-11-storage-directory-stream-memory-ab.json（本地留存），SHA-256 `6028cbd0fe94e3182aabfa7b392938baa59e636922d8622cf2a0b73d2030f6ba`。
+- production profile，x86-64，Linux 6.18 WSL2；根目录与报告均位于 `${TEST_BLOCK_DEVICE}` 映射的 ext4 持久工作盘。设备报告 `ROTA=1`、型号为 Virtual Disk，宿主不独占。
 - 0/64/4,096 个实际文件，各执行 30 对交替 collect/stream warm scan；两臂使用相同 governor、100,000-entry hard bound、64-entry quantum 和顺序无关摘要。
 - 文件创建后同步目录但未 drop cache。physical read/write bytes 均为 0，因此结果只裁决应用分配、准入与折叠的热路径成本，不是物理 HDD cold-cache 认证。
 

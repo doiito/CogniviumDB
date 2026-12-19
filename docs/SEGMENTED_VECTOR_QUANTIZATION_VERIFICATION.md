@@ -61,7 +61,7 @@ portable/Auto 对拍和内存合同，以及format 1.2八文件发布/重开/查
 
 ## 10万条持久盘三臂结果
 
-[原始JSON](performance-reports/2026-09-27-paged-vector-quantization-100k-x86-64-persistent-ext4.json)
+原始JSON（本地留存）
 绑定提交`f39a6d1`，使用release、100,000×64 Cosine确定性聚类语料、64个质量query、每臂30个
 轮转性能样本、top-25、8倍候选、16 KiB authority页和32 KiB最大gap。报告发布前源码干净
 （仅排除用户`.gitignore`），全部公开分数与重算FP32 authority逐bit相同，查询内存归零。

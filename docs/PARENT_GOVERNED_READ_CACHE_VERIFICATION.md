@@ -6,7 +6,7 @@
 
 实现基线：`9f2cddc`
 
-持久盘原始报告：[2026-09-11-parent-governed-read-cache.json](performance-reports/2026-09-11-parent-governed-read-cache.json)
+持久盘原始报告：2026-09-11-parent-governed-read-cache.json（本地留存）
 
 ## 已验证实现
 
@@ -34,7 +34,7 @@
 
 ## 持久盘性能与内存证据
 
-命令使用 production profile，benchmark root、report 与 `TMPDIR` 全部位于 `/dev-data` 持久 ext4 路径。20 个配置覆盖 Raw/adaptive、128 B/4 KiB payload、1/4/16 source、Put/Delete 和 1-byte/64-MiB cache；每配置 30 个交替样本 × 128 point，并逐查询核对完整行与结果摘要。
+命令使用 production profile，benchmark root、report 与 `TMPDIR` 全部位于 `${PERSISTENT_DIR}` 持久 ext4 路径。20 个配置覆盖 Raw/adaptive、128 B/4 KiB payload、1/4/16 source、Put/Delete 和 1-byte/64-MiB cache；每配置 30 个交替样本 × 128 point，并逐查询核对完整行与结果摘要。
 
 - 可容纳 resident footprint：128 B 的 1/4 source 为 259,072/1,036,288 bytes；4 KiB 为 4,322,304/17,289,216 bytes。
 - 16 source 超过 group-count cap 时 resident used/peak 为 0，仍走选择性计划。

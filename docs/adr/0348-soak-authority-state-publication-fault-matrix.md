@@ -107,7 +107,7 @@ diagnostic，得到generation 0/1两个相邻且完整的状态槽。后7点再�
 - `fault-injection`关闭时，`cargo tree -e normal -p cognivium-soak-certification --no-default-features`不包含
   `cognivium-testkit`；探针由根feature的`required-features`隔离。控制crate结果为61 passed、0 failed、2 ignored显式性能入口。
 - 全workspace all-target/all-feature strict Clippy与测试、production all-target/all-feature构建、正式文档、架构/3,000行及
-  固定`/base-devp/rust-builder-linux-musl-14.2.0`中GCC 14.2.0的ARM64交叉门禁全部通过。
+  固定`${COGNIVIUM_RUST_BUILDER_ROOT}`中GCC 14.2.0的ARM64交叉门禁全部通过。
 
 ## 不采用
 

@@ -60,7 +60,7 @@ point lookup继续对有序group目录做`O(log G + K)`候选定位，只从file
 2. mock source覆盖短读、EOF、offset overflow、读错误和并发读；恶意group length在allocation前被`max_row_group_bytes`拒绝。
 3. open只decode每group一次；测试/metrics证明1m打开不分配完整segment，Run outer/inner共享一个file source。
 4. symlink、path replace/unlink、truncate、bit flip、Manifest size/digest/CRC不符、pinned quarantine/reclaim均有fail-closed或lease语义测试。
-5. `/dev-data` 100k/1m报告open、point、scan、source read calls/bytes、P50/P95/P99、峰值RSS和oracle；相对共享memory source，峰值RSS至少再下降20%，热point P95回退不超过3%，full scan P95回退不超过10%。
+5. `${PERSISTENT_DIR}` 100k/1m报告open、point、scan、source read calls/bytes、P50/P95/P99、峰值RSS和oracle；相对共享memory source，峰值RSS至少再下降20%，热point P95回退不超过3%，full scan P95回退不超过10%。
 6. 原生Linux x86-64/ARM64质量、审计与双向backup消费全部成功；两架构使用同一format/source契约。
 
 ## 影响
@@ -71,7 +71,7 @@ file backend把稳定encoded bytes从heap移到内核文件缓存，随机cache 
 
 提交 `c2bf259` 增加object-safe `ByteSource`、memory source、Linux positioned file source、borrowed/owned `SourceBytes`、checked `u64` region、source驱动单次group decode、`max_row_group_bytes`、Base/Run同句柄绑定、校验融合及维护/Engine/benchmark指标。测试覆盖短读、EOF/overflow、超大group预分配拒绝、并发positioned read、symlink、size/digest/CRC、path replace、打开句柄pin和截断；Run strong-count证明outer/inner共享source。完整本地 `scripts/verify.sh` 已通过fmt、strict Clippy、全workspace测试、locked production build、架构规则和HTTP E2E；最大Rust文件为2,766行。
 
-同一 `/dev-data` production 1m workload先否决默认4,096-row group：峰值虽降至52,608 KiB，但Run/Base point P95为167/172 µs，超过3%门禁。随后对512/1,024/2,048做相邻样本：512有最低point但publish与syscall成本最高，1,024居中，2,048同时取得48.275k/s publish、Run/Base P95 85/88 µs、scan P95 348/345 ms与16,680 KiB峰值，因此成为默认。校验融合后的两次复跑结果如下：
+同一 `${PERSISTENT_DIR}` production 1m workload先否决默认4,096-row group：峰值虽降至52,608 KiB，但Run/Base point P95为167/172 µs，超过3%门禁。随后对512/1,024/2,048做相邻样本：512有最低point但publish与syscall成本最高，1,024居中，2,048同时取得48.275k/s publish、Run/Base P95 85/88 µs、scan P95 348/345 ms与16,680 KiB峰值，因此成为默认。校验融合后的两次复跑结果如下：
 
 | 指标 | 样本1 | 样本2 |
 |---|---:|---:|

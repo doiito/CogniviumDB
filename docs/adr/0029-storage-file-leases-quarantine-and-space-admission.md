@@ -99,7 +99,7 @@ freeze soft threshold需为一次最大 batch 和一次 compaction output 留 he
 
 2026-09-08 已完成独立 lifecycle 模块、Base/run `Weak` reader lease、Manifest view 差集、确定性 quarantine/purge、启动 orphan 协调、总 entry/bytes admission、显式 backup maintenance lease 和结构化指标。定向测试覆盖 Base/run pinned view、释放后回收、grace、file/byte budget、未知文件、base/entry symlink、非 UTF-8、总 entry 上限、重启 orphan、反压原子性及释放空间后重试。
 
-同日 production 1m 基准在 `/dev-data` ext4、块设备报告 `ROTA=1` 的工作盘执行 100 次 freeze、32 次 compaction，过程中删除 128 个历史文件/455,448,562 bytes；纯 run 阶段活动与受管文件均为 175,161,165 bytes。checkpoint 在故意 pinned 四个 run 时峰值为 350,316,629 bytes，释放 lease 后 41,894 µs 回收 175,158,699 bytes，活动与受管文件均收敛到 175,157,930 bytes（1.000×），目录最终只有 Manifest 与活动 Base。100k 显式回收耗时 43,235 µs。该设备由 WSL 报告为 Virtual Disk，结果包含 OS/宿主页缓存，不宣称裸盘或冷缓存 HDD SLA。
+同日 production 1m 基准在 `${PERSISTENT_DIR}` ext4、块设备报告 `ROTA=1` 的工作盘执行 100 次 freeze、32 次 compaction，过程中删除 128 个历史文件/455,448,562 bytes；纯 run 阶段活动与受管文件均为 175,161,165 bytes。checkpoint 在故意 pinned 四个 run 时峰值为 350,316,629 bytes，释放 lease 后 41,894 µs 回收 175,158,699 bytes，活动与受管文件均收敛到 175,157,930 bytes（1.000×），目录最终只有 Manifest 与活动 Base。100k 显式回收耗时 43,235 µs。该设备由 WSL 报告为 Virtual Disk，结果包含 OS/宿主页缓存，不宣称裸盘或冷缓存 HDD SLA。
 
 ## 后果
 

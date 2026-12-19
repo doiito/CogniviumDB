@@ -3,6 +3,14 @@ description: Validate GCC 14.2.0 and export the native compiler, archive tools a
 runs:
   using: composite
   steps:
+    - name: Keep temporary files on the runner workspace volume
+      shell: bash
+      run: |
+        set -euo pipefail
+        directory="$(mktemp -d "$RUNNER_TEMP/cognivium.XXXXXXXX")"
+        case "$(realpath "$directory")/" in /tmp/*|/dev/shm/*) exit 1 ;; esac
+        case "$(stat -f -c %T "$directory")" in tmpfs|ramfs) exit 1 ;; esac
+        echo "TMPDIR=$directory" >> "$GITHUB_ENV"
     - name: Install and validate native GCC 14.2.0
       shell: bash
       run: |

@@ -55,7 +55,7 @@ header、质心、变换符号和记录 section 分别校验 CRC，完整 payloa
 
 本阶段先冻结 scalar oracle 和 artifact，再以持久块设备上的 profile 决定加速内核。事件扫描是构建期分支密集路径；查询期位平面点积是优先 SIMD 候选。后续[ADR-0295](0295-extended-rabitq-query-kernels.md)已按该边界交付独立kernel adapter、运行时feature detection和portable差分，不改变本ADR格式。
 
-x86-64 与 ARM64 的 portable build/test 是硬门禁；AVX2/AVX-512 与 NEON 分别需要对应真机证据。当前AVX2已有本机成对证据并由Engine Auto启用，NEON仅完成交叉编译，原生ARM64门禁仍开放。性能报告必须使用 `/dev-data` 或明确识别的持久设备，不使用 `/tmp`/tmpfs 形成 HDD 结论。
+x86-64 与 ARM64 的 portable build/test 是硬门禁；AVX2/AVX-512 与 NEON 分别需要对应真机证据。当前AVX2已有本机成对证据并由Engine Auto启用，NEON仅完成交叉编译，原生ARM64门禁仍开放。性能报告必须使用 `${PERSISTENT_DIR}` 或明确识别的持久设备，不使用 `/tmp`/tmpfs 形成 HDD 结论。
 
 ## 验证门禁
 

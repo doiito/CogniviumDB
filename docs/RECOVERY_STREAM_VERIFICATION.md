@@ -18,7 +18,7 @@
 
 ## 正确性和集成门禁
 
-最终源码 `0d8c222` 在 `/dev-data/ai-test/project_report/td_agent/CogniviumDB-verify-tmp` 完成 `./scripts/verify.sh`，退出码 0：
+最终源码 `0d8c222` 在 `${PERSISTENT_DIR}` 完成 `./scripts/verify.sh`，退出码 0：
 
 - 默认 workspace/all-targets：408 passed、0 failed、19 ignored。ignored 为显式性能或外部环境测试，不解释成已执行；本次三次性能探针另行实际运行成功。
 - 默认与全特性 Clippy、格式、production 构建、源文件 3,000 行上限、依赖方向/安全核心及正式文档门禁通过。恢复编排、测试、性能探针和 WAL adapter 独立分文件。
@@ -35,7 +35,7 @@
 
 所有探针使用 production profile、干净源码。最终样本绑定 `0d8c222`，初次样本绑定 `189ba68`，哈希分项绑定 `be3951b`。性能运行前已等待本轮完整验证及构建结束；主机不独占，不进行共享主机的全局 cache eviction。
 
-介质为 `/dev/sdd1` 的 ext4，型号显示 Virtual Disk、ROTA=1。OS cache 为热态；不是已确认的真实 HDD，更不是冷缓存、超缓存规模、受限 cgroup 或 ARM64 实测。
+介质为 `${TEST_BLOCK_DEVICE}` 的 ext4，型号显示 Virtual Disk、ROTA=1。OS cache 为热态；不是已确认的真实 HDD，更不是冷缓存、超缓存规模、受限 cgroup 或 ARM64 实测。
 
 恢复核心探针在同一已打开 storage 上，以 256 个 4 KiB Resource、完整 checkpoint 做 30 对交替顺序 A/B。旧路径在测试中复现 collecting WAL、checkpoint 全量排序、payload map、State 构建流程，复用相同底层 reader；双方执行相同 migration 检查。该组件不含 storage 打开的深度校验与实际索引构建，也不是旧版完整二进制的启动 A/B。新路径保留新增物理身份/覆盖校验，不降低正确性条件以对齐耗时。
 
@@ -81,7 +81,7 @@
 
 ## 原始数据、CI 与后续门禁
 
-三份完整原始报告按有序 case 无损拆分到 [归档索引](performance-reports/2026-09-10-recovery/index.json)，每文件不超过 3,000 行。索引保留完整 header、原始文件 SHA-256 和 case 顺序；重组 JSON 与测试目录中的完整报告逐项 deep-equal 验证通过。初次回归和全部样本均保留，不只保存摘要或较好结果。
+三份完整原始报告按有序 case 无损拆分到 归档索引（本地留存），每文件不超过 3,000 行。索引保留完整 header、原始文件 SHA-256 和 case 顺序；重组 JSON 与测试目录中的完整报告逐项 deep-equal 验证通过。初次回归和全部样本均保留，不只保存摘要或较好结果。
 
 代码候选 `0d8c222` 的 [CI run 34453134493](https://github.com/doiito/CogniviumDB/actions/runs/34453134493) 中，quality-x86-64、quality-arm64、audit 均为 failure 且 steps=0；三个 check-run 的 annotation 独立确认账号付款/消费额度限制，任务未启动，双向备份矩阵 skipped。更早 `d58fcf5` 的 [run 34450328556](https://github.com/doiito/CogniviumDB/actions/runs/34450328556) 原因相同。未修改账号付费设置或削弱 workflow；本地成功不替代双原生及双向互换门禁，额度恢复后须对最终提交重新完整运行。
 

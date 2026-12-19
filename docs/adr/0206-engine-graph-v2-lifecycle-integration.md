@@ -31,7 +31,7 @@ V1配置把`source_generation`放在根对象；V2为保持external/layout模块
    V2的结果页、vertex映射与extent读取共用该硬上限，不能继续使用只适合eager provider的零I/O预算。Provider以
    `min(request limit, total rows - offset)`规划结果/identity上界，避免小结果被未使用的page limit虚假拒绝；仍按每个可能extent的
    最大读取量在首个I/O前保守预演。`offset == total rows`在完成root与snapshot校验后直接返回空页，不要求或发出data I/O。
-7. OpenAPI provider枚举显式加入V2 identity。Engine持久集成测试必须位于仓库`/dev-data`文件系统，覆盖V2 build/activate/query、
+7. OpenAPI provider枚举显式加入V2 identity。Engine持久集成测试必须位于仓库`${PERSISTENT_DIR}`文件系统，覆盖V2 build/activate/query、
    写入后stale、maintenance新代际、restart与backup restore；HTTP测试覆盖正式管理路由。正确性测试不作为HDD性能证据。
 
 ## 兼容与门禁

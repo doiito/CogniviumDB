@@ -47,7 +47,7 @@ row-group cache 只用于能完整驻留的 reader 或显式 materialization，�
 - corruption：open 仍拒绝 header、dictionary、ordinal、varint、RLE、bitmap、offset、payload、CRC/digest 损坏；
 - cache：不能完整驻留的 reader 执行 point/scan 后不增加 occupancy；可完整驻留 reader 的 warm point/scan 与 cold 选择性结果相同；clone 并发结果确定且 cache hard limit 不变；
 - architecture：x86-64 与原生 ARM64 跑相同差分和 checked-in canonical digest；
-- performance：在同一 `/dev-data` persistent workload 重跑 production 100k/1m。相对无界基线，关键 P95 不得回退超过 3%，相对有界全组解码必须至少改善 10%；同时报告 P50/P95/P99、RSS、cache bytes/eviction 和 `/proc/self/io`。
+- performance：在同一 `${PERSISTENT_DIR}` persistent workload 重跑 production 100k/1m。相对无界基线，关键 P95 不得回退超过 3%，相对有界全组解码必须至少改善 10%；同时报告 P50/P95/P99、RSS、cache bytes/eviction 和 `/proc/self/io`。
 
 ## 后果
 

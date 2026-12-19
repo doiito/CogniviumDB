@@ -65,7 +65,7 @@ Zstandard、portable/auto CRC、小WAL段和blocked Bloom组合的8轮服务E2E�
 ## 持久介质30对消融
 
 原始报告：
-[2026-09-15-contradiction-endpoint-persistent-x86_64.json](performance-reports/2026-09-15-contradiction-endpoint-persistent-x86_64.json)。
+2026-09-15-contradiction-endpoint-persistent-x86_64.json（本地留存）。
 复现入口为`scripts/bench-contradiction-hdd.sh`；测试和报告路径都拒绝`/tmp`、`/dev/shm`、tmpfs及ramfs，
 报告使用`create_new`防止覆盖。
 
@@ -82,7 +82,7 @@ Zstandard、portable/auto CRC、小WAL段和blocked Bloom组合的8轮服务E2E�
 encoded CRC；实际只物化307 B。两条路径的Linux process physical read/write均为0，说明样本由OS cache
 服务；`schedstat`对亚毫秒调用出现0或约4 ms量化，因此CPU相对区间明确为null，没有用伪造的最小值。
 
-介质为`/dev/sdd1` ext4，`lsblk`报告ROTA=1但型号是`Virtual Disk`，宿主不独占且未清cache。因此这些
+介质为`${TEST_BLOCK_DEVICE}` ext4，`lsblk`报告ROTA=1但型号是`Virtual Disk`，宿主不独占且未清cache。因此这些
 数据证明访问算法和warm软件放大改善，不证明物理HDD寻道、cold-cache尾延迟或设备吞吐。
 
 ## 开放硬门禁

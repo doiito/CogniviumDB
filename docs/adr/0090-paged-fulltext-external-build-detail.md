@@ -84,7 +84,7 @@ Analyzer SPI已经声明单文档内存上界，但没有声明全source的term/
 - duplicate key、watermark回退、shape records/bytes越界、单文档/run、runs/pass/scratch/final上限失败且不返回发布结果；
 - run每个header/footer长度、版本、config/snapshot、key顺序、CRC、digest、截断和尾随损坏矩阵；
 - workspace write/open/read/remove与scratch峰值守恒，成功后scratch为零，final恰为三个；
-- Runtime persistent `/dev-data` workspace的build→同步发布→Manifest→range reopen→查询E2E。
+- Runtime persistent `${PERSISTENT_DIR}` workspace的build→同步发布→Manifest→range reopen→查询E2E。
 
 1m默认配额与资源守恒已有ADR-0092的Raw单样本证据；原生x86-64/ARM64、30样本分布和物理HDD cold/warm/干扰矩阵仍是发布硬门禁。普通CI可以运行较小的多pass确定性测试，但不得用`/tmp`时延冒充HDD证据。没有物理HDD双架构证据，不默认启用scratch压缩、自定义SIMD、`io_uring`或Direct I/O。
 
@@ -100,5 +100,5 @@ Analyzer SPI已经声明单文档内存上界，但没有声明全source的term/
 
 - 2026-09-12：完成步骤4a的测试域基础设施。tagged Posting/Document/tombstone记录、规范delta-varint、run header/page/footer、页CRC、payload BLAKE3、冻结config/snapshot、严格key顺序、chunk charge/spill、2路多轮归并、跨run重复拒绝和受计划约束的workspace账本共通过8项定向测试。
 - 同日完成data流式发射原型：最终run的layout pass不写final，emit pass顺序生成header与页面；Raw配置下与buffered canonical writer的data文件逐字节相同，term/document/tenant目录项逐项相同。上述模块暂受`cfg(test)`约束；digest-key目录外排、三文件final、receipt与Runtime持久E2E完成前不声明External build mode，也不暴露半完成生产入口。
-- 同日完成步骤4b：tagged run加入目录项，目录外排/固定fan-in归并和top→branch→leaf三遍流式发射进入生产模块；Provider声明`External`，完整producer顺序生成data/directory/metadata，三个final成功后清零scratch并返回受复核receipt。Raw/LZ4/Zstandard在仓库所在持久`/dev-data`工作区均与buffered oracle三文件逐字节相同，Any/All/Phrase score bits相同；空制品、重复投影、源shape越界和冻结计划篡改均在不可见staging中失败。
+- 同日完成步骤4b：tagged run加入目录项，目录外排/固定fan-in归并和top→branch→leaf三遍流式发射进入生产模块；Provider声明`External`，完整producer顺序生成data/directory/metadata，三个final成功后清零scratch并返回受复核receipt。Raw/LZ4/Zstandard在仓库所在持久`${PERSISTENT_DIR}`工作区均与buffered oracle三文件逐字节相同，Any/All/Phrase score bits相同；空制品、重复投影、源shape越界和冻结计划篡改均在不可见staging中失败。
 - 同日补齐通用源形状与Analyzer内存合同：source声明总量、最大记录和最大文本，Store与Provider双层复核；Unicode Analyzer提供单调`analyze_memory_bound`，计划将其峰值纳入父级预准入。ADR-0091随后完成Engine接入，ADR-0092的1m Raw单样本关闭默认Provider配额与资源守恒，ADR-0094完成x86-64虚拟盘30样本codec；偏斜/并发、物理HDD或原生ARM64门禁仍开放。

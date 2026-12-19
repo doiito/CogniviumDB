@@ -38,12 +38,12 @@ cargo build --profile production --workspace --all-targets --all-features
 ## 持久介质 A/B
 
 报告绑定 clean revision `40ca6179e6b4a221683da210449b5c1329302fb6`，位于
-[原始报告](performance-reports/2026-09-15-engine-typed-pagination-persistent-x86_64.json)，SHA-256 为
+原始报告（本地留存），SHA-256 为
 `51d24b997016e2df60f8996d8c3dcd79a09ec729d01ade4a59bef47119f15249`。配置为 4,096 个资源、
 8 个租户、4 KiB payload、128-row group、三种 codec、七类 workload，每臂 30 个交替样本。每次
 查询均与内存 authority baseline 对拍完整 JSON digest、snapshot 和实际算子。
 
-环境是 `/dev/sdd1` ext4、x86-64 WSL2、warm cache、非独占 `Virtual Disk`；CRC auto 选择
+环境是 `${TEST_BLOCK_DEVICE}` ext4、x86-64 WSL2、warm cache、非独占 `Virtual Disk`；CRC auto 选择
 `x86_pclmulqdq`。本轮没有 cache eviction、leaf block 统计或物理读证据，所以报告 verdict 是
 `persistent_regression_only`，不是物理 HDD 或原生 x86-64/ARM64 发布认证。
 

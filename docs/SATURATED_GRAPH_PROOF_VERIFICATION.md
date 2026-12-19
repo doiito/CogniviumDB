@@ -32,7 +32,7 @@
   facts重排摘要不变；无证明不改变Core摘要；有效证明同时改变authority及distribution摘要。
 - `clippy-final.log`：实现及最终真实模型测试增强后的全workspace/all-target/all-feature严格Clippy通过。
   格式、架构/固定工具链和正式文档检查通过。所有修改文件低于3,000行。
-- `arm64-cross.log`：固定`/base-devp/rust-builder-linux-musl-14.2.0` GCC 14.2.0，
+- `arm64-cross.log`：固定`${COGNIVIUM_RUST_BUILDER_ROOT}` GCC 14.2.0，
   全workspace/all-target/all-feature ARM64交叉检查通过（1分21秒）；不是原生ARM64执行证据。
 - `real-rotation.log`：显式真实模型33窗口于本轮退出0，1项通过（192.26秒，编译11.66秒）。
   正式RuntimeConfig仍为4 GiB父配额，固定pipeline/native摘要与原失败完全相同；第32/33窗口head 728/748、

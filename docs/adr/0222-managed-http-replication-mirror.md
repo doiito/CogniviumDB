@@ -41,7 +41,7 @@ manifest、单包payload、下载暂存总量、codec memory、设备capacity re
   SIGINT/SIGTERM只在可恢复边界取消；未完成页由现有ledger语义处理。
 
 凭据只能来自绝对、非symlink regular token file，读取上限16 KiB，允许一个结尾换行但禁止其他控制字节。默认只接受HTTPS；明文HTTP仅能由
-显式开关用于loopback测试。路径必须是绝对UTF-8，spool必须位于持久文件系统；功能测试可在仓库所在`/dev-data`工作区运行，但不得据此声称
+显式开关用于loopback测试。路径必须是绝对UTF-8，spool必须位于持久文件系统；功能测试可在仓库所在`${PERSISTENT_DIR}`工作区运行，但不得据此声称
 物理HDD性能结论。
 
 ## 回执与可观测性
@@ -61,7 +61,7 @@ manifest、单包payload、下载暂存总量、codec memory、设备capacity re
 
 `replication-mirror`已按本决策组合严格客户端、本地可恢复sink和耐久镜像控制；`cognivium-replication-mirror`已提供`sync`/`run`、凭据文件、
 整包资源上限、周期deadline、轮询与有限指数退避。游标控制测试覆盖身份/seed/摘要链、持久推进、单写者竞争和摘要篡改；真实服务与独立CLI进程E2E在
-仓库所在`/dev-data`持久工作区完成首次package、重复零传输、来源新增package后的继续推进，并对两个spool package执行完整强校验。
+仓库所在`${PERSISTENT_DIR}`持久工作区完成首次package、重复零传输、来源新增package后的继续推进，并对两个spool package执行完整强校验。
 
 全workspace/all-feature测试、workspace/all-target/all-feature strict Clippy、全workspace/all-target/all-feature production构建、正式文档和3,000行架构门禁均通过。
 本机不是合格的双原生物理HDD环境，故没有生成新的性能认证报告，也不改变压缩、SIMD、Direct I/O或`io_uring`默认决策。

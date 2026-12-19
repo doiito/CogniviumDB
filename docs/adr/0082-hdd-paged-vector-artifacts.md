@@ -182,7 +182,7 @@ x86-64 与 ARM64 原生 runner 都必须执行 workspace、golden format、强�
 4. 实现分页向量 format、exact scan oracle、overlay、内存/I/O budget 和旧热层差分测试，先使用 bounded bytes fixture。
 5. 实现 streaming artifact producer/local publisher，切换冷层 build，补容量、崩溃、backup 和 reclaim 矩阵。
 6. 接入 `claim-vector` 可选 Provider、健康/rebuild/metrics/CLI、HTTP E2E 与正式运维文档。
-7. 在 `/dev-data` 持久盘执行 component/E2E 报告；再在受控 x86-64、ARM64 和物理 HDD runner 关闭各自门禁。
+7. 在 `${PERSISTENT_DIR}` 持久盘执行 component/E2E 报告；再在受控 x86-64、ARM64 和物理 HDD runner 关闭各自门禁。
 8. 仅依据报告决定 adaptive codec、量化 SIMD candidate、`io_uring` 或 Direct I/O 是否进入下一份优化 ADR。
 
 ## 后果

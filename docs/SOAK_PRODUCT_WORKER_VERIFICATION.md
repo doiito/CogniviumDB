@@ -51,7 +51,7 @@ passed; full workspace/all targets/all features, GCC 14.2.0 AArch64 C toolchain
 三窗口E2E位于workspace持久目录而非`/tmp`：
 
 ```text
-mount: /dev/sdd1, ext4
+mount: ${TEST_BLOCK_DEVICE}, ext4
 device model: Virtual Disk
 events: 3
 database head: 0 -> 2 -> 4 -> 6

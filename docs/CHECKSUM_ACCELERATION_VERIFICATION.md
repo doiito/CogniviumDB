@@ -2,7 +2,7 @@
 
 - 日期：2026-09-12
 - 设计：[ADR-0048](adr/0048-hdd-profile-and-checksum-codec-kernels.md)、[ADR-0031](adr/0031-cross-architecture-performance-and-io-acceleration.md)
-- 报告：[2026-09-12-crc-kernels-current.json](performance-reports/2026-09-12-crc-kernels-current.json)
+- 报告：2026-09-12-crc-kernels-current.json（本地留存）
 - 状态：当前x86-64 CPU门禁通过；原生ARM64与物理HDD端到端开放
 
 ## 验证对象
@@ -26,4 +26,4 @@
 
 结果支持维持`auto`生产默认、`portable`兼容/差分门禁和`hardware`显式能力要求。没有收益理由新增产品`unsafe` intrinsic、全局`target-cpu=native`或改变CRC多项式。Raw页继续一次遍历同时验证相同的encoded/decoded声明；压缩页继续先验证encoded CRC、受限解压、再验证decoded CRC，不能为节省一次遍历合并两个故障域。
 
-报告文件写在`/dev/sdd1`持久ext4，但计时输入是CPU resident bytes，没有WAL、fsync或设备读取。因此它只证明当前x86-64内核计算收益，不证明物理HDD吞吐、cold cache、混合维护、ARM64性能或端到端SLO。`io_uring`和Direct I/O属于I/O调度问题，也不能由本报告授权。
+报告文件写在`${TEST_BLOCK_DEVICE}`持久ext4，但计时输入是CPU resident bytes，没有WAL、fsync或设备读取。因此它只证明当前x86-64内核计算收益，不证明物理HDD吞吐、cold cache、混合维护、ARM64性能或端到端SLO。`io_uring`和Direct I/O属于I/O调度问题，也不能由本报告授权。

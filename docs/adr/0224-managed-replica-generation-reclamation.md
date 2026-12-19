@@ -104,6 +104,6 @@ src/engine/replication/install/
 
 实现新增独立 `generation_store/reclamation.rs`，以根发布锁、expected-current fence、完整 namespace 删除证明、候选数据库独占锁、同文件系统私有 rename 和双目录同步完成有界回收。store 启动先验证全部 staging 项再清理规范 `install-*`/`gc-*`，未知或特殊项不会因遍历顺序造成部分删除。服务端多代解析只在 CURRENT 变化时扫描 generation 名称，并按完整 parent digest 读取实际祖先 Manifest；守护进程刷新与回收由同一串行 blocking 维护任务按两个独立截止时间执行。
 
-自动化覆盖 `g1 -> g2 -> g3` 一次追赶、中间 Manifest 缺失拒绝、同长度中间 payload 损坏不被误报为已 scrub、最终代完整验证、expected-current 零删除延期、当前代保护、进程内和独立进程共享锁 lease skip、未打开中间代回收、释放 lease 后重试、五个回收耐久边界的 error/panic/独立 `exit(86)` 恢复，以及真实 `cogniviumd` 进程在线追赶到 head=3、保留外部 pin、释放后自动删除和写栅栏。测试工作目录位于 `/dev-data` 持久文件系统，不使用 `/tmp` 或 tmpfs。
+自动化覆盖 `g1 -> g2 -> g3` 一次追赶、中间 Manifest 缺失拒绝、同长度中间 payload 损坏不被误报为已 scrub、最终代完整验证、expected-current 零删除延期、当前代保护、进程内和独立进程共享锁 lease skip、未打开中间代回收、释放 lease 后重试、五个回收耐久边界的 error/panic/独立 `exit(86)` 恢复，以及真实 `cogniviumd` 进程在线追赶到 head=3、保留外部 pin、释放后自动删除和写栅栏。测试工作目录位于 `${PERSISTENT_DIR}` 持久文件系统，不使用 `/tmp` 或 tmpfs。
 
 当前设备仍不是经认证的独占物理 HDD，本地执行也不能替代原生 ARM64 与双向 fixture 消费；因此本实现没有据此切换默认 codec、增加手写 SIMD、Direct I/O 或 `io_uring`。

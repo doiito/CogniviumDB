@@ -24,7 +24,7 @@
 
 ## 集成验证
 
-production HTTP E2E 使用仓库所在`/dev/sdd1` ext4持久文件系统完成完整长流程。最终服务经历自愈和多次重启后，
+production HTTP E2E 使用仓库所在`${TEST_BLOCK_DEVICE}` ext4持久文件系统完成完整长流程。最终服务经历自愈和多次重启后，
 脚本重新发布当前head备份、执行`verify-backup`、从该最终备份生成独立副本generation，再以只读角色启动、查询、
 验证409写栅栏及拒绝前后WAL逐文件摘要不变，最后执行数据库verify。此前会在最终备份报
 `claim-fulltext generation 5`文件缺失；修复后全链路通过。

@@ -77,7 +77,7 @@ pread/顺序读路径。
 3. manifest/config/descriptor/authority任一摘要漂移均不能安装；
 4. base到固定head的每个commit（含空delta）连续，重启、checkpoint和backup restore结果一致；
 5. 安装CAS竞争、I/O故障、短读、CRC/压缩损坏和WAL后runtime故障均有失败关闭测试；
-6. `/dev-data`上的真实持久介质基准报告吞吐、p50/p95/p99、读放大、CPU和内存峰值，不使用`/tmp`认证；
+6. `${PERSISTENT_DIR}`上的真实持久介质基准报告吞吐、p50/p95/p99、读放大、CPU和内存峰值，不使用`/tmp`认证；
 7. x86-64原生与ARM64原生/受控仿真执行线格式golden、codec/CRC、恢复与E2E硬门禁；
 8. strict Clippy、生产构建、fault、E2E、正式文档和文件行数门禁全部通过。
 

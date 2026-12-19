@@ -39,7 +39,7 @@ Run先对完整Vec执行outer size/header/footer/coverage校验，再一次性�
 1. Base full-region、Run shared-region、非零encoder region的canonical bytes/digest和所有现有MVCC oracle不变。
 2. region越界、截断、外层合法但inner损坏、inner合法但outer损坏均fail closed；reader clone/Run clone必须共享同一source。
 3. 测试提供可观察的strong-count或等价证明，确认Run与inner reader没有第二个encoded allocation。
-4. `/dev-data` 1m workload相对ADR-0039 Base-only基线819,504 KiB不增加峰值，并保持publish吞吐/Run与Base point P95/checkpoint门限及1.000×物理放大。
+4. `${PERSISTENT_DIR}` 1m workload相对ADR-0039 Base-only基线819,504 KiB不增加峰值，并保持publish吞吐/Run与Base point P95/checkpoint门限及1.000×物理放大。
 5. x86-64/ARM64质量、审计和双向backup门禁全绿；region边界不使用native endian、指针宽度或unsafe。
 
 ## 影响

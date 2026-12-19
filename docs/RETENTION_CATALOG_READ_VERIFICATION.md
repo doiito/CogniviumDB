@@ -41,8 +41,8 @@ revision；逻辑 config/artifact 字节不是 allocator、RSS 或物理空间�
 - Engine：`5cbe6ce42e1781bfa3f595d83dd910a889db5b2a2df55cbc9770bc5a5961fd20`
 
 工具链为 Rust 1.98.1、`/usr/local/gcc-14.2.0`；ARM64 使用既定
-`/base-devp/rust-builder-linux-musl-14.2.0`。编译根为 tmpfs，新增备份和真实 runtime 测试数据使用
-`/dev-data` 持久 ext4。共享 Virtual Disk 不是物理 HDD，组件耗时不构成性能基准。
+`${COGNIVIUM_RUST_BUILDER_ROOT}`。编译根为 tmpfs，新增备份和真实 runtime 测试数据使用
+`${PERSISTENT_DIR}` 持久 ext4。共享 Virtual Disk 不是物理 HDD，组件耗时不构成性能基准。
 
 ## 未完成
 

@@ -24,7 +24,7 @@ workspace全目标全特性测试编译与默认并发测试（含主库、soak�
 SDK、八配置daemon和MCP E2E。失败立即停止，保存源码/Cargo JSON/实际程序SHA、
 命令/日志/阶段及runner终态，未运行不标通过；运行期间不改变主线源码或文档。
 
-Rust1.98.1、GCC14.2.0、原/base-devp/rust-builder-linux-musl-14.2.0保持不变；主线
+Rust1.98.1、GCC14.2.0、原${COGNIVIUM_RUST_BUILDER_ROOT}保持不变；主线
 独占target/build-main-0388.zybuLj、jobs2、CARGO_INCREMENTAL=0、ORT_DISABLE_TELEMETRY=1、
 持久ext4/TMPDIR和8 GiB保护。验证E2E需要本地监听权限；不去云端重做本地可测项目。
 不放宽30秒组件期限、真实内存cap、容量/ENOSPC、配对60秒/4 GiB及现有性能门禁。

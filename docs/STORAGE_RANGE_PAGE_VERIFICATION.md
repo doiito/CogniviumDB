@@ -49,5 +49,5 @@ cargo clippy -p cognivium-storage-api -p cognivium-storage-columnar \
 - 当前提交原生x86-64与ARM64的同格式、同结果、corruption和E2E矩阵；
 - 只有上述profile证明端到端收益，才调整extent/压缩默认值或启用新的SIMD、Direct I/O、`io_uring`路径。
 
-当前`/dev-data`为持久ext4但leaf报告Virtual Disk；本记录不把它称为物理HDD认证，也不使用`/tmp`/tmpfs
+当前`${PERSISTENT_DIR}`为持久ext4但leaf报告Virtual Disk；本记录不把它称为物理HDD认证，也不使用`/tmp`/tmpfs
 数据裁决存储性能。

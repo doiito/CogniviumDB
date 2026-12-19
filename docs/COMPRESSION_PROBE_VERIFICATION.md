@@ -14,13 +14,13 @@
 
 本机 x86-64 覆盖 0/127/128 byte、完整 byte alphabet、period 64/251、每四 byte 噪声 mixed、16 个种子的 16/32/64 KiB 随机页、首尾窗口、8 候选上限、重复与 8 线程确定性。真实 Columnar 和 recovery pack 测试覆盖两个 codec 的 accepted/rejected/fallback 计账、扩展动态分派、未知 key 的 mutation-before-failure、旧配置默认值、损坏拒绝以及既有 Raw/Zstandard/LZ4 digest 不变。
 
-`TMPDIR=/dev-data/ai-test/project_report/td_agent/.cognivium-test-tmp ./scripts/verify.sh` 已在允许本地回环 socket 的执行边界以退出码 0 通过：format、workspace Clippy/tests、locked production build、Rust/Go/Java 8 SDK、C11/C++17 ABI 与 ASan/UBSan/LSan=0、发布/WAL/备份/恢复故障注入、实际旧 writer，以及 Raw/Zstandard/LZ4 × auto/portable CRC 的八组服务 E2E。架构门禁同时确认跨语言源码文件均不超过 3000 行、依赖方向和 safe-core 边界成立；正式文档引用门禁通过。
+`TMPDIR=${PERSISTENT_DIR} ./scripts/verify.sh` 已在允许本地回环 socket 的执行边界以退出码 0 通过：format、workspace Clippy/tests、locked production build、Rust/Go/Java 8 SDK、C11/C++17 ABI 与 ASan/UBSan/LSan=0、发布/WAL/备份/恢复故障注入、实际旧 writer，以及 Raw/Zstandard/LZ4 × auto/portable CRC 的八组服务 E2E。架构门禁同时确认跨语言源码文件均不超过 3000 行、依赖方向和 safe-core 边界成立；正式文档引用门禁通过。
 
 原生 x86-64/ARM64 CI 已配置为阻断矩阵，但提交 `393e6f8` 的 [CI run 34597277535](https://github.com/doiito/CogniviumDB/actions/runs/34597277535) 没有执行产品步骤：`quality-x86-64`、`quality-arm64`、`audit` 均为 `steps=[]`、`runner_id=0`，check-run 注解明确指出账户近期付款失败或 spending limit 需要提高；跨架构 consumer 随之 skipped。这是外部 runner/计费阻断，不是产品测试失败，也不能记为通过。不能用本机固定决策、cross compile 或 QEMU 代替原生 ARM64 结论。目标物理 HDD 的 cold/warm、超内存、维护干扰和长期稳定性也仍为开放门禁。
 
 ## Probe-only CPU 对照
 
-原始报告：[compression-probe-cpu.json](performance-reports/2026-09-11-compression-probe-cpu.json)，SHA-256 `08372641837a7b07d045677db375941ce9a575b6eff212ed2eb6825046f68f74`，实现/benchmark revision `d1866b6fe7db8b1cbca60be5d2999e5e87b32a4a`。production profile；16/32/64 KiB × repeated/periodic251/mixed/random；每策略 30 个交替配对样本，每样本 512 次；输入 resident，不含 codec、分配、CRC 或 I/O。
+原始报告：compression-probe-cpu.json（本地留存），SHA-256 `08372641837a7b07d045677db375941ce9a575b6eff212ed2eb6825046f68f74`，实现/benchmark revision `d1866b6fe7db8b1cbca60be5d2999e5e87b32a4a`。production profile；16/32/64 KiB × repeated/periodic251/mixed/random；每策略 30 个交替配对样本，每样本 512 次；输入 resident，不含 codec、分配、CRC 或 I/O。
 
 新探测器对 repeated、periodic251、mixed 均为 true，对 random 均为 false；旧策略只识别 repeated。随机页新路径 P50 为约 498/517/515 ns/页，旧路径约 172/172/234 ns/页；相对值较高，但绝对增加约 0.28～0.35 µs/页，因此必须由完整 writer 门禁裁决。mixed 因消除 stride aliasing，P50 从约 170～235 ns/页降至 69～73 ns/页。
 
@@ -28,7 +28,7 @@
 
 ## 完整 writer CPU 门禁
 
-原始报告：[compression-probe-writer-cpu-ab.json](performance-reports/2026-09-11-compression-probe-writer-cpu-ab.json)，SHA-256 `160eba2d826241d93d98c28e20dfb78e0b96af701aafc795280ddd8280ba3fa9`，实现 revision `41bcdda1f4229658c57d71c850049a060d8462f3`。计时从 512 × 4 KiB resident rows 到完整 immutable group parts，包含 probe、被选择的 LZ4/Zstandard、authority/payload/page/group CRC 和分配，不含序列化写、I/O 或 fsync。每 case 30 对轮换样本。
+原始报告：compression-probe-writer-cpu-ab.json（本地留存），SHA-256 `160eba2d826241d93d98c28e20dfb78e0b96af701aafc795280ddd8280ba3fa9`，实现 revision `41bcdda1f4229658c57d71c850049a060d8462f3`。计时从 512 × 4 KiB resident rows 到完整 immutable group parts，包含 probe、被选择的 LZ4/Zstandard、authority/payload/page/group CRC 和分配，不含序列化写、I/O 或 fsync。每 case 30 对轮换样本。
 
 随机页的两个策略均生成与旧策略相同的 Raw bytes，codec calls 为 0。结果如下，正数表示新探测器较慢：
 
@@ -45,7 +45,7 @@
 
 ## 持久文件容量与全路径对照
 
-原始报告：[compression-probe-persistent-ab.json](performance-reports/2026-09-11-compression-probe-persistent-ab.json)，SHA-256 `82c479ca91a8f44cb07e81d3992e04725aadb35fd9a6ec76dd90c4e1875cb34e`，实现 revision `41bcdda1f4229658c57d71c850049a060d8462f3`。环境为 x86-64、Linux/WSL2、`/dev/sdd1` ext4、`ROTA=1 Virtual Disk`。每 case 30 对轮换 fresh file，写计时包含完整 group 构造、bounded vectored write 与 `sync_all`，随后立即重开、读取、CRC 和解码。
+原始报告：compression-probe-persistent-ab.json（本地留存），SHA-256 `82c479ca91a8f44cb07e81d3992e04725aadb35fd9a6ec76dd90c4e1875cb34e`，实现 revision `41bcdda1f4229658c57d71c850049a060d8462f3`。环境为 x86-64、Linux/WSL2、`${TEST_BLOCK_DEVICE}` ext4、`ROTA=1 Virtual Disk`。每 case 30 对轮换 fresh file，写计时包含完整 group 构造、bounded vectored write 与 `sync_all`，随后立即重开、读取、CRC 和解码。
 
 | 页 | 旧策略 Raw | period=251 LZ4 / Zstandard | mixed LZ4 / Zstandard |
 |---:|---:|---:|---:|
@@ -71,7 +71,7 @@ COGNIVIUM_COMPRESSION_PROBE_WRITER_CPU_REPORT=$PWD/docs/performance-reports/prob
   format_v3::hdd_codec_bench::writer_cpu_probe_policy_ab --locked --offline \
   -- --ignored --exact --nocapture
 
-COGNIVIUM_LZ4_HDD_ROOT=/dev-data/cognivium-bench \
+COGNIVIUM_LZ4_HDD_ROOT=${PERSISTENT_DIR} \
 COGNIVIUM_COMPRESSION_PROBE_HDD_REPORT=$PWD/docs/performance-reports/probe-persistent.json \
   cargo test --profile production -p cognivium-storage-columnar \
   format_v3::hdd_codec_bench::persistent_probe_policy_ab --locked --offline \

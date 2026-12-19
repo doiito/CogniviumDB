@@ -2,9 +2,9 @@
 
 ## 范围与结论
 
-本记录验证 ADR-0082 的范围制品、流式发布、分页 exact scan、CRC/codec、顺序 extent 与完整page key fence。当前格式实现版本为 `3505749fe1e21e4a5498e8b6337ee4aebc4c5945`；最新原始报告为 [`performance-reports/2026-09-12-paged-vector-hdd-key-fence.json`](performance-reports/2026-09-12-paged-vector-hdd-key-fence.json)，SHA-256 为 `5af19645259f634eebfc54546e17df5d92db580dcddd0c4e26e90f93e00ad46d`。优化前、第一版窗口和minor-0 coalesced报告也独立保留，不能用最新报告覆盖失败或中间证据。
+本记录验证 ADR-0082 的范围制品、流式发布、分页 exact scan、CRC/codec、顺序 extent 与完整page key fence。当前格式实现版本为 `3505749fe1e21e4a5498e8b6337ee4aebc4c5945`；最新原始报告为 `performance-reports/2026-09-12-paged-vector-hdd-key-fence.json`（本地留存），SHA-256 为 `5af19645259f634eebfc54546e17df5d92db580dcddd0c4e26e90f93e00ad46d`。优化前、第一版窗口和minor-0 coalesced报告也独立保留，不能用最新报告覆盖失败或中间证据。
 
-软件路径和当前 x86-64 持久文件系统回归通过；产品整体仍为 Partial。测试盘是 `/dev/sdd1` ext4，设备报告 `ROTA=1 Virtual Disk`，宿主页缓存未清理，六个 case 的进程 physical read bytes 均为0。因此本记录不声称物理 HDD、cold cache 或 ARM64 性能已认证。
+软件路径和当前 x86-64 持久文件系统回归通过；产品整体仍为 Partial。测试盘是 `${TEST_BLOCK_DEVICE}` ext4，设备报告 `ROTA=1 Virtual Disk`，宿主页缓存未清理，六个 case 的进程 physical read bytes 均为0。因此本记录不声称物理 HDD、cold cache 或 ARM64 性能已认证。
 
 ## 已验证实现
 
@@ -16,13 +16,13 @@
 - Engine 从权威 Claim 版本区间生成 `prior_vector_presence`；分页 overlay 用它以 O(log overlay) 精确区分新增、替换、删除已有和删除不存在。缺失提示在水位/overlay修改前失败；重启 catch-up 以 base snapshot 计算，不扫描磁盘 tenant。
 - Provider 级 `paged_vector_io` 使用共享原子计数器跨 generation 汇总 directory leaf calls/bytes、合并后 data source calls/bytes、读取/成功验证页、encoded/decoded/checksum bytes、Raw/压缩页、tenant/overlay records、checksum failures及 budget/deadline abort。Engine metrics 直接读取非阻塞快照；query-memory 预准入失败测试证明目录和 data 指标保持为零，CRC 损坏测试证明失败被累计且不返回部分结果。
 - 超过固定4 MiB direct-root target 的目录由 canonical writer 写为 minor-1 top→branch→leaf；minor-0 byte writer保持不变。强制多branch fixture验证 top resident 与 leaf count 解耦、direct差分、首/中/尾/缺失tenant、碰撞边界、整页/嵌套/leaf CRC、header count与coverage伪造，以及branch/leaf两阶段预算。默认64 KiB branch时常驻top约为旧root的1/743，非碰撞查询读取一个branch和一个leaf；尚无物理HDD大目录报告，因此只关闭软件功能门禁。
-- data minor-1 使用可变页头保存原始首末ResourceID、双摘要和覆盖完整页头的CRC；minor-0真实fixture保持可读。最大4096-byte ID、单记录/多页、末键重绑定、next-offset伪造、精确producer上界和无额外source call均有组件测试。revision `3505749` 的[完整fence报告](performance-reports/2026-09-12-paged-vector-hdd-key-fence.json)在相同100k×64六组矩阵中每组精确增加7,630 data bytes，30次查询source call保持870/60/60/870/870/690；独立运行P95存在-4.01%～+4.14%抖动，因此只关闭字节与调用软件门禁。
+- data minor-1 使用可变页头保存原始首末ResourceID、双摘要和覆盖完整页头的CRC；minor-0真实fixture保持可读。最大4096-byte ID、单记录/多页、末键重绑定、next-offset伪造、精确producer上界和无额外source call均有组件测试。revision `3505749` 的完整fence报告（本地留存）在相同100k×64六组矩阵中每组精确增加7,630 data bytes，30次查询source call保持870/60/60/870/870/690；独立运行P95存在-4.01%～+4.14%抖动，因此只关闭字节与调用软件门禁。
 
 ## 方法与环境
 
 production profile；100,000 个单租户向量，64 维，decoded page 256 KiB，top-k 25。可压缩和伪随机不可压缩分布各运行 Raw/LZ4/Zstandard；每个 case 构建和流式发布一次，随后轮换30次“全文件强摘要 range-open + provider-open”，再执行30次 warm exact scan。报告包含 P50/P95/P99、全部原始样本、95%配对 bootstrap 区间、source calls/bytes/errors、进程 syscall/storage bytes、CPU ticks、fault、VmHWM、runtime peak、文件系统、块设备、虚拟化边界和 cache 声明。
 
-测试根和报告都位于 `/dev-data` 持久 ext4，不使用 `/tmp`、tmpfs 或 ramfs。`source_dirty=false`；用户已有的 `.gitignore` 修改明确排除且未提交。source backend 为 `governed_file_positioned`。
+测试根和报告都位于 `${PERSISTENT_DIR}` 持久 ext4，不使用 `/tmp`、tmpfs 或 ramfs。`source_dirty=false`；用户已有的 `.gitignore` 修改明确排除且未提交。source backend 为 `governed_file_positioned`。
 
 ## 顺序 extent A/B
 

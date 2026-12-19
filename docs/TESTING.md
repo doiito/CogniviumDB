@@ -52,14 +52,14 @@ Typed 候选续扫门禁设置持久非 tmpfs 的 `COGNIVIUM_TYPED_CONTINUATION_
 
 ## 版本化 Agent Memory 联合检索（ADR-0086）
 
-单元/集成测试覆盖旧无 `event_time` 兼容、历史 system interval、TTL 边界、tenant、四种 kind、text any/all、event-time 半开区间、确定性排序、候选预算/deadline、wrong-domain 与可能截断完整回退，以及 `memory-fulltext`/`memory-temporal` 的 commit 水位、BM25/Scalar build/activate/rollback/restart。真实 HTTP E2E 在仓库 `/dev-data/.../target/e2e-tmp` 持久路径验证 current 联合索引、历史 authority scan、重启后持久 generation 和权威 examined 数；Rust/Go/Java/C ABI contract 同步验证 search wire。
+单元/集成测试覆盖旧无 `event_time` 兼容、历史 system interval、TTL 边界、tenant、四种 kind、text any/all、event-time 半开区间、确定性排序、候选预算/deadline、wrong-domain 与可能截断完整回退，以及 `memory-fulltext`/`memory-temporal` 的 commit 水位、BM25/Scalar build/activate/rollback/restart。真实 HTTP E2E 在仓库 `${PERSISTENT_DIR}` 持久路径验证 current 联合索引、历史 authority scan、重启后持久 generation 和权威 examined 数；Rust/Go/Java/C ABI contract 同步验证 search wire。
 
 本地 x86-64 必须通过 `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`、`cargo test --locked --workspace --all-targets --all-features`、production all-target/all-features build、architecture/formal-doc、SDK/ABI 和完整 E2E。CI 的 `ubuntu-24.04` x86-64 与 `ubuntu-24.04-arm` 原生 ARM64 job 执行同一组阻断门禁，并在编译前同时核对 kernel machine 与 Rust host；两个跨架构backup consumer也执行相同自证。缺少 ARM64 sysroot 的本地 cross compile 失败不能算产品失败，也不能算 ARM64 通过。100k默认配额30对性能报告已完成；1m、物理 HDD cold/warm或其他矩阵未执行时，功能可用不等于对应性能验收完成。详见 [Memory 检索验证记录](MEMORY_RETRIEVAL_VERIFICATION.md)与[双原生架构门禁验证记录](NATIVE_ARCHITECTURE_GATE_VERIFICATION.md)。
 
 本机固定编译工具链位置如下，禁止凭`PATH`或通用`CC`猜测：
 
 - 原生x86-64 GCC根：`/usr/local/gcc-14.2.0`；其中`bin/gcc`不是ARM64编译器；
-- Rust musl builder根：`/base-devp/rust-builder-linux-musl-14.2.0`；
+- Rust musl builder根：`${COGNIVIUM_RUST_BUILDER_ROOT}`；
 - ARM64 C/C++/archive工具：builder根下`aarch64-linux-musl/bin/aarch64-linux-musl-gcc`、`g++`和`ar`。
 
 本地ARM64源码/依赖图诊断统一运行`./scripts/check-arm64-cross.sh`。脚本先验证原生和交叉编译器的machine，再把目标专用
@@ -101,7 +101,7 @@ Production Complete索引生命周期前七槽门禁执行`cargo test --locked -
 
 分页全文Projection偏斜/并发门禁需设置非tmpfs的`COGNIVIUM_PAGED_FULLTEXT_PROJECTION_ROOT`、尚不存在的`COGNIVIUM_PAGED_FULLTEXT_PROJECTION_REPORT`，可选每类文档数`COGNIVIUM_PAGED_FULLTEXT_PROJECTION_DOCUMENTS`（默认20,000）和每个并发侧文档数`COGNIVIUM_PAGED_FULLTEXT_PROJECTION_CONCURRENT_DOCUMENTS`（默认10,000），执行`cargo test --locked --offline --profile production -p cognivium-index-bm25-paged --test external_projection_adversarial persistent_projection_adversarial_and_concurrent_capacity_gate -- --ignored --exact --nocapture`。低于默认规模只标记smoke；正式门禁要求四类计划覆盖实际workspace、查询和CRC通过、所有资源归零，并在两个source首次读取前证明同设备容量permit同时持有。
 
-分页全文External真实故障矩阵执行`cargo test --locked --offline -p cognivium-index-bm25-paged --test external_failure_matrix`。它在当前工作目录的持久`/dev-data`路径创建真实Store，先发布多run健康generation，再覆盖source、scratch写/短写/短读/损坏/reopen/retire、三个final及unwind；每次复核旧generation查询、新generation不可见、无staging残留与资源归零，最后执行健康重建。该测试不注入生产failpoint，也不替代真实断电测试。
+分页全文External真实故障矩阵执行`cargo test --locked --offline -p cognivium-index-bm25-paged --test external_failure_matrix`。它在当前工作目录的持久`${PERSISTENT_DIR}`路径创建真实Store，先发布多run健康generation，再覆盖source、scratch写/短写/短读/损坏/reopen/retire、三个final及unwind；每次复核旧generation查询、新generation不可见、无staging残留与资源归零，最后执行健康重建。该测试不注入生产failpoint，也不替代真实断电测试。
 
 同一分页全文故障矩阵也是ADR-0100构建阶段指标的功能门禁：健康构建要求Provider总账本及plan复核、source spill、source merge、目录布局、目录merge、final发射/复核/回收六阶段全部完成；每个普通错误必须增加总失败且至少归入一个实际阶段；unwind只增加attempt，不伪造completion/failure。Engine内分页全文E2E另断言`paged_fulltext_io.external_build`透传及重启后新进程计数归零。30对开关消融是独立性能门禁，不能用该功能矩阵替代。
 

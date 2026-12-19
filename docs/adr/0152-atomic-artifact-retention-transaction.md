@@ -117,7 +117,7 @@ governor继续复用共通模块；本事务层不复制 codec 或 I/O 实现，
 2. fault/recovery：Storage prepare、WAL append、publish、索引批次及 runtime catch-up 注入故障无部分
    current 可见性，restart 重放结果一致；
 3. integration/E2E：HTTP 鉴权、幂等、双 worker、分页游标、旧 snapshot、audit/outbox 与 backup/restore；
-4. HDD：只在 `/dev-data` 持久设备记录真实物理 I/O、fsync、P95/P99 和并发矩阵；tmpfs 只可作功能测试；
+4. HDD：只在 `${PERSISTENT_DIR}` 持久设备记录真实物理 I/O、fsync、P95/P99 和并发矩阵；tmpfs 只可作功能测试；
 5. 架构：原生 x86-64 与 ARM64 都通过 build/open/catch-up/query/scrub/corruption/E2E；交叉编译和模拟只
    是预门禁；
 6. codec：Raw/LZ4/Zstandard 与 portable/硬件 CRC 路径逐项等价；SIMD 必须运行时探测、标量 fallback

@@ -121,6 +121,6 @@ source runtime 打开时若该文件存在，必须交叉验证新 seed、source
 
 协议层已交付object-safe `PromotionAuthority`、规范challenge/authorization/record和带domain separation的BLAKE3摘要；本地source control以容量、父内存和设备I/O治理的create-new/fsync/no-replace协议发布不可变`PROMOTION.json`，启动与备份均交叉验证它和当前source seed。Engine把晋升拆入独立`install/promotion`模块，使用稳定目标锁、owner marker私有workspace、崩溃残留收敛、路径不重叠、seed精确物理计划绑定、授权发布前二次校验、CURRENT二次fence及目标完整回读。CLI要求显式旧主隔离确认并输出版本化机器回执。
 
-持久`/dev-data`集成测试从head=1播种、连续安装到head=3后晋升，验证新lineage首个写入和package从head=4连续发布，旧lineage分叉package被新副本以`REPLICA_SOURCE_MISMATCH`拒绝；同一决策在目标继续写入后仍可幂等确认。晋升后的备份可直接重开，promotion record、source identity和head保持一致。负路径覆盖authority拒绝、路径重叠、既有不完整目标、损坏seed、并发目标锁、合法crash workspace回收和未知owner零删除失败关闭。独立CLI进程E2E覆盖seed、安装、验证、晋升、新旧lineage拒绝/接受和晋升后写入。
+持久`${PERSISTENT_DIR}`集成测试从head=1播种、连续安装到head=3后晋升，验证新lineage首个写入和package从head=4连续发布，旧lineage分叉package被新副本以`REPLICA_SOURCE_MISMATCH`拒绝；同一决策在目标继续写入后仍可幂等确认。晋升后的备份可直接重开，promotion record、source identity和head保持一致。负路径覆盖authority拒绝、路径重叠、既有不完整目标、损坏seed、并发目标锁、合法crash workspace回收和未知owner零删除失败关闭。独立CLI进程E2E覆盖seed、安装、验证、晋升、新旧lineage拒绝/接受和晋升后写入。
 
 完整命令与证据边界记录在[受管副本晋升验证](../REPLICA_PROMOTION_VERIFICATION.md)。本阶段没有用虚拟持久盘结果冒充物理HDD认证，也没有把人工确认文件表述为远端旧主隔离证明；自动选主、quorum、共识和同步复制仍不属于本实现。

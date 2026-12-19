@@ -34,15 +34,15 @@ storage snapshot，并以有界页、typed predicate、批量 point winner 和 a
 
 ## Engine 持久盘前后证据
 
-两份 production-profile 报告均使用 `/dev/sdd1` ext4，而非 `/tmp`/tmpfs；配置为 4,096 行、1 KiB payload、
+两份 production-profile 报告均使用 `${TEST_BLOCK_DEVICE}` ext4，而非 `/tmp`/tmpfs；配置为 4,096 行、1 KiB payload、
 16 tenants、128-row group、Raw/LZ4 fast/Zstandard level 1、七类 workload、每臂 30 个交替样本。每次 typed
 查询与 resident authority oracle 对拍结果摘要、行数、snapshot 和分页收据。
 
 - fragmented 基线绑定 `ee587e23dd9217ed0ba4c6b2f09aa7b807d6b7d6`：
-  [原始报告](performance-reports/2026-09-15-index-failure-typed-route/x86-64-persistent-ext4.json)，
+  原始报告（本地留存），
   SHA-256 `2524909a55e0465852585d3b3ba32ec06ca6ecbe35161d7444ccc38f1167a569`；
 - coalesced 报告绑定 `4b88462b353c9ed71f92e1c0584cb236517d57a6`：
-  [原始报告](performance-reports/2026-09-15-index-failure-typed-route/x86-64-persistent-ext4-coalesced.json)，
+  原始报告（本地留存），
   SHA-256 `44529547424226c01f0490a91e271030fe374cbaff596f98df83be906254b4b9`。
 
 每 32-group Base 查询的 candidate source/backend 调用由 160 降至 96；72/76-group mixed 查询由
@@ -54,7 +54,7 @@ Raw 的七个 P95 中六个下降，例如历史 Base 从 3.667 ms 降至 3.297 
 
 ## 同进程因果 A/B
 
-[因果原始报告](performance-reports/2026-09-15-index-failure-typed-route/x86-64-persistent-ext4-causal-ab.json)
+因果原始报告（本地留存）
 绑定 clean revision `0194e75e6dc1bf55142ea2599ff77bb5f35e7167`，SHA-256 为
 `63846b4e2df848a6cc4ded2c04f98e81629243f82463103d6a061f930e578698`。同一 3,220-byte pack、同一持久
 文件和两个生产 reader 执行 30 对奇偶交替样本，每样本 512 次：

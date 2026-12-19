@@ -63,7 +63,7 @@ workspace执行48,056,587次scratch read调用并读取15,134,540,756字节。�
 ## 百万规模 A/B 结果
 
 候选报告为
-[2026-09-28-format-1-3-scale-1m-buffered-x86-64-persistent-ext4.json](../performance-reports/2026-09-28-format-1-3-scale-1m-buffered-x86-64-persistent-ext4.json)，
+2026-09-28-format-1-3-scale-1m-buffered-x86-64-persistent-ext4.json（本地留存），
 SHA-256 `5ea70eb401069391c53fd0acd1e2b962e57562e3bc964be90f07d0671d86f698`，绑定上述干净实现提交。
 它与`9fcfb01`基线使用相同的1,000,000×64、256 partitions、57 spill runs、2 merge passes、production profile和
 持久ext4根：

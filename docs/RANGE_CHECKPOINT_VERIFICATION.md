@@ -48,9 +48,9 @@ target/production/cogniviumd checkpoint-range --data-dir /path/to/database \
 
 ## 2026-09-10 实测证据
 
-实现提交 `025a040`，残余 Run 历史快照短路提交及基准绑定 SHA 为 `e18147fc30d68c59e64e2a5a51278a6dcde84cb2`。[Raw 原始报告](performance-reports/2026-09-10-range-checkpoint-raw.json)和[adaptive 原始报告](performance-reports/2026-09-10-range-checkpoint-adaptive.json)各 1123 行；每种压缩均完成 3 组 × 30 对，逐键/逐快照 oracle 全部通过。测试进程总耗时分别为 239.26 s 和 221.80 s，含未计入维护窗口的 fixture 与 oracle，不等同于维护时长。
+实现提交 `025a040`，残余 Run 历史快照短路提交及基准绑定 SHA 为 `e18147fc30d68c59e64e2a5a51278a6dcde84cb2`。Raw 原始报告（本地留存）和adaptive 原始报告（本地留存）各 1123 行；每种压缩均完成 3 组 × 30 对，逐键/逐快照 oracle 全部通过。测试进程总耗时分别为 239.26 s 和 221.80 s，含未计入维护窗口的 fixture 与 oracle，不等同于维护时长。
 
-数据及报告位于 `/dev-data` 的 ext4 `/dev/sdd1`，设备标识为 Virtual Disk/ROTA=1，x86-64、非独占宿主。fixture 刚形成，OS cache 暖；Raw 稠密组每臂累计仅 8192 physical read bytes，其余所有测量窗口为零。**这不是机械 HDD 冷读、超缓存、HTTP SLA 或双架构性能认证。** 本组输入已经完整 durable；memtable→preparation freeze、受压前缀重试的全路径性能需单独对照，功能正确性不能代替其性能证据。
+数据及报告位于 `${PERSISTENT_DIR}` 的 ext4 `${TEST_BLOCK_DEVICE}`，设备标识为 Virtual Disk/ROTA=1，x86-64、非独占宿主。fixture 刚形成，OS cache 暖；Raw 稠密组每臂累计仅 8192 physical read bytes，其余所有测量窗口为零。**这不是机械 HDD 冷读、超缓存、HTTP SLA 或双架构性能认证。** 本组输入已经完整 durable；memtable→preparation freeze、受压前缀重试的全路径性能需单独对照，功能正确性不能代替其性能证据。
 
 下表为全局 → 局部，耗时为 P50，单位 ms；文件输出包含 residual，未包含 Manifest/文件系统元数据：
 
@@ -84,9 +84,9 @@ target/production/cogniviumd checkpoint-range --data-dir /path/to/database \
 
 ```bash
 cargo test --offline --profile production -p cognivium-storage-local persistent_local_checkpoint_ab --no-run
-TMPDIR=/dev-data/ai-test/project_report/td_agent/CogniviumDB-verify-tmp \
-COGNIVIUM_LOCAL_CHECKPOINT_ROOT=/dev-data/ai-test/project_report/td_agent/CogniviumDB-verify-tmp \
-COGNIVIUM_LOCAL_CHECKPOINT_REPORT=/dev-data/ai-test/project_report/td_agent/CogniviumDB-verify-tmp/new-local-raw.json \
+TMPDIR=${PERSISTENT_DIR} \
+COGNIVIUM_LOCAL_CHECKPOINT_ROOT=${PERSISTENT_DIR} \
+COGNIVIUM_LOCAL_CHECKPOINT_REPORT=${PERSISTENT_DIR}/new-local-raw.json \
 COGNIVIUM_LOCAL_CHECKPOINT_COMPRESSION=raw \
 cargo test --offline --profile production -p cognivium-storage-local \
   range_checkpoint::bench::persistent_local_checkpoint_ab -- --exact --ignored --nocapture

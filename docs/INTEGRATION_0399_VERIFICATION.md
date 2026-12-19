@@ -31,7 +31,7 @@ SortPlan增加真实清理预付峰值；run头中的计划摘要随之改变。
 7. 完整终态后才更新验收记录和需求矩阵；分支专项不是完整组合通过。
 
 沿用主线独占target/build-main-0388.zybuLj；唯一持久ext4证据目录与TMPDIR，Rust1.98.1、
-GCC/usr/local/gcc-14.2.0、原/base-devp/rust-builder-linux-musl-14.2.0链、jobs=2、
+GCC/usr/local/gcc-14.2.0、原${COGNIVIUM_RUST_BUILDER_ROOT}链、jobs=2、
 CARGO_INCREMENTAL=0、ORT_DISABLE_TELEMETRY=1及8 GiB容量保护不变。失败重跑使用
 新唯一证据目录，源变更先设计、测试和提交；不得覆盖失败或扩大原限额隐藏回归。
 

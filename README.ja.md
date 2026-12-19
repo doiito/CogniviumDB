@@ -170,11 +170,9 @@ Working / Episodic / Procedural / Reflective メモリ、TTL、イベント時�
 - 開発リポジトリの規模：workspace メンバー **96**（95 の crates ディレクトリ + ルートパッケージ）、`src/` と `crates/` 配下に **3,259 の `.rs` ファイル、約 102 万行の Rust**、`docs/adr/` に **1,058 件の ADR**、`docs/` に **1,565 件の Markdown ドキュメント**（いずれも当日の静的集計。この公開リポジトリは部分エクスポートです）。
 - CI ワークフローは x86-64 とネイティブ ARM64 の quality ジョブ、およびバックアップ/グラフ/スクラブ成果物のクロスアーキテクチャ相互運用チェックを定義しています。ただし、領域ごとのネイティブ ARM64 実行・性能・メディア認証は要件マトリクスで項目別に追跡されています。
 
-### 性能・テスト証拠アーカイブ
+### 性能とテストの記録
 
-- 完全な性能レポートとテスト証拠（`docs/performance-reports/` と `docs/evidence/`）を [`docs/performance-reports-and-evidence.tar.gz`](docs/performance-reports-and-evidence.tar.gz) として同梱しています（約 9.5 MB、570 ファイル）。
-- リポジトリのルートで展開すると元のディレクトリが復元されます：`tar -xzf docs/performance-reports-and-evidence.tar.gz`。
-- アーカイブには開発リポジトリのパッケージ作成日時点の生の性能サンプル、失敗/復旧記録、専用検証証拠が含まれます。数値は各レポートの環境と範囲と合わせて読み、すべての機能が本番認証に到達したことを意味するものではありません。
+生のテストデータと報告書はローカルに保管しています。測定結果と条件は[性能資料](docs/PERFORMANCE.md)を参照してください。
 
 ### 主な未クローズゲート
 
@@ -192,7 +190,7 @@ Working / Episodic / Procedural / Reflective メモリ、TTL、イベント時�
 - 現在、分散シャーディング、合意形成、自動フェイルオーバー、マルチノード多書き込みはありません（静的単一プロセスマルチ DB は最大 32 のプライベートカタログをサポートし、各 DB に独立したリスナー/設定を持ちます）。
 - メモリガバナンスは多くの重要 owner をカバーしますが、**プロセス全体の RSS のハード上限ではありません**。一部の一時コレクション、socket/TLS バッファ、クライアントバッファは親プール外に残る可能性があります。
 - 保守的な既定値：Raw ページコーデック、正確なベクトル oracle、ポイントフィルタは既定オフ、高度な永続インデックスは明示的 build/activate が必要、オフライン学習スパースモデルは既定オフ。
-- 物理メディア、実モデル品質/テールレイテンシ、性能 SLA、長期安定性は独立した検証が必要です。[`docs/PERFORMANCE.md`](docs/PERFORMANCE.md)、上記の[性能・テスト証拠アーカイブ](docs/performance-reports-and-evidence.tar.gz)、[`performance-reports/`](performance-reports/) を参照してください。
+- 物理メディア、実モデル品質/テールレイテンシ、性能 SLA、長期安定性は独立した検証が必要です。[`docs/PERFORMANCE.md`](docs/PERFORMANCE.md)。
 
 ---
 
@@ -326,7 +324,6 @@ COGNIVIUM_API_KEYS='demo-key=tenant-a' docker compose up --build
 | [`docs/TESTING.md`](docs/TESTING.md) | テスト階層、ゲートコマンド、クロスアーキテクチャ、性能/障害検証規則 |
 | [`docs/MCP_SERVER.md`](docs/MCP_SERVER.md) | MCP ツール、リソース、TLS/mTLS、プライベート承認 |
 | [`sdk/README.md`](sdk/README.md) | 5 言語 SDK ガイド、TLS フィールド、プロトコル契約 |
-| [`docs/performance-reports-and-evidence.tar.gz`](docs/performance-reports-and-evidence.tar.gz) | 性能レポートとテスト証拠のアーカイブ（gzip。展開して `docs/performance-reports/` と `docs/evidence/` を参照） |
 | [`docs/openapi.yaml`](docs/openapi.yaml) | HTTP/JSON v1 OpenAPI 記述 |
 | [`proto/cognivium/query/v1/query.proto`](proto/cognivium/query/v1/query.proto) | gRPC ストリーミングクエリ契約 |
 | [`docs/adr/`](docs/adr/) | アーキテクチャ決定記録と設計根拠（開発リポジトリに 1,058 件、公開リポジトリは一部を保持） |
@@ -340,7 +337,7 @@ COGNIVIUM_API_KEYS='demo-key=tenant-a' docker compose up --build
 CogniviumDB はまだプレビュー段階であり、実際の試用フィードバック、クロスプラットフォーム検証、質の高い貢献が重要です。
 
 - **試用と問題報告**：コミット、OS/アーキテクチャ、コマンドと設定、期待結果と実際の結果、最小再現を含む再現可能な issue を提出してください。実際の秘密情報や顧客データを含めないでください。
-- **コードやドキュメントへの貢献**：まず [`CONTRIBUTING.md`](CONTRIBUTING.md) と [`AGENTS.md`](AGENTS.md) を読んでください。ストレージ形式、API、認可、時間意味論の変更には ADR、互換性説明、復旧テストが必要です。提出前に関連ゲートと `./scripts/verify.sh` を実行してください。
+- **コードやドキュメントへの貢献**：まず [`CONTRIBUTING.md`](CONTRIBUTING.md) を読んでください。ストレージ形式、API、認可、時間意味論の変更には ADR、互換性説明、復旧テストが必要です。提出前に関連ゲートと `./scripts/verify.sh` を実行してください。
 - **性能変更**：正しさの差分、データ規模、レイテンシ分位点、ハードウェア/メディア情報を提示してください。共有ホストや仮想ディスクの結果を物理 HDD/ネイティブ ARM64 の結論として扱わないでください。
 - **Partial 項目の解消**：[`docs/REQUIREMENTS_TRACEABILITY.md`](docs/REQUIREMENTS_TRACEABILITY.md) から未クローズゲートや Partial 項目を選んでください。物理 HDD、ARM64、長期ソーク、SDK サンプル、翻訳、ドキュメントの貢献も歓迎します。
 - **セキュリティ開示**：公開 issue で脆弱性を開示しないでください。[`SECURITY.md`](SECURITY.md) に従い、GitHub Security Advisories の非公開窓口から再現手順、影響バージョン、修正案を報告してください。

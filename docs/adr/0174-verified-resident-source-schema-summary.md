@@ -132,7 +132,7 @@ visitor 共用负向判定，candidate admission 同步扣除可证明无关 gro
 summary group/row、header I/O 与驻留字节收据。32/33 distinct type、8 KiB、schema 空洞、目标
 tombstone、旧 minor、CRC 损坏、limit/deadline/memory 和固定快照 E2E 均有自动测试。
 
-同规模 `/dev-data` production harness 连续两轮共完成 2,520 个正式测量执行，逐样本 authority
+同规模 `${PERSISTENT_DIR}` production harness 连续两轮共完成 2,520 个正式测量执行，逐样本 authority
 oracle 与收据硬断言全部通过。mixed-current 每次查询跳过 4 个 group/512 行；candidate source
 从 14 次/65,811 B 降至 10 次/34,901 B，authority header 从 6 次/59,351 B 降至
 2 次/28,441 B。候选、fallback 和 point-batch ID 保持 55、39、12，证明只消除了重复 I/O，

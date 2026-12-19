@@ -56,7 +56,7 @@ authority-storage mutation。
 
 ## 当前证据
 
-2026-09-29的[x86-64持久ext4报告](../performance-reports/2026-09-29-memory-consolidation-plan-x86-64-persistent-ext4.json)
+2026-09-29的x86-64持久ext4报告（本地留存）
 覆盖64×256=16,384条feedback和524,288个Evidence引用（32个唯一ID）。30样本wall/线程CPU P95为
 18.095/16.977 ms，计划峰值39,846,182 bytes，33次含warmup准入后used归零且无拒绝。测试目录和报告位于ext4，
 但计时算法为resident且physical read/write bytes为0；VmHWM变化是进程级辅助量，不能当作物理HDD或精确allocator RSS。

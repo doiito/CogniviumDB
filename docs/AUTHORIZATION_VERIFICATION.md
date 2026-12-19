@@ -2,7 +2,7 @@
 
 ## 范围与结论
 
-本记录验证 ADR-0085 的第一阶段静态认证/授权 provider。实现版本为 `ff50d1666f3fb7aa8a3e7d65e8a9268992a5ba74`，原始性能报告为 [`performance-reports/2026-09-12-authorization-static-provider.json`](performance-reports/2026-09-12-authorization-static-provider.json)，SHA-256 为 `2fdc315716809944447c7f52f5f37e8fbd41f2d02b4b9cfee4a0b7c2eb0a5c8c`。
+本记录验证 ADR-0085 的第一阶段静态认证/授权 provider。实现版本为 `ff50d1666f3fb7aa8a3e7d65e8a9268992a5ba74`，原始性能报告为 `performance-reports/2026-09-12-authorization-static-provider.json`（本地留存），SHA-256 为 `2fdc315716809944447c7f52f5f37e8fbd41f2d02b4b9cfee4a0b7c2eb0a5c8c`。
 
 结论：可替换 `AuthorizationProvider`、静态摘要凭证、细粒度 action、角色与 allow 交集、deny 优先、时间/purpose/workspace/resource-domain 约束、policy generation、canonical security-context digest、授权指标及 body-before-auth 拒绝顺序已经接入全部 HTTP 业务路由。legacy `key=tenant` 仍兼容并显式计作 owner。此范围通过本机 x86-64 正确性、完整 workspace 和 production 构建门禁；64-entry provider 的最慢 batch-mean P99 为 490 ns，低于 250 µs 门槛。
 
@@ -42,7 +42,7 @@ target/production/cognivium-authorization-bench \
   --samples 30 --iterations 500
 ```
 
-环境为 WSL2 Linux 6.18.33.2、Intel Core i9-14900KF、32 logical CPUs、rustc 1.94.1/LLVM 21.1.8、x86-64。报告写在 `/dev/sdd1` 的 ext4 `/dev-data` 工作区，挂载为 `rw,nosuid,nodev,noatime,nodiratime`；块设备报告 `ROTA=1 Virtual Disk`。benchmark 本身只测 CPU/内存授权路径，不执行数据库或介质 I/O，因此不能用该路径宣称 HDD 性能。
+环境为 WSL2 Linux kernel、Intel Core i9-14900KF、32 logical CPUs、rustc 1.94.1/LLVM 21.1.8、x86-64。报告写在 `${TEST_BLOCK_DEVICE}` 的 ext4 `${PERSISTENT_DIR}` 工作区，挂载为 `rw,nosuid,nodev,noatime,nodiratime`；块设备报告 `ROTA=1 Virtual Disk`。benchmark 本身只测 CPU/内存授权路径，不执行数据库或介质 I/O，因此不能用该路径宣称 HDD 性能。
 
 每个 raw 值是 500 次 operation 的 batch mean，表格汇总 30 个 raw batch mean。单位为 ns/op：
 

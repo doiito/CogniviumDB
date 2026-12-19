@@ -119,7 +119,7 @@ range open/query/scrub → Engine 生命周期 → 规模/介质/双架构。未
 功能门禁覆盖空图、孤点、自环、多重边、跨 tenant、长 ID、极端度数、删除 winner、过滤、run 边界、每个 merge pass、
 join 缺失、CRC/摘要损坏、每一字节预算、deadline、unwind/process exit、旧 generation 可读和失败不发布。
 
-非功能门禁在 `/dev-data` 执行 100k/1m/超内存三档、三 codec、30 轮换样本，记录 wall/CPU/RSS、source/scratch/final、
+非功能门禁在 `${PERSISTENT_DIR}` 执行 100k/1m/超内存三档、三 codec、30 轮换样本，记录 wall/CPU/RSS、source/scratch/final、
 runs/passes、页/extent/backend、CRC/codec、write amplification、P50/P95/P99和95%区间。物理 HDD 另记录型号、转速、
 CMR/SMR、文件系统、队列、缓存和独占性；虚拟盘只关闭软件门禁。
 

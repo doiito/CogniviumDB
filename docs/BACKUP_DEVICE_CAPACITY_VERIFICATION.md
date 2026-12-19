@@ -10,7 +10,7 @@ ADR-0105 已实现并通过本地生产门禁。备份在创建目标根目录�
 
 - 设计提交：`291f21a`。
 - 实现提交：`67afee3cb188fbf94a0f065fc85b074624e66ece`。
-- 原始报告：[`performance-reports/2026-09-13-backup-capacity-admission-ab.json`](performance-reports/2026-09-13-backup-capacity-admission-ab.json)。
+- 原始报告：`performance-reports/2026-09-13-backup-capacity-admission-ab.json`（本地留存）。
 - 报告 SHA-256：`ca7bf119390c8392f7e23703e374402256838cf79cd349c07082d0241e8f994c`。
 - 报告生成时除用户已有 `.gitignore` 外工作树干净；该文件未进入实现或报告提交。
 
@@ -42,7 +42,7 @@ requested      = payload upper + manifest upper + metadata upper
 
 ## 持久路径 A/B
 
-报告在 `/dev-data` 的 `/dev/sdd1` ext4 上运行，而非 `/tmp`、`/dev/shm` 或 tmpfs。环境为 x86-64 WSL2 `Virtual Disk`，allocation unit 为 4,096 B。每个 shape 做 30 对交替样本，每个 arm 每样本 256 次；raw arm 计算相同容量计划并直接观测文件系统，governed arm另增加 Bulk metadata admission、共享 capacity reservation 与立即 RAII 释放。
+报告在 `${PERSISTENT_DIR}` 的 `${TEST_BLOCK_DEVICE}` ext4 上运行，而非 `/tmp`、`/dev/shm` 或 tmpfs。环境为 x86-64 WSL2 `Virtual Disk`，allocation unit 为 4,096 B。每个 shape 做 30 对交替样本，每个 arm 每样本 256 次；raw arm 计算相同容量计划并直接观测文件系统，governed arm另增加 Bulk metadata admission、共享 capacity reservation 与立即 RAII 释放。
 
 | shape | 请求上界 | raw P95 wall/CPU | governed P95 wall/CPU | P95 wall/CPU 倍率 |
 | --- | ---: | ---: | ---: | ---: |

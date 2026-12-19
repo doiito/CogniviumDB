@@ -42,7 +42,7 @@ Memory查询和完整verify。六槽共18个build/activate/reclaim已提交前�
 - 既有Core业务持久边界660-case矩阵所在进程测试13项全部通过（2,266.29秒），包括Error/panic/exit/SIGTERM/SIGKILL；这不替代Memory全文专属进程故障矩阵。
 
 本机使用Rust 1.98.1、原生GCC `/usr/local/gcc-14.2.0`；交叉检查使用
-`/base-devp/rust-builder-linux-musl-14.2.0`下AArch64 musl GCC。E2E的`TMPDIR`为仓库`target/e2e-tmp`。
+`${COGNIVIUM_RUST_BUILDER_ROOT}`下AArch64 musl GCC。E2E的`TMPDIR`为仓库`target/e2e-tmp`。
 首次SDK合同在受限沙箱中因loopback socket权限失败；相同范围在沙箱外通过。并行优化构建造成资源竞争后主动中断，
 随后以受限并发完整复核成功；这不是性能认证数据。完整回归退出0后才关闭本次软件验收。
 

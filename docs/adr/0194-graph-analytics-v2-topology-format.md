@@ -116,7 +116,7 @@ route 依物理 offset/page id 连续，方向只能从 forward 迁移到 revers
 功能门禁覆盖空图、自环、多重边、跨 tenant、单顶点超页度数、方向边界、每个 continuation 组合、Claim restart、integer
 block/页/file CRC 损坏、ordinal/source-run 缝隙以及两遍来源漂移。结果与 portable 图 oracle 逐边、逐 degree 对照。
 
-持久 `/dev-data` 与真实 HDD 测试分别记录 raw ordinal bytes、integer-column bytes、page-codec bytes、页/extent/backend reads、
+持久 `${PERSISTENT_DIR}` 与真实 HDD 测试分别记录 raw ordinal bytes、integer-column bytes、page-codec bytes、页/extent/backend reads、
 CRC/integer/page-codec backend、CPU/RSS、顺扫吞吐和冷单顶点 P50/P95/P99。SIMD integer kernel、CRC、`io_uring` 和 Direct
 I/O 都是独立 capability，只有相同数据、结果、预算、durability 与缓存条件下有统计显著收益才启用。
 

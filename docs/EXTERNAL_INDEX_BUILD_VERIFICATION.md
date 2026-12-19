@@ -1,10 +1,10 @@
 # External 索引构建验证与性能门禁
 
-日期：2026-09-12。状态：Persistent Smoke Complete；产品状态保持 Partial。设计依据为 [ADR-0083](adr/0083-governed-external-index-build.md)，HDD 总体边界见 [ADR-0048](adr/0048-hdd-profile-and-checksum-codec-kernels.md)。原始30样本矩阵见 [持久盘smoke报告](performance-reports/2026-09-12-external-index-build-smoke.json)。
+日期：2026-09-12。状态：Persistent Smoke Complete；产品状态保持 Partial。设计依据为 [ADR-0083](adr/0083-governed-external-index-build.md)，HDD 总体边界见 [ADR-0048](adr/0048-hdd-profile-and-checksum-codec-kernels.md)。原始30样本矩阵见 持久盘smoke报告（本地留存）。
 
-独立integration harness已实现并纳入`--all-targets`编译门禁。开发期在`/dev-data`持久文件系统以1样本、100条、16维运行六个case，完整build/publish/reopen/query/cleanup与跨codec结果digest均通过；该次源码未提交且输入不超过run pool，报告明确为`smoke-only`，不纳入正式性能证据。
+独立integration harness已实现并纳入`--all-targets`编译门禁。开发期在`${PERSISTENT_DIR}`持久文件系统以1样本、100条、16维运行六个case，完整build/publish/reopen/query/cleanup与跨codec结果digest均通过；该次源码未提交且输入不超过run pool，报告明确为`smoke-only`，不纳入正式性能证据。
 
-随后在revision `b732fafb7cdfcc47391828eb613a0f174fa64004`、源码clean（只排除用户`.gitignore`）上执行1,000条×64维、64 KiB页、每case 30次，共180次独立durable build。目标是`/dev-data`上的ext4分区，设备报告为ROTA=1 Virtual Disk；未清宿主缓存，进程auto CRC选择`x86_pclmulqdq`。输入owner估计771,000 B，低于16 MiB run pool，因此本报告仍为`smoke-only`，不是超内存或物理HDD证据。
+随后在revision `b732fafb7cdfcc47391828eb613a0f174fa64004`、源码clean（只排除用户`.gitignore`）上执行1,000条×64维、64 KiB页、每case 30次，共180次独立durable build。目标是`${PERSISTENT_DIR}`上的ext4分区，设备报告为ROTA=1 Virtual Disk；未清宿主缓存，进程auto CRC选择`x86_pclmulqdq`。输入owner估计771,000 B，低于16 MiB run pool，因此本报告仍为`smoke-only`，不是超内存或物理HDD证据。
 
 180个样本全部满足：Runtime成功1/拒绝0、容量`reserved_bytes=0`、scratch write/remove守恒、scratch read error为零、三个final文件、reopen/verify/query成功。每个样本为1个initial spill run和1个final merge；scratch写入641,216 B、读取2,564,864 B，六个case完全一致。后者包含每次scratch打开的完整BLAKE3验证及Builder读取，是逻辑读取而非物理盘读取。
 

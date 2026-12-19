@@ -189,7 +189,7 @@ adapter、reconciled orphan、elapsed 与失败阶段。它们只用于诊断，
 5. authority：清空 Engine 历史集合后 Observation/Evidence/Claim/Resource 的 point、batch、
    历史和 closure 与 replay oracle 相等；
 6. 架构：同一提交必须有原生 x86-64、原生 ARM64 correctness/fault/E2E/backup 双向恢复结果；
-7. 介质：功能回归在 `/dev-data`；性能认证仅在记录完整硬件/文件系统/缓存设置的物理 HDD，
+7. 介质：功能回归在 `${PERSISTENT_DIR}`；性能认证仅在记录完整硬件/文件系统/缓存设置的物理 HDD，
    30 对消融并报告 P50/P95/P99、CPU、RSS/cgroup、physical I/O、前台干扰与恢复 RTO。
 
 缺少第 4～7 任一项时，只能报告该组件的实现进度，不能声称 epoch-2 迁移或生产级 HDD 已完成。

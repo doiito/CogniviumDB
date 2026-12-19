@@ -51,7 +51,7 @@ Retention 公开生命周期、provider 工厂、共享 lease、管理接口及�
 6. 新配对 policy 的真实模型 pilot/正式重复性能是独立阶段；软件功能成功不能抵消其失败。
    性能采样与编译/其他负载测试不并行，样本全量保留，不为过线放宽期限或预算。
 
-构建产物可在 tmpfs；数据库、备份、模型和报告必须在 `/dev-data` 持久卷。
+构建产物可在 tmpfs；数据库、备份、模型和报告必须在 `${PERSISTENT_DIR}` 持久卷。
 本机共享 Virtual Disk 未证明是物理 HDD，逻辑资源归零不是 RSS 证明。
 各阶段首次失败原样保存；修正需要先分析和设计，再补反例、实现和复测。
 前置源码/构建失败时不假称下游执行；独立门禁可另起明确标识的验证链。
@@ -103,7 +103,7 @@ loopback 最小准入在沙箱内遭 PermissionError，获准沙箱外实际 bin
 
 受测提交`59457c3be85669b02ceed368713ff0287d9bc7a7`，唯一dirty为用户`.gitignore`。
 固定Rust1.98.1、GCC14.2.0和原ARM64 musl交叉工具链；专属target、TMPDIR、数据库和
-报告均在`/dev-data` ext4。执行入口`persistent.R3jHYd/run-software.sh`绑定全体tracked
+报告均在`${PERSISTENT_DIR}` ext4。执行入口`persistent.R3jHYd/run-software.sh`绑定全体tracked
 文件摘要，各阶段开始和链末复核，终态后文档更新前再次复核一致。未调整编译profile、
 测试期限、并发断言或8 GiB容量线。共用Virtual Disk不是已证明的物理HDD。
 

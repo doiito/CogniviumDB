@@ -35,9 +35,9 @@
 mount、source calls/bytes、process I/O、整组跳过、source early-stop和paired latency区间。
 
 实现 revision `8f5271f3e3599743f1ee117c85a97b8a953b8859` 的报告保存在
-[`2026-09-15-typed-continuation-persistent-x86_64.json`](performance-reports/2026-09-15-typed-continuation-persistent-x86_64.json)，
+`2026-09-15-typed-continuation-persistent-x86_64.json`（本地留存），
 SHA-256 为 `058b2214122b75d012449cb437f95abe9b246a5e4533f1f7ed457a77e4a59026`。环境为
-`/dev/sdd1` ext4 Virtual Disk、x86-64、warm cache；CRC auto 选择 `x86_pclmulqdq`。
+`${TEST_BLOCK_DEVICE}` ext4 Virtual Disk、x86-64、warm cache；CRC auto 选择 `x86_pclmulqdq`。
 
 | codec | 原子全扫 source calls/次 | 第二页 calls/次 | 原子 source bytes/次 | 第二页 bytes/次 | paired wall 变化95%区间 |
 |---|---:|---:|---:|---:|---:|

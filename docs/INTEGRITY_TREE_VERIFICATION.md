@@ -80,7 +80,7 @@ cargo fmt --all -- --check
 
 - 范围读取返回payload owner而不二次读取的上层集成；
 - generation repair workspace的Merkle sidecar/range传输、逐范围断点回读、最终generation级full proof/语义verify和不可变新generation发布；
-- `/dev-data`生产profile规模工具、独占物理HDD 1/4/16 MiB至少30对及前台P95/P99干扰；
+- `${PERSISTENT_DIR}`生产profile规模工具、独占物理HDD 1/4/16 MiB至少30对及前台P95/P99干扰；
 - 当前提交原生x86-64/ARM64逐字节fixture、互换消费和完整质量门禁。
 
 因此本切片不改变生产generation默认格式，也不授权Merkle、额外SIMD、Direct I/O或`io_uring`默认路径。

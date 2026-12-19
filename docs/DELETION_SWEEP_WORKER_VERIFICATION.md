@@ -37,7 +37,7 @@ obligation、调用显式注册的可扩展proof provider，并在provider暂时
 
 ## 持久盘重复测试
 
-测试根位于`/dev-data`的ext4挂载，不使用`/tmp`或tmpfs。2026-09-14本机拓扑为`/dev/sdd1 -> sdd`，
+测试根位于`${PERSISTENT_DIR}`的ext4挂载，不使用`/tmp`或tmpfs。2026-09-14本机拓扑为`${TEST_BLOCK_DEVICE} -> sdd`，
 设备报告`ROTA=1`，型号为`Virtual Disk`，主机架构为x86-64。该环境不是独占物理机械盘。
 
 同一持久E2E在编译预热后连续运行10次，全部通过；test-body wall样本为：

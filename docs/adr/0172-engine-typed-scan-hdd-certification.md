@@ -134,7 +134,7 @@ benchmark-only `EngineQueryStatistics` constructor 复用同一 planner/statisti
 执行器。入口脚本固定 production profile，非 ignored 单元测试覆盖 codec identity、HDD 声明、
 case/snapshot、percentile/reduction 和不可用进程计数语义。
 
-本机 `/dev-data` ext4 的 256×128 B 最小 smoke 完成三 codec、七 case、每臂 30 样本及全部结果
+本机 `${PERSISTENT_DIR}` ext4 的 256×128 B 最小 smoke 完成三 codec、七 case、每臂 30 样本及全部结果
 oracle。首轮识别出 671 个物理候选中 655 个为 fallback；ADR-0173 的源 schema 剪枝后降至
 55/39，三 codec typed P95 下降 44.3%～64.7%。但 warm 小数据 wall 仍回退，因此不改变默认。
 设备为共享 Virtual Disk，未提供 leaf/cache/独占声明，报告明确为 persistent regression。完整数据和开放门禁见

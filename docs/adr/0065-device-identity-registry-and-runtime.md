@@ -59,7 +59,7 @@ Database 保存 runtime。backup 在获取已有输出父目录的 identity 后�
 2. runtime 用可控 resolver 验证两库同设备共享限额、不同设备隔离、冲突在 WAL/FORMAT 前失败；默认 Unix resolver 验证同文件系统 identity 稳定且 symlink/non-directory 拒绝。
 3. backup 在同 identity 时 source/destination 指向同一计数域，在异 identity 时严格分开；目标 validation 只增加 destination bulk，output 创建前失败不修改源或目标。
 4. registry snapshot 确定排序、静止零 in-flight，现有单库 metrics JSON 字段保持兼容。
-5. fmt/clippy/architecture/formal、全库/进程/E2E 在 `/dev/sdd1` 持久临时路径通过；x86-64/ARM64 均须编译默认 resolver。
+5. fmt/clippy/architecture/formal、全库/进程/E2E 在 `${TEST_BLOCK_DEVICE}` 持久临时路径通过；x86-64/ARM64 均须编译默认 resolver。
 6. production HDD 门禁需要同盘双库、跨盘 backup、队列深度 1/2/4、query+maintenance、集中重启及 24h/7d/30d，报告 P50/P95/P99、registry/software bytes、进程与块设备 I/O。Virtual Disk/ROTA=1 只能做功能与初步 A/B。
 
 本设计不声称 `st_dev` 等于物理 spindle；复杂拓扑必须由部署 resolver 显式建模。它也不授权 io_uring、Direct I/O、mmap 或改变 CRC/压缩策略；backend 选择仍由相同双架构真实设备证据决定。
@@ -72,4 +72,4 @@ Database 保存 runtime。backup 在获取已有输出父目录的 identity 后�
 
 backup 现在解析已存在的输出父目录：同 identity 自动共享 source/destination governor，不同 identity 自动分离，目标 copy/write/readback/Manifest/目录屏障与 pack+WAL validation 全部使用 destination 域。`MetricsSnapshot.device_io_registry` 报告 runtime 内每个 identity 的累计 snapshot，原 source `resource_governor.device_io` 保持兼容。
 
-resource-governor 18/18、runtime resolver 3/3、Engine 95/95 非性能用例通过；共享两库测试证明跨实例累计量可见且 policy conflict 在根目录/FORMAT/WAL 前拒绝，双设备测试证明 source/destination bulk 分离且静止零 in-flight。备份完整性 2/2、独立进程错误/退出 2/2、workspace clippy `-D warnings`、架构/3000 行、正式引用和完整 HTTP E2E 均通过。测试临时文件位于 `/dev/sdd1` ext4；Virtual Disk/ROTA=1 不能替代真实 HDD、复杂 RAID/LVM 或 ARM64 性能认证。
+resource-governor 18/18、runtime resolver 3/3、Engine 95/95 非性能用例通过；共享两库测试证明跨实例累计量可见且 policy conflict 在根目录/FORMAT/WAL 前拒绝，双设备测试证明 source/destination bulk 分离且静止零 in-flight。备份完整性 2/2、独立进程错误/退出 2/2、workspace clippy `-D warnings`、架构/3000 行、正式引用和完整 HTTP E2E 均通过。测试临时文件位于 `${TEST_BLOCK_DEVICE}` ext4；Virtual Disk/ROTA=1 不能替代真实 HDD、复杂 RAID/LVM 或 ARM64 性能认证。

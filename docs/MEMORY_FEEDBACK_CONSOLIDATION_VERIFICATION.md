@@ -59,18 +59,18 @@ operation 20～25。C ABI mutation从open配置的credential派生主体和权�
 - 持久工作盘上的八组production-daemon E2E通过，覆盖默认、portable CRC、Zstd/LZ4、1-byte cache、4KiB WAL
   segment和blocked Bloom组合；format 1.3门禁验证量化候选记录、页、extent、字节及零checksum failure，不依赖已淘汰的
   format 1.2目录读取指标；
-- [64×256巩固计划报告](performance-reports/2026-09-29-memory-consolidation-plan-x86-64-persistent-ext4.json)
+- 64×256巩固计划报告（本地留存）
   在x86-64 production profile上覆盖16,384条feedback、524,288个Evidence引用和32个唯一Evidence：30样本wall/线程
   CPU P95分别为18.095/16.977 ms，父池计划峰值39,846,182 bytes，33次含warmup准入后used归零且无拒绝。VmHWM
   从59,720增至63,100 KiB，仅作进程级辅助观察；测试命名空间位于ext4持久工作盘，但计时路径为resident计划且physical
   read/write bytes均为0，不能声称HDD I/O认证；
-- [64×256确定性回放报告](performance-reports/2026-09-29-memory-consolidation-replay-x86-64-persistent-ext4.json)
+- 64×256确定性回放报告（本地留存）
   在x86-64 production profile上完成30样本：wall P95/P99为19.727/24.285 ms，线程CPU P95/P99为
   18.749/20.432 ms；计划峰值43,765,516 bytes，33次含warmup准入后replay child和4 GiB父池均归零且无拒绝。
-  报告命名空间位于`/dev/sdd1` ext4，但resident State/已解码record使physical read/write为0，只认证算法和内存所有权；
+  报告命名空间位于`${TEST_BLOCK_DEVICE}` ext4，但resident State/已解码record使physical read/write为0，只认证算法和内存所有权；
 - replay精确额度成功、少1 byte可重试失败且零apply；在线提交、WAL重开和`Database::verify`的replay admission分别为
   0、1、2并始终used=0，证明在线与恢复额度隔离且capability覆盖两条重放路径；
-- [完整耐久管线报告](performance-reports/2026-09-29-memory-consolidation-durable-pipeline-x86-64-persistent-ext4.json)
+- 完整耐久管线报告（本地留存）
   通过正式API耐久建立64 source/16,384 Feedback/524,288 Evidence引用夹具，随后执行3次warmup与30次唯一提交。
   wall P95/P99为260.849/270.725 ms，线程CPU P95/P99为110.547/115.778 ms，30次physical writes为
   43,671,552 bytes；每次WAL约1.452 MiB，online child峰值51,336,331 bytes并归零；

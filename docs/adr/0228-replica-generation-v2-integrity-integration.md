@@ -135,7 +135,7 @@ sidecar损坏、缺失、交换、截断、尾随、未知算法、配置摘要�
 4. backup/restore、clone、online switch、reclamation和promotion集成测试；
 5. 每个新增持久边界的Error/unwind/独立exit矩阵；
 6. 原生x86-64与ARM64各自产生v2 fixture，逐字节相等并双向消费；
-7. `/dev-data`持久盘做工具smoke，但不认证物理HDD；
+7. `${PERSISTENT_DIR}`持久盘做工具smoke，但不认证物理HDD；
 8. 独占物理HDD对Flat与1/4/16 MiB叶执行至少30对交替cold/warm样本，报告payload/backend/leaf-device I/O、CPU、空间、P50/P95/P99和前台查询/checkpoint干扰。
 
 默认开启必须同时满足全部正确性与故障门禁、双原生，并在真实HDD目标工作负载上证明范围/差异/渐进scrub收益超过构建写放大、容量和CPU成本。SIMD、Direct I/O、`io_uring`或sidecar压缩各自需要独立A/B证据。

@@ -125,4 +125,4 @@ x86-64与ARM64必须执行相同公式、故障、格式互换、E2E和原生性
 2. 实现独立计划器、专项计数及Store共通reserve helper。
 3. 依次接入buffered、streaming和External路径，保持各自原子发布状态机不变。
 4. 接入Engine错误映射与metrics，补齐pin竞争、普通错误、unwind和重试测试。
-5. 完整功能门禁通过后，在clean revision和`/dev-data`生成A/B原始报告并更新正式文档；物理HDD和原生ARM64证据继续开放。
+5. 完整功能门禁通过后，在clean revision和`${PERSISTENT_DIR}`生成A/B原始报告并更新正式文档；物理HDD和原生ARM64证据继续开放。

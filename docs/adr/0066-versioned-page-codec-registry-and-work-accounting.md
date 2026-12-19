@@ -57,7 +57,7 @@ io_uring、Direct I/O、预取和 codec 是正交决策。只有真实目标 HDD
 
 `PayloadCodecUsage` 精确记录页数、预筛选拒绝、压缩尝试/接受/回退、encoded/decoded CRC calls/bytes、codec calls/input/output/failures 和错误；encode 通过 `SegmentEncodeStats` 返回，活跃 reader 经 `StorageMetrics` 与 Engine `/metrics` 聚合。恢复包 publish/inspection 也返回同口径工作量。所有字段使用饱和合并，测试对拍成功、回退、扩展、损坏和 lazy/eager 路径的不变量。Raw 页及恢复包 Raw 页现在只扫描一次相同 payload CRC，压缩页仍保留前后两次独立校验。
 
-[最终 CPU A/B](../performance-reports/2026-09-10-codec-registry-final.json) 在 `/dev-data` 所在持久 ext4 报告路径运行，输入本身为热内存；x86-64 `auto` 实际选择 `x86_pclmulqdq`。成功压缩页相对旧直接分派的均值变化在 16/32/64 KiB 分别为 +5.80%、+2.72%、-0.23%，95% 区间上界分别为 +9.74%、+4.81%、+1.43%；Raw 单 CRC 路径均值改善约 31.0%～39.8%。这只证明当前 host 上注册分派/账本的 CPU 固定成本受控，不是 HDD、端到端或 ARM64 认证，也不足以切换默认压缩。
+最终 CPU A/B（本地留存） 在 `${PERSISTENT_DIR}` 所在持久 ext4 报告路径运行，输入本身为热内存；x86-64 `auto` 实际选择 `x86_pclmulqdq`。成功压缩页相对旧直接分派的均值变化在 16/32/64 KiB 分别为 +5.80%、+2.72%、-0.23%，95% 区间上界分别为 +9.74%、+4.81%、+1.43%；Raw 单 CRC 路径均值改善约 31.0%～39.8%。这只证明当前 host 上注册分派/账本的 CPU 固定成本受控，不是 HDD、端到端或 ARM64 认证，也不足以切换默认压缩。
 
 ## 实施顺序
 

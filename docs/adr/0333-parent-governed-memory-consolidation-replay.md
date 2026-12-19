@@ -50,10 +50,10 @@ ADR-0332消除了恢复request、第二份完整期望record以及content/proof�
 - replay工作集精确额度成功、少1 byte返回可重试`MEMORY_CONSOLIDATION_REPLAY_MEMORY`，父/子used均归零；字段篡改
   仍返回corruption；
 - 在线提交后replay admission为0；WAL重开后为1，`Database::verify`后为2，三处used都为0；既有backup restore通过；
-- [x86-64持久ext4报告](../performance-reports/2026-09-29-memory-consolidation-replay-x86-64-persistent-ext4.json)
+- x86-64持久ext4报告（本地留存）
   在production profile覆盖64×256=16,384条feedback、524,288个Evidence引用和32个唯一Evidence。30样本wall P95/P99
   为19.727/24.285 ms，当前线程CPU P95/P99为18.749/20.432 ms；计划峰值43,765,516 bytes，33次含warmup准入后
   replay child和4 GiB父池均归零，零拒绝；
-- 报告路径位于`/dev/sdd1` ext4而非tmpfs，但计时对象为resident State和已解码record，physical read/write bytes均为0，
+- 报告路径位于`${TEST_BLOCK_DEVICE}` ext4而非tmpfs，但计时对象为resident State和已解码record，physical read/write bytes均为0，
   因此只证明算法CPU和父池所有权，不是物理HDD恢复认证。SHA-256为
   `2f0d1805c8240cf07e7f2e90468ff16c55eb51e50217beb32eae21421fe8a5c2`。

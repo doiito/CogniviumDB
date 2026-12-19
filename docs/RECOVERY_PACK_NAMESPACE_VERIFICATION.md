@@ -12,7 +12,7 @@ reconcile 现在先完整证明命名空间，再开始删除。未知名称、�
 
 - 设计提交：`6163979`。
 - 实现提交：`63392534b266450741dd77588b185595f0515a73`。
-- 原始报告：[`performance-reports/2026-09-13-recovery-pack-namespace-streaming-ab.json`](performance-reports/2026-09-13-recovery-pack-namespace-streaming-ab.json)。
+- 原始报告：`performance-reports/2026-09-13-recovery-pack-namespace-streaming-ab.json`（本地留存）。
 - 报告 SHA-256：`724cfc8f165fa19213c58ef2ffb3e04a8800e7b01b5b8418105374a5e41814ef`。
 - 报告生成时除用户已有 `.gitignore` 外实现源码干净；该文件未进入实现或报告提交。
 
@@ -43,7 +43,7 @@ Engine 暴露 inventory passes/entries/quanta、reconcile validation/mutation pa
 
 ## 持久路径 A/B
 
-报告在 `/dev-data` 的 `/dev/sdd1` ext4 上运行，不使用 `/tmp`、`/dev/shm`、tmpfs 或 ramfs。环境为 x86-64 WSL2 Virtual Disk。测试实际创建 64、4,096、65,536 个规范空文件；每个 case 预热后执行 30 对交错样本，比较旧 `BTreeSet` inventory 与新 O(1) fold/64-entry metadata 量子。
+报告在 `${PERSISTENT_DIR}` 的 `${TEST_BLOCK_DEVICE}` ext4 上运行，不使用 `/tmp`、`/dev/shm`、tmpfs 或 ramfs。环境为 x86-64 WSL2 Virtual Disk。测试实际创建 64、4,096、65,536 个规范空文件；每个 case 预热后执行 30 对交错样本，比较旧 `BTreeSet` inventory 与新 O(1) fold/64-entry metadata 量子。
 
 | 目录项 | raw P95 wall/CPU | governed P95 wall/CPU | governed/raw P95 wall/CPU | 算法状态模型降低 |
 | ---: | ---: | ---: | ---: | ---: |
@@ -58,9 +58,9 @@ Engine 暴露 inventory passes/entries/quanta、reconcile validation/mutation pa
 复现必须使用新的空持久目录和不存在的报告路径：
 
 ```bash
-mkdir /dev-data/ai-test/project_report/td_agent/CogniviumDB-verify-tmp/recovery-namespace-0109
-COGNIVIUM_RECOVERY_NAMESPACE_ROOT=/dev-data/ai-test/project_report/td_agent/CogniviumDB-verify-tmp/recovery-namespace-0109 \
-COGNIVIUM_RECOVERY_NAMESPACE_REPORT=/dev-data/ai-test/project_report/td_agent/CogniviumDB/docs/performance-reports/2026-09-13-recovery-pack-namespace-streaming-ab.json \
+mkdir ${PERSISTENT_DIR}
+COGNIVIUM_RECOVERY_NAMESPACE_ROOT=${PERSISTENT_DIR} \
+COGNIVIUM_RECOVERY_NAMESPACE_REPORT=${PERSISTENT_DIR}/2026-09-13-recovery-pack-namespace-streaming-ab.json \
 cargo test --release -p cognivium-recovery-pack-local \
   namespace::bench::persistent_recovery_namespace_streaming_ab -- \
   --ignored --exact --nocapture

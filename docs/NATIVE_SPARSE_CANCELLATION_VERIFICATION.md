@@ -36,7 +36,7 @@ underflow及drop归零测试。独立adapter使用较大父池不能替代实际
 
 绑定HEAD/source-files SHA256、dirty、mount、capacity及完整命令的证据目录：
 `target/verification/adr-0386/recheck.Td4MFo/`，链2026-10-07 00:13:33 UTC退出0。
-Rust1.98.1，原/usr/local/gcc-14.2.0与/base-devp/rust-builder-linux-musl-14.2.0；
+Rust1.98.1，原/usr/local/gcc-14.2.0与${COGNIVIUM_RUST_BUILDER_ROOT}；
 tracked clean，仅保留未归属:memory:.ses。未读取或删除其内容。
 
 | 检查 | 终态 | 边界 |
@@ -52,7 +52,7 @@ tracked clean，仅保留未归属:memory:.ses。未读取或删除其内容。
 
 实际dev测试产物由成功Cargo JSON选择，SHA256：
 `d82b718d70e79923b3c9ce412db58ebc4d69bd71f09257c30b30834d730d8713`。
-模型/数据在/dev/sdd1持久ext4，编译与其临时文件独立放在tmpfs；共享Virtual Disk不等于物理HDD。
+模型/数据在${TEST_BLOCK_DEVICE}持久ext4，编译与其临时文件独立放在tmpfs；共享Virtual Disk不等于物理HDD。
 8 GiB容量保护最低观测12,207,042,560 B。上述测试时间不是SLA或性能加速比。
 
 ## 继续验收

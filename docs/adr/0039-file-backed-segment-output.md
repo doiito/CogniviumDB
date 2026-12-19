@@ -59,7 +59,7 @@ multi-Base checkpoint 从 segment 第一行开始直接写入本目标目录的 
 2. 注入 seek/read/write/flush/sync/publish 失败时不得出现活动 Manifest切换、最终半文件或遗留临时文件；目标同名必须返回稳定冲突错误。
 3. Base checkpoint 的 `maximum_buffered_rows/bytes`、encoded bytes、binding digest/CRC/rows/range 与深度重开结果一致；restart、backup/restore、pinned lease与多段回收测试全绿。
 4. Linux x86-64 与原生 Linux ARM64 的 fmt、strict Clippy、全部测试、production build、HTTP E2E 和双向 backup interchange继续阻断。
-5. 在 `/dev-data` 持久路径用相同 1m production workload 对拍 oracle。checkpoint P95不得回退超过 5%，point P95不得回退超过 3%，物理放大不得增加；峰值 RSS 至少下降 5%才默认启用，否则保留实现但不切换生产默认。
+5. 在 `${PERSISTENT_DIR}` 持久路径用相同 1m production workload 对拍 oracle。checkpoint P95不得回退超过 5%，point P95不得回退超过 3%，物理放大不得增加；峰值 RSS 至少下降 5%才默认启用，否则保留实现但不切换生产默认。
 
 ## 非目标与影响
 
@@ -69,6 +69,6 @@ multi-Base checkpoint 从 segment 第一行开始直接写入本目标目录的 
 
 提交 `d7d71bf` 实现泛型 region-0 sink、RAII staged publisher、integrity对拍及 Base checkpoint默认切换。memory/file sink canonical identity、abandon/race cleanup、接近空间上限时 bytes单计与 hard-link entry双预留均有直接测试；本地 strict Clippy、全部测试、locked production build、架构检查和完整 HTTP E2E通过。
 
-同一 `/dev-data` production 1m workload复跑两次。第二次为 publish 45.50k rows/s、Run/Base point P95 95/94 µs、checkpoint 2.211 s、峰值 RSS 819,504 KiB、物理放大 1.000×；相对前一实现 869,072 KiB峰值下降约 5.70%，通过本 ADR 默认启用门槛。首轮峰值 821,296 KiB、checkpoint 2.672 s，Run point P95曾出现与变更路径无关的115 µs噪声，复跑前未忽略该失败样本。两轮 oracle digest均为 `f8f3d1ac6bf8e674731002d40f21e447d78c37ccd0606d0d3df7ca52424af621`。
+同一 `${PERSISTENT_DIR}` production 1m workload复跑两次。第二次为 publish 45.50k rows/s、Run/Base point P95 95/94 µs、checkpoint 2.211 s、峰值 RSS 819,504 KiB、物理放大 1.000×；相对前一实现 869,072 KiB峰值下降约 5.70%，通过本 ADR 默认启用门槛。首轮峰值 821,296 KiB、checkpoint 2.672 s，Run point P95曾出现与变更路径无关的115 µs噪声，复跑前未忽略该失败样本。两轮 oracle digest均为 `f8f3d1ac6bf8e674731002d40f21e447d78c37ccd0606d0d3df7ca52424af621`。
 
 2026-09-09 GitHub Actions run `34296290582` 中，`quality-x86-64`、`quality-arm64`、`audit`、`portable-x86-64-to-arm64` 与 `portable-arm64-to-x86-64` 全部成功。Delta Run sink与file-backed reader仍分别由 ADR-0040及后续设计处理，因此本状态只表示 Base checkpoint实现完成。

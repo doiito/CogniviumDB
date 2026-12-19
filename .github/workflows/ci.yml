@@ -27,7 +27,8 @@ jobs:
           - architecture: arm64
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
+    # Both native profiles, full SDK matrix and recovery suites share this runner.
+    timeout-minutes: 330
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup-native-gcc
@@ -72,6 +73,7 @@ jobs:
         run: python3 scripts/lib/cargo_target_owner.py prepare '' --
       - name: Prepare locked dependencies for offline gates
         run: cargo fetch --locked
+      - run: python3 -B scripts/check-public-export.py
       - run: cargo fmt --all --check
       - run: ./scripts/test-gate-tools.sh
       - run: ./scripts/check-architecture.sh

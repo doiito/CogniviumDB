@@ -22,7 +22,7 @@ IEEE实现自检并在auto策略下安全回退。页codec沿用版本化Raw/LZ4
 
 ## 持久盘 smoke
 
-2026-09-14在`/dev/sdd1`的ext4 `/dev-data`执行production profile、1,000文档、每case一个样本的harness
+2026-09-14在`${TEST_BLOCK_DEVICE}`的ext4 `${PERSISTENT_DIR}`执行production profile、1,000文档、每case一个样本的harness
 smoke。运行时报告CRC backend为`x86_pclmulqdq`。结果如下；单位为毫秒，逻辑读取包含一次全文件强摘要
 和一次目录/数据语义扫描：
 

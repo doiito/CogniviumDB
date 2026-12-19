@@ -143,7 +143,7 @@ CAPTURE IMMUTABLE VIEW
 ### 非功能
 
 - 单元和集成测试记录最大实际 row-group buffer，不得随全库行数增长；1m 默认配置必须生成多个 Base；
-- 在 `/dev-data` 的持久工作盘运行 production 100k/1m oracle，报告 checkpoint、reopen、point、scan、peak RSS、段数、活动/受管 bytes 和回收；`/tmp`/tmpfs 只可作算法对照；
+- 在 `${PERSISTENT_DIR}` 的持久工作盘运行 production 100k/1m oracle，报告 checkpoint、reopen、point、scan、peak RSS、段数、活动/受管 bytes 和回收；`/tmp`/tmpfs 只可作算法对照；
 - point benchmark 同时验证每次 Base reader touch 数不超过 1；scan 与单 Base 历史结果逐轮 digest 相同；
 - 增加多 reader、checkpoint/backup 并发 P50/P95/P99；冷缓存只有在具备可审计 cache drop 权限和独占测试机时才可宣称，普通 reopen 不能冒充冷缓存；
 - 所有 Rust 文件继续受 3,000 行 CI 硬门禁，checkpoint writer、Manifest compatibility、routing 和测试按职责拆分。

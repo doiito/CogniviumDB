@@ -23,10 +23,10 @@
 
 ## 持久 ext4 production A/B
 
-- 原始报告：[2026-09-11-storage-deferred-open-ab.json](performance-reports/2026-09-11-storage-deferred-open-ab.json)。
+- 原始报告：2026-09-11-storage-deferred-open-ab.json（本地留存）。
 - SHA-256：`06d5b3c09fc860b0afcbb21f0f41ce17a484dca179e0aa87b9689436a16c1991`。
 - benchmark implementation revision：`7122a8bc22936a325b2bcfd870d482feb657177c`。
-- x86-64 production profile；数据与报告均位于 `/dev/sdd1` 的 ext4 持久路径，不在 `/tmp`/tmpfs。设备暴露为 Virtual Disk/ROTA=1，宿主不独占，未 drop cache。
+- x86-64 production profile；数据与报告均位于 `${TEST_BLOCK_DEVICE}` 的 ext4 持久路径，不在 `/tmp`/tmpfs。设备暴露为 Virtual Disk/ROTA=1，宿主不独占，未 drop cache。
 - Raw/adaptive 各执行 1/16/128 groups，每 group 8 rows，每 row 16 KiB，page 32 KiB，每项 30 对 full/deferred 交替 warm 样本。每轮核对 row count、range、Manifest identity、integrity state 与末行 payload。
 - 计时只含 production positioned source 的 `SegmentReader` open；File open、point oracle 和 metrics 提取排除。process physical read bytes 全为零。
 

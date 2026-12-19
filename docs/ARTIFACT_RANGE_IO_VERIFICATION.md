@@ -28,7 +28,7 @@ active memtable 的当前、历史和 closure 读取不改变该快照。
 
 两臂在同一个已打开的 8 MiB 文件上使用完全相同的 ADR-0124 共通 positioned-read 内核、offset、
 缓冲和 checksum。candidate 只额外执行一次 logical call 和成功 backend receipt 的 Store 总账本更新。
-测试文件及报告位于 `/dev-data` 持久 ext4；完整预热后每样本读取 32 MiB，每组 30 对并交替顺序。
+测试文件及报告位于 `${PERSISTENT_DIR}` 持久 ext4；完整预热后每样本读取 32 MiB，每组 30 对并交替顺序。
 
 | 读取粒度 | 每臂总字节 | wall 配对均值变化 | 95% 区间 | 预设上界 | 结果 |
 |---|---:|---:|---:|---:|---:|
@@ -53,7 +53,7 @@ testkit 小模块。绑定 `9219beb` 且相关实现路径干净的复测仍使�
 | 32 KiB | -0.295% | -3.024% ～ +1.887% | +5% | 通过 |
 | 1 MiB | +0.273% | -1.501% ～ +1.837% | +3% | 通过 |
 
-工具从 `/dev-data` mount 的 `MAJ:MIN=8:49` 先解析分区 `sdd1`，再绑定父 leaf `sdd`；记录
+工具从 `${PERSISTENT_DIR}` mount 的 `MAJ:MIN=8:49` 先解析分区 `sdd1`，再绑定父 leaf `sdd`；记录
 `rotational=true`、logical block 512 bytes 和 model `Virtual Disk`。suite 的 leaf reads/sectors/
 read-ms/io-ms 均为零，进程 `read_storage_bytes` 也为零，但逻辑/backend 工作仍为每臂每组
 960 MiB。`ROTA=1` 没有被单独用于认证：工具因 Virtual model 与宿主非独占输出两项稳定拒绝原因，
@@ -72,6 +72,6 @@ read-ms/io-ms 均为零，进程 `read_storage_bytes` 也为零，但逻辑/back
 ## 结论与边界
 
 零增量快路避免成功请求对 interrupt/short/failure counter 做无意义 CAS；持久 warm 消融在预设门槛内，
-因此保留精确共享账本。当前 mount 为 `/dev/sdd1` ext4，设备模型是 Virtual Disk，主机不独占且计时
+因此保留精确共享账本。当前 mount 为 `${TEST_BLOCK_DEVICE}` ext4，设备模型是 Virtual Disk，主机不独占且计时
 段物理读取为零。本记录不证明物理 HDD 延迟/吞吐，不授权 `io_uring`、Direct I/O 或压缩默认切换。
 完整裁决仍需独占旋转盘 cold/warm/mixed、P95/P99 和原生 x86-64/ARM64 结果。

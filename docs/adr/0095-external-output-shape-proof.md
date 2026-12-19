@@ -53,7 +53,7 @@ workspace_peak = max(
 
 先覆盖Analyzer shape与正式token输出等价、Projection绑定/篡改/溢出、无profile回退、容量拒绝零source读取、构建期摘要或上界不一致、偏斜/长term/中英文/删除/Noop/空source。随后执行workspace测试、strict Clippy、production build、架构与正式文档门禁。
 
-规模证据只写入`/dev-data`持久文件系统。重跑1m Raw时必须证明结果摘要、三文件verify/CRC、receipt、零scratch和资源归零不变，同时报告新旧workspace上界与实际峰值。该介质若仍为虚拟盘，只能关闭容量精度与持久盘回归；物理HDD cold/warm 30样本和原生ARM64仍是独立硬门禁。
+规模证据只写入`${PERSISTENT_DIR}`持久文件系统。重跑1m Raw时必须证明结果摘要、三文件verify/CRC、receipt、零scratch和资源归零不变，同时报告新旧workspace上界与实际峰值。该介质若仍为虚拟盘，只能关闭容量精度与持久盘回归；物理HDD cold/warm 30样本和原生ARM64仍是独立硬门禁。
 
 本设计不改变Raw默认codec，不新增自有SIMD、Direct I/O或`io_uring`路径。CRC继续使用已验证的x86-64/ARM64运行时内核；只有profile证明端到端热点和两架构结果一致后才增加其他硬件路径。
 
@@ -67,6 +67,6 @@ workspace_peak = max(
 ## 实施记录
 
 - 2026-09-13：完成通用SPI、Unicode O(1)输出shape、Engine权威扫描接入、Runtime绑定校验、Local Store wrapper透传、分页全文profile/计划/构建复核和performance harness。测试覆盖错误Provider绑定在source读取前拒绝，以及同shape文本被替换后摘要不一致、零可见generation和staging清理。
-- `/dev-data`持久ext4的10k production smoke完成重复/多样文本×Raw/LZ4/Zstandard六case。Raw计划/实际workspace分别为81,205,320/12,172,317 B和94,805,320/19,257,776 B；所有codec的查询摘要、CRC、scratch/final账本和资源归零通过。源码为dirty tree且介质为Virtual Disk，此结果只验证上界与harness。
+- `${PERSISTENT_DIR}`持久ext4的10k production smoke完成重复/多样文本×Raw/LZ4/Zstandard六case。Raw计划/实际workspace分别为81,205,320/12,172,317 B和94,805,320/19,257,776 B；所有codec的查询摘要、CRC、scratch/final账本和资源归零通过。源码为dirty tree且介质为Virtual Disk，此结果只验证上界与harness。
 - clean-tree提交`9596aba`的1m Raw复测保持旧基线589,731,098 B三文件、run-chain、查询摘要、83 runs/3 passes逐项相同。workspace计划由50,055,539,840降至7,497,471,360 B（-85.02%），覆盖1,216,409,737 B实际峰值6.16倍；容量预留和所有内存池结束归零。构建36.750 s、process physical read为0，故只关闭容量精度，不宣称物理HDD延迟收益。
 - 偏斜输入的profile生命周期上界可能高于旧输入膨胀式估算。旧估算不是Analyzer任意输出的证明，不能仅因workspace更小而替代绑定Projection：否则其`maximum_runs`等逐阶段硬帽可能低于真实展开量。存在有效Projection时必须使用profile计划；无Projection时才兼容旧估算。builder在消费source之前调用同一profile函数复核，并在构建后校验Projection摘要与实际输出上界。

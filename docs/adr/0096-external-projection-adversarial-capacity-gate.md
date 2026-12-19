@@ -10,7 +10,7 @@ ADR-0095的1m短文本证明计划能收紧且不改变输出，但不能覆盖A
 
 ## 偏斜矩阵
 
-production-profile、持久`/dev-data`根目录下，每个case使用新namespace、Provider、Runtime和Store，shape pass不计入build时间：
+production-profile、持久`${PERSISTENT_DIR}`根目录下，每个case使用新namespace、Provider、Runtime和Store，shape pass不计入build时间：
 
 - `hot_positions`：每文档重复同一Latin term，最大化单posting positions与varint部分，term目录基数极低；
 - `unique_terms`：每文档携带确定性唯一Latin term集合，放大主run记录、目录条目和目录final；
@@ -38,10 +38,10 @@ x86-64和ARM64执行相同输入生成器、checked算术、Projection摘要、�
 ## 实施记录
 
 - 新增独立集成门禁`external_projection_adversarial`，四类输入均使用Provider profiler生成绑定Projection，记录旧输入估算/最终证明计划、实际workspace、artifact、receipt、查询摘要、CRC内核、Runtime/query/capacity账本。正式源文件670行，未突破3,000行门禁。
-- 并发门禁不依赖sleep推测：两个构建共享同一`DeviceIoGovernor`，source首次读取前分别发出ready并等待释放；两个ready同时出现即证明Store已同时持有两份容量permit。200文档/100并发侧的`/dev-data` smoke观测到所需重叠与峰值均为110,132,520 B，2次准入、0次拒绝、最终预留为0。
+- 并发门禁不依赖sleep推测：两个构建共享同一`DeviceIoGovernor`，source首次读取前分别发出ready并等待释放；两个ready同时出现即证明Store已同时持有两份容量permit。200文档/100并发侧的`${PERSISTENT_DIR}` smoke观测到所需重叠与峰值均为110,132,520 B，2次准入、0次拒绝、最终预留为0。
 - smoke发现短规模`multilingual_long`的profile生命周期证明可能比旧输入膨胀式估算更大。旧估算的workspace较小不代表其逐阶段硬帽安全；默认规模首次运行进一步证明按workspace择小会令`maximum_runs`低于真实展开量。裁决修正为存在有效Projection时始终采用profile证明，无Projection时才兼容旧估算；新增非ignored回归测试固定“安全证明优先于较小启发式数字”的合同。
 - 默认规模第二次运行越过构建后，被查询共享内存门禁拒绝：20,000个命中文档的posting上界不能由原256 MiB测试池接纳。测试资源池改为2 GiB，并显式要求查询有准入、零拒绝且结束归零；不放宽Provider的查询内存估算或运行时拒绝合同。
 - 提交`96b156f`对应的最新远端x86-64、ARM64与audit任务均在执行step前被账户付款/额度阻断，不能作为任一架构的通过证据；本地x86-64 strict Clippy、单元/集成编译、架构与正式文档门禁已通过。
-- clean-tree提交`b52be9a`的20,000文档×四类、10,000文档×双并发production门禁在`/dev-data`持久ext4通过。四类workspace计划/实际峰值依次为5,743,352,736/433,412,480 B、1,566,152,736/701,831,215 B、14,456,072,736/101,972,736 B、37,455,200/1,341,280 B；所有查询、CRC、三文件、scratch写删、Runtime/query/capacity归零通过。
+- clean-tree提交`b52be9a`的20,000文档×四类、10,000文档×双并发production门禁在`${PERSISTENT_DIR}`持久ext4通过。四类workspace计划/实际峰值依次为5,743,352,736/433,412,480 B、1,566,152,736/701,831,215 B、14,456,072,736/101,972,736 B、37,455,200/1,341,280 B；所有查询、CRC、三文件、scratch写删、Runtime/query/capacity归零通过。
 - hot case实际30个spill run，超过旧输入估算的19个硬帽，直接证明旧估算不能替代Projection。双构建要求重叠5,758,034,080 B，设备峰值恰为5,758,034,080 B，2次准入、0次拒绝、结束预留0。multilingual计划/实际141.76倍仍安全但偏松，后续应以可证明distinct-term目录shape继续收紧，不能用观测比例缩放。
 - 原始报告为`docs/performance-reports/2026-09-13-paged-fulltext-projection-adversarial.json`，SHA-256 `e0450c08cfbd568eaa8a5c21e0a10b46a4396c885f3f8be81544af19d6f6869a`。介质是WSL2 Virtual Disk、未清页缓存且仅单样本，因此不关闭物理HDD延迟、原生ARM64或默认codec门禁。

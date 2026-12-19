@@ -104,7 +104,7 @@ Merkle root不是数据库语义证明。Engine仍在发布前执行`Database::v
 4. serve、online refresh和promotion共通reader；
 5. 默认V1回归、显式Flat V2、显式Merkle V2、V1→V2与V2→V2 E2E；
 6. expected digest错误、未知算法、内存/容量少1、Error/unwind/exit；
-7. `/dev-data`production profile单次扫描计数工具；
+7. `${PERSISTENT_DIR}`production profile单次扫描计数工具；
 8. 原生x86-64/ARM64互换及独占物理HDD至少30对门禁。
 
 自动测试必须证明V2 freeze阶段payload data read bytes为零，builder阶段每个选中payload只有一次顺序源读取；不能用总逻辑调用数替代backend与leaf-device证据。物理HDD、双原生、前台P95/P99和容量/CPU门禁完成前，默认保持V1，也不授权SIMD、Direct I/O、`io_uring`或sidecar压缩。

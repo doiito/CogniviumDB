@@ -30,7 +30,7 @@ AVX2/NEON 只把位平面字节扩展为 lane mask，并加速查询值选择与
 
 ## x86-64 成对 production profile
 
-原始报告为 [rabitq-query-kernels-x86_64.json](performance-reports/rabitq-query-kernels-x86_64.json)。报告在仓库所在持久 `/dev-data` 生成，使用 release 优化、256 个 128 维确定性 Cosine 向量；质量统计使用8个查询，内核因果A/B固定其中一个查询执行100对样本。每一对在同一artifact/query上交替portable与Auto顺序，并要求结果校验和相同。
+原始报告为 rabitq-query-kernels-x86_64.json（本地留存）。报告在仓库所在持久 `${PERSISTENT_DIR}` 生成，使用 release 优化、256 个 128 维确定性 Cosine 向量；质量统计使用8个查询，内核因果A/B固定其中一个查询执行100对样本。每一对在同一artifact/query上交替portable与Auto顺序，并要求结果校验和相同。
 
 | 位宽 | Auto backend | portable P50/P95 | Auto P50/P95 | P50/P95 加速 |
 |---:|---|---:|---:|---:|

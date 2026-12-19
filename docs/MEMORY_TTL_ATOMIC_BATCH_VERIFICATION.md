@@ -69,7 +69,7 @@ worker使用耐久请求的`issued_unix_ms`作为cutoff，同key调用两次并�
 - `./scripts/check-client-sdk.sh`、`./scripts/test-client-sdk-e2e.sh`和`./scripts/check-client-abi.sh`。
 - 在仓库持久工作目录设置`TMPDIR`后执行`./scripts/test-e2e.sh`。
 - `./scripts/check-architecture.sh`与`./scripts/check-formal-docs.sh`；所有源码和正式文档单文件不超过3,000行。
-- `./scripts/check-arm64-cross.sh`使用`/base-devp/rust-builder-linux-musl-14.2.0`的GCC 14.2.0完成
+- `./scripts/check-arm64-cross.sh`使用`${COGNIVIUM_RUST_BUILDER_ROOT}`的GCC 14.2.0完成
   ARM64全workspace/all-target/all-feature交叉检查。
 
 ## 未关闭硬门禁

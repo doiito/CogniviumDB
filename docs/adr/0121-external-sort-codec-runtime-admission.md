@@ -97,7 +97,7 @@ open 的全 run 预验证和随后消费是两次真实 decode，工作量与 lo
 
 ## 性能裁决
 
-实现完成只授权显式实验配置，不改变 Raw 默认。`/dev-data` 的持久虚拟 ext4 可用于功能和
+实现完成只授权显式实验配置，不改变 Raw 默认。`${PERSISTENT_DIR}` 的持久虚拟 ext4 可用于功能和
 回归，不得称为物理 HDD；`/tmp` 或其他 tmpfs 不得用于磁盘性能结论。候选须在指定物理 HDD
 按 ADR-0120 完成 30 对交替的可压缩、部分相关、高熵、真实 Knowledge 分布和混合前台负载，
 同时报告 wall/CPU/RSS、logical/physical bytes、queue/service、sync、scratch peak 及置信区间。

@@ -30,7 +30,7 @@ closure resident/source/backend 收据、`/proc/self/io` 差分和可选 leaf bl
 合计 1,260 个正式测量执行；另有每 case 两次 warm-up。全部结果摘要、snapshot、operator 和 typed
 收据断言通过。CRC policy 为 auto，实际 backend 为 `x86_pclmulqdq`。
 
-环境是 x86-64 WSL2、Linux 6.18，数据位于 `/dev/sdd1` ext4 的 `/dev-data`；设备型号为
+环境是 x86-64 WSL2、Linux 6.18，数据位于 `${TEST_BLOCK_DEVICE}` ext4 的 `${PERSISTENT_DIR}`；设备型号为
 `Virtual Disk`，没有 cache eviction、leaf 声明或独占宿主。因此本轮明确不是物理 HDD、cold-cache
 或原生双架构认证，报告 verdict 为 `persistent_regression_only`。
 
@@ -84,7 +84,7 @@ service time与P95/P99再做裁决。
 提交 `0670efb` 的最终 clean-head artifact 又完整复现结构化 I/O 结果；三种 codec 各有6个
 available、0个 unavailable group，驻留摘要合计448 B。该轮 wall P95 为
 458.6/285.3/317.8 µs，再次显示共享宿主的轮次噪声。本轮约4.1 MiB原始JSON位于仓库外
-`/dev-data/ai-test/project_report/td_agent/cognivium-authority-bench-schema-summary-final-20260915.json`；
+`${PERSISTENT_DIR}/cognivium-authority-bench-schema-summary-final-20260915.json`；
 它的 implementation revision、环境、全部1,260个样本和不可认证原因均自包含。
 
 ## 已执行验证

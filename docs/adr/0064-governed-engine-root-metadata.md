@@ -48,7 +48,7 @@ Engine 继续在任何文件系统变更前验证 WAL、storage 和 resource 配
 1. 8-byte request cap 下新库初始化和既有库重开的根文件字节完全一致，commit-recovery data/metadata 计数增加且静止 in-flight 为零。
 2. 构造“只有正确 CURRENT”的退出前缀，重试成功发布 FORMAT；错误字节、symlink、目录和缺失 CURRENT+已有 FORMAT 均拒绝且不改现场。
 3. 锁竞争仍返回 `AlreadyOpen`，失败、admission 和 unwind 不删除稳定 LOCK；原根初始化、WAL 故障和进程退出矩阵保持通过。
-4. 全工作区 fmt/clippy/architecture/formal、库测试、相关进程集成和 HTTP E2E 在 `/dev/sdd1` 持久路径运行。
+4. 全工作区 fmt/clippy/architecture/formal、库测试、相关进程集成和 HTTP E2E 在 `${TEST_BLOCK_DEVICE}` 持久路径运行。
 5. production 启动 A/B 必须报告空库、已有库、并发多库重启的 P50/P95/P99、syscall、software governor bytes、`/proc/self/io` 与块设备数据；Virtual Disk/ROTA=1 结果不替代真实 HDD 冷/热或 x86-64/ARM64 门禁。
 
 本批不修改 CRC 多项式、压缩算法、文件格式和默认策略，也不授权 mmap、io_uring、Direct I/O。根文件很小，异步后端没有先验收益；只有统一 publication/错误语义和双架构目标 HDD 证据同时成立时才可另立 backend。
@@ -59,4 +59,4 @@ Engine 继续在任何文件系统变更前验证 WAL、storage 和 resource 配
 
 初始化状态机允许缺少 `FORMAT` 时复用字节完全匹配的 `CURRENT`，使两次根 publication 之间退出后可重试；错误内容、缺失 CURRENT 的已发布 FORMAT、symlink 和非普通文件仍 fail closed。metadata/data admission 超时保持 `IO_ADMISSION_TIMEOUT` 和 retryable Engine backpressure，且不会创建目标目录。稳定 LOCK 不被 unlink，32 线程竞争仍只有一个 winner。
 
-8-byte request cap 下根初始化定向测试 7/7 通过；全工作区库测试在 `/dev/sdd1` ext4 持久临时目录通过，其中 storage 80 passed/8 performance ignored、WAL 31 passed/1 performance ignored、Engine 90 passed/1 performance ignored。workspace clippy `-D warnings`、架构/3000 行和正式引用门禁、完整 HTTP E2E 均通过。开发盘仍为 Virtual Disk/ROTA=1，本批没有 production A/B，也不构成真实 HDD 或 ARM64 性能认证。
+8-byte request cap 下根初始化定向测试 7/7 通过；全工作区库测试在 `${TEST_BLOCK_DEVICE}` ext4 持久临时目录通过，其中 storage 80 passed/8 performance ignored、WAL 31 passed/1 performance ignored、Engine 90 passed/1 performance ignored。workspace clippy `-D warnings`、架构/3000 行和正式引用门禁、完整 HTTP E2E 均通过。开发盘仍为 Virtual Disk/ROTA=1，本批没有 production A/B，也不构成真实 HDD 或 ARM64 性能认证。

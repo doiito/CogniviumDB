@@ -36,7 +36,7 @@ merge 两级保持集合语义；vertex ordinal、source/destination join、CSR/
 tenant span 流式执行，scoped 作业只保留目标 tenant 的命名 ordinal。score/membership staging runs 使用有界在线分层 compaction，
 六个最终文件全部写后重开、逐页校验、语义 root 解码，再由 metadata 与 checksum control 交叉封印；成功返回前 scratch 必须为零。
 
-持久 E2E 的根目录由 `tempdir_in(CARGO_MANIFEST_DIR)` 建在仓库所在 `/dev-data` 文件系统，不使用 `/tmp`/tmpfs。测试实际经过
+持久 E2E 的根目录由 `tempdir_in(CARGO_MANIFEST_DIR)` 建在仓库所在 `${PERSISTENT_DIR}` 文件系统，不使用 `/tmp`/tmpfs。测试实际经过
 LocalArtifactStore 外部 workspace、文件同步与原子 generation 发布、Manifest range reopen，再查询两个 tenant 的 PageRank/PPR、WCC、
 Louvain/Leiden、degree 与 similarity。独立空图 E2E 证明零 source/run/merge 仍发布并重开六文件完整代际；缺失 scoped tenant E2E
 证明在 staging 已开始后仍失败关闭且 generation 不可见。该组测试曾捕获并修复单 spill-run 绕过 merge 时的重复 endpoint 缺陷。
@@ -89,7 +89,7 @@ decoded string/vector与job BTree容器开销。修复把v1 open准入提高为a
 性能样本。
 
 随后在包含修复的clean revision `b323c22a27231c2f07a7bd2277d6649148320e42`完成
-[100,000边×三codec×30样本报告](performance-reports/2026-09-16-graph-analytics-hdd.json)，报告SHA-256为
+100,000边×三codec×30样本报告（本地留存），报告SHA-256为
 `b20e8a5250d6f8b3b518bab0ec82bd81cde6083e6b749475eea6fab8914ed768`。Raw/LZ4/Zstandard制品分别为
 18,218,150/3,936,694/1,421,943 bytes；verified eager-open P95分别为57.500/45.017/43.464 ms，三路结果摘要完全相同，
 CRC auto实际选择`x86_pclmulqdq`。但进程physical read bytes为4,096/0/0，说明open主要命中页缓存；host不独占且并行任务

@@ -36,7 +36,7 @@ ADR-0162的Deletion Ledger legal hold建立/解除内核、Engine管理API、WAL
 
 ## 持久盘重复性
 
-测试根位于`/dev-data` ext4，底层`/dev/sdd1 -> sdd`报告`ROTA=1`但型号为`Virtual Disk`，不是`/tmp`或
+测试根位于`${PERSISTENT_DIR}` ext4，底层`${TEST_BLOCK_DEVICE} -> sdd`报告`ROTA=1`但型号为`Virtual Disk`，不是`/tmp`或
 tmpfs，也不是可认证的独占物理HDD。
 
 完整retention/deletion/retry/hold/三次backup/reopen/provider-race E2E连续10次均通过，test-body wall为：

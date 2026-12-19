@@ -91,7 +91,7 @@ retained-memory子域；Open/Recovery/Storage/Index/Query的峰值从同一账�
 
 HDD执行保持顺序WAL/Storage校验优先，索引scrub和代表性查询对随机读设置独立硬上限。
 Merkle内容强校验已经由repair内核完成，Engine不重复扫描同一payload作第二遍文件Hash；
-Engine只读取其语义所必需的页、WAL和索引结构。收益需在`/dev-data`持久卷先以logical/
+Engine只读取其语义所必需的页、WAL和索引结构。收益需在`${PERSISTENT_DIR}`持久卷先以logical/
 backend收据验证，再经独占物理HDD cold/warm及前台干扰至少30对A/B裁决，不启用未经证明
 的SIMD、Direct I/O或`io_uring`变更。
 

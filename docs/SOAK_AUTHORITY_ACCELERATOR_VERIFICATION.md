@@ -61,10 +61,10 @@ ARM64结果是交叉编译，不替代原生执行、性能或掉电恢复。
 ## 持久盘30对消融
 
 原始JSON：
-[2026-10-01-soak-authority-accelerator-x86-64-persistent-ext4.json](performance-reports/2026-10-01-soak-authority-accelerator-x86-64-persistent-ext4.json)，
+2026-10-01-soak-authority-accelerator-x86-64-persistent-ext4.json（本地留存），
 SHA-256 `9d2808898a9c39acfbf8c058373cbf0723d979d58d8d9ea5b8064131998e3ffd`，绑定实现提交`dfc56c4`。
 
-production profile在`/dev-data`持久ext4路径创建128个13,312字节event；每个case执行30对交替顺序，逐次要求聚合完全相同。
+production profile在`${PERSISTENT_DIR}`持久ext4路径创建128个13,312字节event；每个case执行30对交替顺序，逐次要求聚合完全相同。
 
 | 对照 | 加速P50/P95 | 全扫P50/P95 | P50加速 | 中位read syscall |
 |---|---:|---:|---:|---:|

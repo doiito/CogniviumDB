@@ -47,7 +47,7 @@ ADR-0293批量/会话池实现后的`--workspace --all-targets --all-features`�
 
 ## External持久盘性能证据（2026-09-25）
 
-在`/dev/sdd1`的`/dev-data` ext4持久路径，以production profile运行10,000 documents × 16 nnz × 30样本。优化前逐record读取报告为[baseline](performance-reports/2026-09-25-learned-sparse-external-before-readahead.json)，配置化256 KiB顺序窗口报告为[当前结果](performance-reports/2026-09-25-learned-sparse-external.json)。两侧均为16个spill runs、2轮merge、13,077,945-byte最终artifact与相同typed查询结果；scratch读取字节为152,611,044/152,632,344，差异0.014%，读取调用从4,140,458降至862（减少99.979%）。build P50/P95/P99由3.545/3.690/3.716 s降至1.884/2.021/2.027 s，即P50/P95分别改善46.9%/45.2%，P50吞吐约2,821→5,307 documents/s；末样本HWM RSS为42,924/42,988 KiB。当前open P50/P95为4.887/8.998 ms，单term query为0.040/0.042 ms，FullArtifact scrub为90.792/163.355 ms。冻结计划现在显式计入两个目录owner与并发reader窗口，代表性External峰值由4,194,304收紧为17,203,200 bytes，而实测进程HWM基本不变。
+在`${TEST_BLOCK_DEVICE}`的`${PERSISTENT_DIR}` ext4持久路径，以production profile运行10,000 documents × 16 nnz × 30样本。优化前逐record读取报告为baseline（本地留存），配置化256 KiB顺序窗口报告为当前结果（本地留存）。两侧均为16个spill runs、2轮merge、13,077,945-byte最终artifact与相同typed查询结果；scratch读取字节为152,611,044/152,632,344，差异0.014%，读取调用从4,140,458降至862（减少99.979%）。build P50/P95/P99由3.545/3.690/3.716 s降至1.884/2.021/2.027 s，即P50/P95分别改善46.9%/45.2%，P50吞吐约2,821→5,307 documents/s；末样本HWM RSS为42,924/42,988 KiB。当前open P50/P95为4.887/8.998 ms，单term query为0.040/0.042 ms，FullArtifact scrub为90.792/163.355 ms。冻结计划现在显式计入两个目录owner与并发reader窗口，代表性External峰值由4,194,304收紧为17,203,200 bytes，而实测进程HWM基本不变。
 
 设备由系统报告为旋转属性1的共享`Virtual Disk`，未做特权cache eviction；当前30次process physical read中仅首样本为4 KiB，其余为0。因此该结果只证明真实持久文件系统上的调用合并与回归边界，不等于物理HDD cold/warm、独占主机、混合干扰或ARM64认证。报告的`source_dirty=true`表示在提交前对当前实现测量，原始样本和环境证据完整保留。
 

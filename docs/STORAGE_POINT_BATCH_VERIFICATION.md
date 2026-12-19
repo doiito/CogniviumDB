@@ -24,10 +24,10 @@ storage-local 集成测试覆盖无序输入与重复位置恢复、Delta tombst
 
 ## 持久 ext4 production A/B
 
-- 原始报告：[2026-09-11-storage-point-batch-ab.json](performance-reports/2026-09-11-storage-point-batch-ab.json)。
+- 原始报告：2026-09-11-storage-point-batch-ab.json（本地留存）。
 - SHA-256：`540b197500392f8b318d7f8ce73c54b03580b24a97cd44bf97f08592dfc32c71`。
 - 实现 revision：`090ba02110c3642ab58cb126302060912ce79b2d`。
-- x86-64 production profile；数据和报告位于 `/dev/sdd1` 映射的 ext4 持久工作盘。设备报告为 Virtual Disk/ROTA=1，宿主不独占。
+- x86-64 production profile；数据和报告位于 `${TEST_BLOCK_DEVICE}` 映射的 ext4 持久工作盘。设备报告为 Virtual Disk/ROTA=1，宿主不独占。
 - 固定 4,096 rows、512-byte payload、2,048-row group、32 KiB page、1 MiB extent、1-byte decoded cache；1/16/128/1,024 ID 的 dense/sparse 分布各执行 30 对交替样本。
 - 两臂均构造同序独立 owned rows，并逐 ID 核对 identity/payload 和全量结果摘要；setup、metrics snapshot 和结果摘要排除在计时外。
 

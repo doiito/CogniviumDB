@@ -55,7 +55,7 @@ backup/restore。它可以标记为“软件切片完成”；完整Production C
 - `./scripts/check-architecture.sh`与`./scripts/check-formal-docs.sh`：通过；架构检查覆盖72个受保护HTTP handler、
   Rust 1.98.1、73个manifest及CI/Docker工具链钉住。
 - `./scripts/check-client-sdk.sh`：Rust、Go、Java 8、Python和TypeScript合同、边界、可复现制品及offline smoke通过。
-- `./scripts/check-arm64-cross.sh`：使用`/base-devp/rust-builder-linux-musl-14.2.0`中的
+- `./scripts/check-arm64-cross.sh`：使用`${COGNIVIUM_RUST_BUILDER_ROOT}`中的
   `aarch64-linux-musl` GCC 14.2.0完成全workspace/target/feature检查。
 - `TMPDIR`指向仓库`target/e2e-tmp`持久目录执行`./scripts/test-e2e.sh`：真实production daemon完整E2E通过。
 - 同一持久`TMPDIR`执行`./scripts/test-client-sdk-e2e.sh`和`./scripts/test-mcp-server-e2e.sh`：五语言SDK共享服务及MCP

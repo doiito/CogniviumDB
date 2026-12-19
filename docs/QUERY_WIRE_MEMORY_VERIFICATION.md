@@ -49,8 +49,8 @@ ignored benchmark固定4,096行query-shaped响应和384 B/行payload，交替执
 传输、digest及报告I/O均排除，因此即使报告目录位于HDD，也不得把结果表述为HDD性能认证。
 
 执行方式见[测试策略](TESTING.md)。正式报告位于
-[`performance-reports/2026-09-15-query-wire-memory/x86-64-persistent-ext4.json`](performance-reports/2026-09-15-query-wire-memory/x86-64-persistent-ext4.json)，
-绑定实现`a5b3afce61ca891cdc7d905c42ca56fd7cdb46e0`。环境为`/dev/sdd1`上的持久ext4，块设备报告
+`performance-reports/2026-09-15-query-wire-memory/x86-64-persistent-ext4.json`（本地留存），
+绑定实现`a5b3afce61ca891cdc7d905c42ca56fd7cdb46e0`。环境为`${TEST_BLOCK_DEVICE}`上的持久ext4，块设备报告
 为非独占Virtual Disk；`physical_hdd_certified=false`。
 
 2,363,635 B wire上，direct P50/P95/P99为880,500/1,585,200/2,347,100 ns，governed为

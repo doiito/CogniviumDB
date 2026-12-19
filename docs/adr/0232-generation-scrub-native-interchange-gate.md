@@ -48,7 +48,7 @@ consumer允许推进下载后的私有副本，但不得修改control或把消�
 
 ## 5. 资源与性能
 
-producer/consumer使用`/dev-data`或CI runner持久工作目录，脚本明确拒绝`/tmp`和`/dev/shm`。树、sidecar、payload、cursor都沿用正式父内存、容量、I/O governor和deadline；夹具尺寸保持有界，不承担物理HDD性能认证。物理HDD至少30对的full/progressive/reopen三臂测试仍是独立门禁。
+producer/consumer使用`${PERSISTENT_DIR}`或CI runner持久工作目录，脚本明确拒绝`/tmp`和`/dev/shm`。树、sidecar、payload、cursor都沿用正式父内存、容量、I/O governor和deadline；夹具尺寸保持有界，不承担物理HDD性能认证。物理HDD至少30对的full/progressive/reopen三臂测试仍是独立门禁。
 
 ## 6. 验收
 

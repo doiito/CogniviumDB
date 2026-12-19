@@ -10,7 +10,7 @@ ADR-0106 已实现并通过本地生产门禁。freeze、compaction、global/his
 
 - 设计提交：`273453148099b5d11baca7dbfb9b0ff01236fee5`。
 - 实现提交：`cd3de04e48cf48f8424ffd89061856c0ba349106`。
-- 原始报告：[`performance-reports/2026-09-13-storage-output-capacity-admission-ab.json`](performance-reports/2026-09-13-storage-output-capacity-admission-ab.json)。
+- 原始报告：`performance-reports/2026-09-13-storage-output-capacity-admission-ab.json`（本地留存）。
 - 报告 SHA-256：`e2e8b458b2a95944eca789ac58d33a8e0a863b025ac0f2078d3309d7d081a807`。
 - 报告生成时除用户已有 `.gitignore` 外工作树干净；该文件未进入实现或报告提交。
 
@@ -48,7 +48,7 @@ round_up(maximum_file_bytes, allocation_unit) + 2 × 64 KiB
 
 ## 持久路径 A/B
 
-报告在 `/dev-data` 的 `/dev/sdd1` ext4 上运行，而不是 `/tmp`、`/dev/shm` 或 tmpfs。环境为 x86-64 WSL2 `Virtual Disk`，allocation unit 为 4,096 B。1、16、128 个顺序输出分别执行 30 对交替样本，每个 arm 每样本 128 次；结果按一次文件系统观测与容量计划归一。raw arm执行相同 plan 和直接文件系统观测，governed arm另增加 Maintenance metadata admission、共享 reservation 与 RAII 释放。
+报告在 `${PERSISTENT_DIR}` 的 `${TEST_BLOCK_DEVICE}` ext4 上运行，而不是 `/tmp`、`/dev/shm` 或 tmpfs。环境为 x86-64 WSL2 `Virtual Disk`，allocation unit 为 4,096 B。1、16、128 个顺序输出分别执行 30 对交替样本，每个 arm 每样本 128 次；结果按一次文件系统观测与容量计划归一。raw arm执行相同 plan 和直接文件系统观测，governed arm另增加 Maintenance metadata admission、共享 reservation 与 RAII 释放。
 
 | 输出文件数 | raw P95 wall/CPU | governed P95 wall/CPU | P95 wall/CPU 倍率 |
 | ---: | ---: | ---: | ---: |

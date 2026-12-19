@@ -76,6 +76,6 @@ generation_store/
 
 `generation_store::inventory` 现分别提供完整内容证明和 metadata namespace 删除证明；`service` 对 CURRENT 末代执行完整证明，对中间祖先只读取并验证被 parent digest 认证的 Manifest。在线回收通过专用 open 避免预先完整读取 CURRENT，再以服务活动代 expected-current fence、一次完整 namespace 预检和数据库独占 lease 完成耐久删除。
 
-持久 `/dev-data` 测试创建 2 MiB 旧代 payload，回收期间受治理读取量小于 payload 的四分之一并成功删除，证明没有流式读取待删内容；同长度中间 payload 损坏由 full proof 检出，但 Manifest 链解析不冒充该 payload 已 scrub，移除祖先 Manifest 后则按稳定 transition 错误失败。真实服务 E2E 覆盖回收先于刷新到期的时序，expected-current fence 保留 g1→g2→g3 链，切换后才回收中间代。
+持久 `${PERSISTENT_DIR}` 测试创建 2 MiB 旧代 payload，回收期间受治理读取量小于 payload 的四分之一并成功删除，证明没有流式读取待删内容；同长度中间 payload 损坏由 full proof 检出，但 Manifest 链解析不冒充该 payload 已 scrub，移除祖先 Manifest 后则按稳定 transition 错误失败。真实服务 E2E 覆盖回收先于刷新到期的时序，expected-current fence 保留 g1→g2→g3 链，切换后才回收中间代。
 
 全 workspace/all-targets/all-features 测试、strict Clippy、production profile build、正式文档与架构门禁通过。该证据不包含独占物理 HDD cold-cache 30 对、原生 ARM64 或跨架构 Merkle fixture，因此不授权 generation v2 或新的 SIMD/Direct I/O/`io_uring` 默认路径。

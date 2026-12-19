@@ -62,7 +62,7 @@ cognivium_lock_musl_build "${cargo_owner}"
 
 COGNIVIUM_EXPECTED_NATIVE_ARCH="${expected_arch}" ./scripts/check-native-architecture.sh >/dev/null
 
-readonly builder_root="${COGNIVIUM_RUST_BUILDER_ROOT:-/base-devp/rust-builder-linux-musl-14.2.0}"
+readonly builder_root="${COGNIVIUM_RUST_BUILDER_ROOT:?set the GCC 14.2.0 musl toolchain root}"
 readonly tool_bin="${builder_root}/${tool_prefix}/bin"
 readonly target_cc="${tool_bin}/${tool_prefix}-gcc"
 readonly target_cxx="${tool_bin}/${tool_prefix}-g++"

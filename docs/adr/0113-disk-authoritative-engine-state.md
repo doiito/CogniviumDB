@@ -83,7 +83,7 @@ CRC/压缩继续经过现有版本化 adapter；SIMD 只优化 codec/hash/typed 
 3. 按 Knowledge → Resource/Memory → Semantic → Delivery → Catalog 补齐 object projection 和 repository contract tests；每迁移一域即删除对应全历史集合及扫描旁路。
 4. 将查询 authority 复核、TTL、Outbox、索引 build/rebuild 和 verify 切换为 point/batch/range/stream port。
 5. 删除全历史 replay，完成 tail-only reconciliation、受治理 control bootstrap、超内存 E2E、cgroup/RSS 与故障矩阵。
-6. 在持久 `/dev-data` 功能盘和指定物理 HDD 上执行 cold/warm、30 对性能、并发摄取/查询/compaction/backup 干扰、重启 RTO；同一提交执行原生 x86-64/ARM64 和双向格式恢复。
+6. 在持久 `${PERSISTENT_DIR}` 功能盘和指定物理 HDD 上执行 cold/warm、30 对性能、并发摄取/查询/compaction/backup 干扰、重启 RTO；同一提交执行原生 x86-64/ARM64 和双向格式恢复。
 
 每个边界必须设计、实现、单元/集成/E2E、故障和非功能证据一同提交；不得等全部重写后补测，也不得因某一领域完成而将整项标记 Complete。
 

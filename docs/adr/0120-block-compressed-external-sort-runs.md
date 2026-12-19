@@ -195,7 +195,7 @@ adaptive。自动默认选择需要另一个 ADR。
    fallback/错误收据。
 4. 将 migration 显式配置接到组合根；默认 Raw，故障注入覆盖每个 block write/decode、
    run sync、remove 和进程退出边界。
-5. 在 `/dev-data` 持久虚拟盘只做回归；在指定真实物理 HDD 和原生 x86-64/ARM64 完成
+5. 在 `${PERSISTENT_DIR}` 持久虚拟盘只做回归；在指定真实物理 HDD 和原生 x86-64/ARM64 完成
    发布门禁后，才允许生产部署显式启用候选。
 
 ## 硬门禁

@@ -27,7 +27,7 @@
 - 最终实现的主库完整默认并发回归首次489通过/1失败/5忽略（116.56秒）：
   唯一失败为既有DeviceIo测试把长TMPDIR完整路径当作DeviceIdentity，超过128字节合法上限。
   `library-after.log`保留。未改变生产身份上限；改用同一持久盘较短的
-  `/dev-data/ai-test/project_report/td_agent/validation-tmp`后，该测试独立通过，完整主库重检490通过/0失败/5忽略
+  `${PERSISTENT_DIR}`后，该测试独立通过，完整主库重检490通过/0失败/5忽略
   （157.08秒），同一all-features test binary默认并发，日志`adr-0376/library-persistent-recheck.log`。
   该测试夹具对长路径的依赖仍需独立治理；这是主库单元回归，不是完整workspace或生产性能认证。
 - `target/verification/adr-0376/`固定source为`7c3fc6c9`，初始dirty仅保留已有`:memory:.ses`。
@@ -40,7 +40,7 @@
   于11:09:41 UTC启动，日志独立保存于`adr-0376/recheck/`，原失败日志未覆盖。
   终态以该目录stages.log为准，未结束不标通过。启动dirty记录含文档续更、保留文件及测试import的
   rustfmt换行；逐字符去除空白（含换行）后核对一致，随后单独记录入库，运行期间代码内容未改变。
-  隐私环境固定ORT_DISABLE_TELEMETRY=1，TMPDIR仍在/dev-data持久盘。
+  隐私环境固定ORT_DISABLE_TELEMETRY=1，TMPDIR仍在${PERSISTENT_DIR}持久盘。
 - 新链完整soak最终65通过/0失败/2忽略（214.84秒），11:13:26 UTC退出0；随后真实模型65窗口
   7.08秒失败，整链11:13:33 UTC退出101，Clippy/交叉/静态后续未执行。错误为immutable vector base身份/物理扫描
   强证明失败；固定pipeline/native身份匹配，现场`.tmpRetIs5`保留。按ADR-0373追加的先行诊断计划增强有界上下文，

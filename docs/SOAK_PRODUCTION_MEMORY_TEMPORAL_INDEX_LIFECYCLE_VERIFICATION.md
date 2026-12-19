@@ -47,7 +47,7 @@
 失败终止后才进行ADR-0343测试前提细化与ADR-0361生产修复；修复验证见[管道有界工作验证](SOAK_PIPE_DRAIN_VERIFICATION.md)。
 
 日志位于`target/verification/adr-0358/`。本机Rust 1.98.1、GCC `/usr/local/gcc-14.2.0`，ARM64使用
-`/base-devp/rust-builder-linux-musl-14.2.0`的AArch64 musl GCC 14.2.0。功能数据和报告位于持久工作区，不使用tmpfs性能作为HDD证据。
+`${COGNIVIUM_RUST_BUILDER_ROOT}`的AArch64 musl GCC 14.2.0。功能数据和报告位于持久工作区，不使用tmpfs性能作为HDD证据。
 
 ## 开放门禁
 

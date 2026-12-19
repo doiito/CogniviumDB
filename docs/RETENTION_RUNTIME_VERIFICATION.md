@@ -20,7 +20,7 @@
 - `/metrics`暴露phase、generation、durable head、opening attempt、稳定错误码、scrub页/字节与catch-up提交/
   mutation计数。
 
-完整`./scripts/verify.sh --production`在持久`/dev-data`测试根退出码为0：workspace format/Clippy/tests、
+完整`./scripts/verify.sh --production`在持久`${PERSISTENT_DIR}`测试根退出码为0：workspace format/Clippy/tests、
 locked production build、Rust/Go/Java 8 SDK、C ABI与sanitizer、发布/WAL/备份/恢复故障注入、旧writer兼容，
 以及Raw/Zstandard/LZ4 × auto/portable CRC服务E2E均通过。专项测试还以真实八文件generation覆盖在线激活、
 空提交catch-up、Artifact新增delta、查询、同head句柄复用、关闭重开与结果一致性；无效Active代际覆盖
@@ -37,7 +37,7 @@ payload；压缩页必须先验encoded CRC、长度和膨胀上限，再解压�
 `auto`模式在x86-64可选择已自检的PCLMUL硬件内核，并始终保留portable slicing-by-8；持久字节和损坏判定不因
 架构或内核变化。ARM64必须通过相同golden、portable/hardware差分、损坏、恢复和E2E门禁后才能认证。
 
-本次没有新增手写SIMD、`io_uring`或Direct I/O。现有持久测试根位于仓库所在`/dev-data`文件系统而非`/tmp`，
+本次没有新增手写SIMD、`io_uring`或Direct I/O。现有持久测试根位于仓库所在`${PERSISTENT_DIR}`文件系统而非`/tmp`，
 但当前设备是虚拟旋转盘标识且缓存未受控，不能作为物理HDD延迟或吞吐认证。只有指定独占物理HDD上的cold/warm、
 队列深度、前台与维护混合、p50/p95/p99、CPU、RSS/cgroup、逻辑与物理I/O及x86-64/ARM64同条件消融均通过
 ADR门槛，才允许改变Raw、buffered positioned read或队列深度默认值。

@@ -29,9 +29,9 @@
 
 ## 2026-09-10 两层性能实测
 
-两个基准都绑定干净 `1781600`，在所有本轮本地 I/O 功能测试结束后顺序执行，普通宿主执行路径、production profile；测试 harness 为 unwind，部署为 abort。环境为 x86-64、`/dev/sdd1` ext4 `/dev-data`，不是 `/tmp`。Virtual Disk/ROTA=1 不证明真实机械盘，宿主未独占、未清空 OS cache，未采集设备级队列或硬件计数器。组件耗时 134.41 s，完整 Engine 耗时 31.51 s；整个测试时长不是请求延迟。
+两个基准都绑定干净 `1781600`，在所有本轮本地 I/O 功能测试结束后顺序执行，普通宿主执行路径、production profile；测试 harness 为 unwind，部署为 abort。环境为 x86-64、`${TEST_BLOCK_DEVICE}` ext4 `${PERSISTENT_DIR}`，不是 `/tmp`。Virtual Disk/ROTA=1 不证明真实机械盘，宿主未独占、未清空 OS cache，未采集设备级队列或硬件计数器。组件耗时 134.41 s，完整 Engine 耗时 31.51 s；整个测试时长不是请求延迟。
 
-[原始数据索引](performance-reports/2026-09-10-backup/index.json)保存环境、全部样本、区间及分项进程 I/O。组件原报告 4,127 行，按 case 拆为三个 1,369 行 JSON；Engine 拆为两个 485 行 JSON。两份报告重组后均逐字段等价，无样本删减。原文件 SHA-256：组件 `fde3386dd190e2619fb75802d9d7bb7e7a372154323607b7ba3d59fdaa1a0ded`，Engine `e6878dc2bdcf3d38d239256d9ee3ea5d8cc200f883f3cc2fcc7c8f9f1953661e`。
+原始数据索引（本地留存）保存环境、全部样本、区间及分项进程 I/O。组件原报告 4,127 行，按 case 拆为三个 1,369 行 JSON；Engine 拆为两个 485 行 JSON。两份报告重组后均逐字段等价，无样本删减。原文件 SHA-256：组件 `fde3386dd190e2619fb75802d9d7bb7e7a372154323607b7ba3d59fdaa1a0ded`，Engine `e6878dc2bdcf3d38d239256d9ee3ea5d8cc200f883f3cc2fcc7c8f9f1953661e`。
 
 ### 文件复制组件
 

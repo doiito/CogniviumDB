@@ -19,7 +19,7 @@ ADR-0363实现`a50536cf`已通过隔离软件门禁；后续`feat/sparse-real-mo
 1. 合入已推送的`feat/sparse-real-model-acceptance`，同时带入ADR-0363；仅对文档历史状态冲突逐项合并，
    保留主线最新已完成与失败证据，不整份覆盖。生产代码出现冲突时重新设计/审查，不自动选择一侧。
 2. 冻结合并产品源码与门禁脚本；使用Rust 1.98.1、原生GCC `/usr/local/gcc-14.2.0`，
-   ARM64交叉固定`/base-devp/rust-builder-linux-musl-14.2.0`，所有测试根在持久`/dev-data`。
+   ARM64交叉固定`${COGNIVIUM_RUST_BUILDER_ROOT}`，所有测试根在持久`${PERSISTENT_DIR}`。
 3. 先跑格式/架构/正式文档、strict Clippy、固定GCC交叉，以及显式真实模型验收（固定上游资产和native摘要）。
 4. 同一合并源码跑workspace/all-target/all-feature（含660场业务恢复）、production构建、
    SDK合同/打包、C ABI与SDK/daemon/MCP E2E；每阶段日志分离，以最终退出码判断完成，失败保留。

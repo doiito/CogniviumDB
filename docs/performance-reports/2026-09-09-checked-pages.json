@@ -1,7 +1,0 @@
-{
-  "schema": 1,
-  "status": "invalid_benchmark_fixture",
-  "reason": "The first benchmark incorrectly assumed adaptive prescreen must compress a period-251 high-cardinality page. The production conservative prescreen legitimately returned Raw; the assertion failed before a measurement report was written.",
-  "correction": "The final experiment uses period-64 pages for the expected compressed case and records period-251 pages separately as a conservative Raw fallback. No compression policy or correctness assertion was weakened.",
-  "usable_for_performance_claims": false
-}

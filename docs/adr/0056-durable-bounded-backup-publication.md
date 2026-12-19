@@ -49,4 +49,4 @@
 - 清单/目录攻击矩阵：重复 key、未知字段/版本、错误 hash/size、路径规范化、前缀冲突、链接/FIFO、缺失/多余/嵌套、超限/溢出、旧 v1 合法夹具；只读前后 namespace 逐字节不变。
 - 每次 file create/copy/sync、各级 directory sync、Manifest create/write/sync/rename/root/parent 边界的 Error/unwind/独立 exit；覆盖第 N 个文件和目录。不完整目标拒绝，已发布目标校验全部依赖；错误后源仍可提交/备份至新目录。exit 不等于物理断电。
 - 未 checkpoint WAL tail、非均匀 v5 Base/Run、旧 WAL/v2 WAL、Raw/adaptive、索引 generation/历史/幂等、源损坏与备份损坏、并发维护 lease；完整单元/集成/E2E、production 构建、默认注入排除和原生 x64/ARM64/双向备份 CI 均不得削弱。
-- 持久 /dev-data 上 30 样本记录相同字节复制和校验、大小/文件数、用户态缓冲上限、进程 I/O、fsync/目录工作与持锁时长。单遍复制可减少用户态整文件分配，但不预设优于内核 copy/reflink 的吞吐；增加的耐久屏障与 WAL 验证成本必须单独报告。Virtual Disk/热缓存不冒充真实 HDD 或 ARM64 性能认证，不因此启用 io_uring/Direct I/O 或改变压缩默认。
+- 持久 ${PERSISTENT_DIR} 上 30 样本记录相同字节复制和校验、大小/文件数、用户态缓冲上限、进程 I/O、fsync/目录工作与持锁时长。单遍复制可减少用户态整文件分配，但不预设优于内核 copy/reflink 的吞吐；增加的耐久屏障与 WAL 验证成本必须单独报告。Virtual Disk/热缓存不冒充真实 HDD 或 ARM64 性能认证，不因此启用 io_uring/Direct I/O 或改变压缩默认。

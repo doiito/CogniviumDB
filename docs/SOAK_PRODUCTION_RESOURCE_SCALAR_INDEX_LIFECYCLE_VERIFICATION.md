@@ -37,7 +37,7 @@ build/activate/reclaim后重开，补齐计划后精确收敛。
 - Scalar provider 14项、index catalog 6项、Engine图分析回归3项及20窗口/15前缀专项通过；
 - 全workspace/all-target/all-feature strict Clippy（`-D warnings`）与production优化构建通过；
 - 架构/正式文档门禁通过，核对72个受保护HTTP handler及73个manifest的Rust版本；
-- ARM64交叉检查使用`/base-devp/rust-builder-linux-musl-14.2.0`中的AArch64 musl GCC 14.2.0通过；
+- ARM64交叉检查使用`${COGNIVIUM_RUST_BUILDER_ROOT}`中的AArch64 musl GCC 14.2.0通过；
 - 五语言SDK合同、边界、可复现制品和offline smoke通过；
 - 真实production服务E2E、五语言SDK共享服务E2E及MCP重启E2E通过，`TMPDIR`指向仓库`target/e2e-tmp`持久目录。
 

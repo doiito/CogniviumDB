@@ -30,7 +30,7 @@
 
 ## 持久文件 A/B
 
-原始报告：[2026-09-11-storage-publication-governor-ab.json](performance-reports/2026-09-11-storage-publication-governor-ab.json)，SHA-256 `d831ef3e190f7183d65d2fb79486a3c7f9f77cde093d2a4cc3793366d1fdd3e3`。production profile，根目录与 `TMPDIR` 都位于 `/dev/sdd1` ext4 持久卷，不使用 `/tmp`；x86-64、WSL2、非独占宿主机，设备型号是 Virtual Disk。每个大小执行 30 对交替样本。
+原始报告：2026-09-11-storage-publication-governor-ab.json（本地留存），SHA-256 `d831ef3e190f7183d65d2fb79486a3c7f9f77cde093d2a4cc3793366d1fdd3e3`。production profile，根目录与 `TMPDIR` 都位于 `${TEST_BLOCK_DEVICE}` ext4 持久卷，不使用 `/tmp`；x86-64、WSL2、非独占宿主机，设备型号是 Virtual Disk。每个大小执行 30 对交替样本。
 
 两侧执行完全相同的目标预检、exclusive create、一次完整写入、一次完整回读、file sync、no-replace hard-link、temporary unlink 和 directory sync。每次都核对相同 payload；进程 read/write call 和 physical write bytes 两侧逐 case 完全相同。read call 计数包含读取 `/proc/self/io` 的观测开销，只能用于同轮比较，不表示 payload syscall 数。
 

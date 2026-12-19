@@ -47,7 +47,7 @@ all-features 与 production target、同卷可用空间低于生产默认单文�
 
 - `engine::test_config` 提供唯一的 16 MiB Storage 输出夹具配置器，恢复包容量故障、catalog
   checkpoint/backup 和 epoch-2 旧格式构造路径复用同一配置；生产代码与默认配置无变化。
-- 三项测试在 `/dev/sdd1` ext4 可用空间约 8.7 GiB、明显小于生产默认 16 GiB 单文件包络时独立通过；随后
+- 三项测试在 `${TEST_BLOCK_DEVICE}` ext4 可用空间约 8.7 GiB、明显小于生产默认 16 GiB 单文件包络时独立通过；随后
   在清理可重建构建缓存后完整 `scripts/verify.sh` 通过，覆盖 production 构建、全功能测试、故障/进程退出、
   ABI/SDK 和多组真实 HTTP E2E。
 - 物理 near-full/ENOSPC、延迟分配、物理 HDD、断电以及原生 ARM64 证据未在当前 WSL2 虚拟磁盘环境关闭。

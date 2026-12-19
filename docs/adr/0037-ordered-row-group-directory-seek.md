@@ -33,11 +33,11 @@ point lookup 在 `groups.max_id` 单调序列上使用 lower-bound，找到第�
 
 1. 首组、末组、不存在 ID、组间空隙以及单 ID 跨 2 个以上 group 的所有 snapshot 与全量 materialization oracle 一致。
 2. 随机有序数据的 point 结果与线性目录 oracle 对拍；删除版本、未来版本和 snapshot 0 均覆盖。
-3. 1m `/dev-data` 持久盘 profile 的 Run/Base point P95 相对 ADR-0036 前基线回退均不超过 3%，同时保持其 checkpoint 和 RSS 门限。
+3. 1m `${PERSISTENT_DIR}` 持久盘 profile 的 Run/Base point P95 相对 ADR-0036 前基线回退均不超过 3%，同时保持其 checkpoint 和 RSS 门限。
 4. x86-64 与原生 ARM64 执行严格 Clippy、全量测试、production build 与 E2E；目录 seek 的 golden 结果一致。
 
 ## 影响
 
 lower-bound 会显著减少字符串范围比较，但不会减少命中 block 内的列解码。若 point profile 后续由 block codec 主导，应先设计列级 offset/fence，再评估 SIMD；在当前目录瓶颈未消除前引入 SIMD 或异步 I/O 没有证据基础。
 
-1m `/dev-data` 单样本中，整体 cache admission 修正但仍线性扫目录的 Run/Base point P95 为 98/100 µs；目录 lower-bound 后为 95/98 µs，且相对变更前 94/97 µs 基线只回退 1.1%/1.0%。跨 group 同 ID、首尾、空隙、不存在 ID、删除和 snapshot 边界由差分测试覆盖。该结果通过本 ADR 的组件门禁，但发布 SLA 仍等待原生双架构与多样本目标介质矩阵。
+1m `${PERSISTENT_DIR}` 单样本中，整体 cache admission 修正但仍线性扫目录的 Run/Base point P95 为 98/100 µs；目录 lower-bound 后为 95/98 µs，且相对变更前 94/97 µs 基线只回退 1.1%/1.0%。跨 group 同 ID、首尾、空隙、不存在 ID、删除和 snapshot 边界由差分测试覆盖。该结果通过本 ADR 的组件门禁，但发布 SLA 仍等待原生双架构与多样本目标介质矩阵。

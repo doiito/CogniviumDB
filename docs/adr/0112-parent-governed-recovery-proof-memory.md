@@ -78,7 +78,7 @@ buffer 内容不进入摘要，只有已成功转发的 canonical bytes 计数�
 
 初次执行原定“小 case 不超过 1.20 倍”门禁得到 wall P95 1.9303 倍、当前线程 CPU P95 1.6668 倍，但按 262,144 次 operation 摊销分别约 34.5 ns 与 30.5 ns；4,096、65,536、262,144 case 则全部通过 1.05 倍门禁。失败原始报告作为 `2026-09-13-recovery-proof-memory-preliminary-failed.json` 保留。上述绝对门禁是在看到固定成本后对错误统计模型的修正，不删除失败证据、不改变大数据门禁，也不用于宣称完整 Engine 或 HDD 性能通过。
 
-再在 `/dev-data` 新持久目录运行实际 WAL-only 与 pack+tail 的完整 Engine warm reopen/verify，至少 30 对 governed 前后可比 revision，保存 process I/O、device governor、proof/WAL/codec memory 与 canonical bytes。报告必须注明缓存状态；physical I/O 为零时只认证 CPU/内存治理开销。物理 HDD cold/warm、超内存、混合查询/摄取/索引/备份干扰、RTO、cgroup/RSS 继续作为产品硬门禁。
+再在 `${PERSISTENT_DIR}` 新持久目录运行实际 WAL-only 与 pack+tail 的完整 Engine warm reopen/verify，至少 30 对 governed 前后可比 revision，保存 process I/O、device governor、proof/WAL/codec memory 与 canonical bytes。报告必须注明缓存状态；physical I/O 为零时只认证 CPU/内存治理开销。物理 HDD cold/warm、超内存、混合查询/摄取/索引/备份干扰、RTO、cgroup/RSS 继续作为产品硬门禁。
 
 x86-64 与 ARM64 必须运行相同 proof 边界、父子竞争、canonical digest、portable/auto CRC、pack/WAL backup interchange 和完整 E2E。实现只使用安全 Rust checked arithmetic 和共通 hash 内核；该路径的瓶颈是序列化、hash 与低频页增长，没有证据不增加自写 SIMD、`io_uring`、Direct I/O 或 mmap。
 
@@ -96,6 +96,6 @@ x86-64 与 ARM64 必须运行相同 proof 边界、父子竞争、canonical dige
 2. 实现 common 动态分页 reservation 和 borrowed-buffer writer，完成 primitive oracle/故障测试。
 3. 拆分 recovery 模块，实现 `RecoveryProofMemory`、父级注入、错误语义与指标。
 4. 补齐 Engine 竞争/重试、checkpoint/verify/backup/进程恢复和 E2E。
-5. 软件门禁通过后在 clean revision 运行消融和 `/dev-data` 完整恢复报告，再更新正式文档；Engine State、物理 HDD 和当前提交原生双架构证据保持开放。
+5. 软件门禁通过后在 clean revision 运行消融和 `${PERSISTENT_DIR}` 完整恢复报告，再更新正式文档；Engine State、物理 HDD 和当前提交原生双架构证据保持开放。
 
 实现与证据见[恢复证明内存治理验证记录](../RECOVERY_PROOF_MEMORY_VERIFICATION.md)。本 ADR 的 capability、common primitive、模块拆分、故障语义、指标及 CPU 消融已经落地；验证记录列出的物理 HDD、完整 Engine/cgroup 和当前提交原生 ARM64 项仍是产品硬门禁，状态不得外推为整库生产认证。

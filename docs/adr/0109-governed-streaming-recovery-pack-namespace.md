@@ -99,7 +99,7 @@ x86-64与ARM64必须执行相同名称解析、排序无关fold、故障、格�
 2. 拆出namespace scanner与计数器，以纯fold替换publisher集合。
 3. 将reader verified open及reconcile两遍状态机接入同一scanner。
 4. 补齐Engine metrics、资源错误映射、全部故障/并发/恢复测试。
-5. 完整门禁后在clean revision和`/dev-data`生成报告并更新正式文档；物理HDD与native ARM64保持开放。
+5. 完整门禁后在clean revision和`${PERSISTENT_DIR}`生成报告并更新正式文档；物理HDD与native ARM64保持开放。
 
 ## 实施记录
 

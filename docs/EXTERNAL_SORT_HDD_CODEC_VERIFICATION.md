@@ -21,11 +21,11 @@ run 重开验证、最终顺序消费、`fsync` 和 workspace 清理。每次均
 ## 本次持久虚拟盘 smoke
 
 原始报告按 case 无损归档，入口为
-[external-sort-codec-index.json](performance-reports/2026-09-13-external-sort-codec-persistent-smoke/external-sort-codec-index.json)，
+external-sort-codec-index.json（本地留存），
 SHA-256 `c89ad1b2387197334d38eb214395b6eb35c7d193a5af934fdb3aa8394a1a6429`。报告绑定干净的
 相关实现提交 `763be074f6cb063007428b73b0ae8df90034b45e`，`implementation_status` 为空。
 
-环境为 x86-64、Linux 6.18 WSL2；scratch 与报告位于 `/dev/sdd1` 的 ext4 `/dev-data`，没有
+环境为 x86-64、Linux 6.18 WSL2；scratch 与报告位于 `${TEST_BLOCK_DEVICE}` 的 ext4 `${PERSISTENT_DIR}`，没有
 使用 `/tmp`、tmpfs 或 ramfs。设备模型为 `Virtual Disk`，宿主不独占，cache 是 fixture 后 warm，
 也没有声明 leaf block devices。因此报告按设计标记 `persistent_regression_only`、
 `production_hdd_certified=false`；所有 device stat 与 sector 降幅均为 JSON `null`，没有用 0

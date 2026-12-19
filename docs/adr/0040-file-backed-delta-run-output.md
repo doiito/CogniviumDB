@@ -52,7 +52,7 @@ checkpoint residual同样流式遍历 crossing run中 target之后的有序 rows
 1. memory/file sink在空、单/多 group、freeze、4-way/多层 compaction和residual run上逐字节一致，既有 Run golden digest不变。
 2. coverage外 row在写入时失败；失败 encoder终态，staged临时文件清理，已存在 final不覆盖。
 3. compaction expected rows/input bytes/output bytes与深度重开一致；Manifest连续 coverage、level、水位、range和reader lease不变。
-4. 100k/1m `/dev-data` production oracle通过；相对 ADR-0039 Base-only基线，publish吞吐和Run point P95不得回退3%，checkpoint不得回退5%，峰值 RSS不得增加。若 Delta sink没有可测内存收益，仍可因统一有界所有权启用，但必须如实记录。
+4. 100k/1m `${PERSISTENT_DIR}` production oracle通过；相对 ADR-0039 Base-only基线，publish吞吐和Run point P95不得回退3%，checkpoint不得回退5%，峰值 RSS不得增加。若 Delta sink没有可测内存收益，仍可因统一有界所有权启用，但必须如实记录。
 5. Linux x86-64与原生Linux ARM64的全部质量门禁、审计及两个方向backup消费继续成功。
 
 ## 非目标与影响

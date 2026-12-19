@@ -51,7 +51,7 @@ Recovery pack v1 的 codec 字段原先只定义 Raw 与 Zstandard，不能依�
 
 ### 持久盘性能
 
-component benchmark 必须在 `/dev-data` 下的持久文件系统运行，禁止把 `/tmp`、tmpfs 或纯内存输入结果写成 HDD 结论。固定 seed、production profile、locked dependency，按 Raw/LZ4/Zstandard 交替随机次序至少采集 30 个配对样本，保留原始样本而非仅保存均值。
+component benchmark 必须在 `${PERSISTENT_DIR}` 下的持久文件系统运行，禁止把 `/tmp`、tmpfs 或纯内存输入结果写成 HDD 结论。固定 seed、production profile、locked dependency，按 Raw/LZ4/Zstandard 交替随机次序至少采集 30 个配对样本，保留原始样本而非仅保存均值。
 
 矩阵至少覆盖：16/32/64 KiB 页；高/中/不可压缩数据；构建、顺序 scan、随机 point、稀疏 batch；warm 与可审计 cold/over-cache；1/4/16/64 source；前台读与持续 publish/checkpoint/backup 干扰。报告 encoded bytes、source/page/extent calls 与 bytes、codec/CRC calls 与 bytes、吞吐、P50/P95/P99、95% 配对置信区间、CPU time、RSS/受管峰值、minor/major fault 和 `/proc/self/io`。
 
@@ -78,7 +78,7 @@ LZ4 只改变页编码。blocking positioned I/O 仍是权威默认；io_uring�
 
 `page-codec` 已实现 `(3,1)`、large table 会话、checked 最大输出、精确解码长度和固定内存账本；Columnar v3、recovery pack、Engine 资源预检、CLI、usage 指标及 auto/portable CRC E2E 已接入。Columnar 和 recovery pack 各有固定 digest，既有 Raw/Zstandard digest 保持不变；恢复包还拒绝 descriptor 与非 Raw 页 codec 错绑。架构门禁要求依赖只存在于共通 codec crate，并冻结安全 feature 集合。
 
-[验证记录](../LZ4_CODEC_VERIFICATION.md)保存本机正确性和三份 30 样本报告。x86-64 `/dev/sdd1` ext4 的 fresh-file+`fsync` 对照中，可压缩 2 MiB group 使用 16/32/64 KiB 页时，LZ4 相对 Raw 的 encode/write/sync 配对均值分别改善 49.98%/46.36%/46.69%，文件约减少 97.8%/98.2%/98.4%；warm reopen/decode 均值改善 40.93%/44.61%/37.72%。高熵和本次 mixed 输入都被 prescreen 拒绝并保持逐 byte Raw，LZ4 的时间区间跨零。
+[验证记录](../LZ4_CODEC_VERIFICATION.md)保存本机正确性和三份 30 样本报告。x86-64 `${TEST_BLOCK_DEVICE}` ext4 的 fresh-file+`fsync` 对照中，可压缩 2 MiB group 使用 16/32/64 KiB 页时，LZ4 相对 Raw 的 encode/write/sync 配对均值分别改善 49.98%/46.36%/46.69%，文件约减少 97.8%/98.2%/98.4%；warm reopen/decode 均值改善 40.93%/44.61%/37.72%。高熵和本次 mixed 输入都被 prescreen 拒绝并保持逐 byte Raw，LZ4 的时间区间跨零。
 
 这些数字来自 WSL2 `ROTA=1 Virtual Disk`，所有 read physical bytes 为零；它们证明候选实现和软件 I/O/空间效果，不是物理 HDD cold-read 认证。CPU 对照还显示 LZ4 并非在所有页长、encode/decode 方向都优于低等级 Zstandard，所以两者都只保留显式策略，默认维持 Raw。原生 ARM64 CI 尚未取得本提交的成功结果，不能据固定 digest 或 cross compile 宣称硬门禁关闭。
 

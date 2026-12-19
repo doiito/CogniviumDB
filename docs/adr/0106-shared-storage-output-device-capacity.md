@@ -116,7 +116,7 @@ x86-64和ARM64必须执行相同公式、故障、E2E、格式互换与原生性
 2. 拆出`output_capacity.rs`，实现纯公式、Manifest guard、file permit和专项计数，保持lifecycle职责单一。
 3. 依次接入freeze/compaction、global/history/range checkpoint，补齐普通错误与unwind生命周期。
 4. 接入Config、CLI/env、Engine metrics、自动freeze/import语义及同设备竞争E2E。
-5. 全功能门禁通过后，在clean revision和`/dev-data`持久路径生成A/B原始报告，再更新正式文档；物理HDD与原生ARM64未实测项继续保持开放。
+5. 全功能门禁通过后，在clean revision和`${PERSISTENT_DIR}`持久路径生成A/B原始报告，再更新正式文档；物理HDD与原生ARM64未实测项继续保持开放。
 
 ## 实施记录
 

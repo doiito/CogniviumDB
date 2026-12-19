@@ -19,7 +19,7 @@
 root 和 report 父目录必须位于持久、非 tmpfs/ramfs 文件系统，report 必须尚不存在：
 
 ```bash
-COGNIVIUM_TYPED_EXTENT_ROOT=/dev-data/ai-test/project_report/td_agent/CogniviumDB-verify-tmp \
+COGNIVIUM_TYPED_EXTENT_ROOT=${PERSISTENT_DIR} \
 COGNIVIUM_TYPED_EXTENT_REPORT=$PWD/docs/performance-reports/new-typed-extent.json \
 cargo test --locked --offline --profile production -p cognivium-storage-columnar \
   format_v3::typed_extent_bench::persistent_typed_extent_ab -- --ignored --exact --nocapture
@@ -35,9 +35,9 @@ cargo test --locked --offline --profile production -p cognivium-storage-columnar
 
 ## 当前证据（2026-09-14，x86-64）
 
-报告：[2026-09-14-typed-selective-extent-persistent-x86_64.json](performance-reports/2026-09-14-typed-selective-extent-persistent-x86_64.json)
+报告：2026-09-14-typed-selective-extent-persistent-x86_64.json（本地留存）
 
-- 环境为 `/dev/sdd1` 上 ext4；设备报告 `ROTA=1`，但型号为虚拟磁盘且宿主不独占，因此只认定为持久文件软件回归。
+- 环境为 `${TEST_BLOCK_DEVICE}` 上 ext4；设备报告 `ROTA=1`，但型号为虚拟磁盘且宿主不独占，因此只认定为持久文件软件回归。
 - segment 1,188,031 B，typed pack 128,968 B。每个 16 次批次，whole-pack 读取 2,063,488 B/16 calls，selected-extent 读取 50,112 B/48 calls；实际 source bytes 减少 97.57%。
 - whole-pack wall P50/P95/P99 为 4.943/5.170/5.217 ms；selected-extent 为 0.254/0.273/0.276 ms。selected 相对 wall 平均变化为 -94.84%，paired bootstrap 95% 区间为 -94.91% 至 -94.77%。这些都是 16 次操作的批次时间。
 - 两臂进程 `read_bytes` 均为 0，说明页已在 OS cache，不能把 wall 改善解释为实测物理 HDD 延迟。selected 每操作需要 header、目录尾部、目标 extent 三次 positioned read；后续 cold HDD 门禁必须确认 syscall 增加没有伤害 P95/P99。

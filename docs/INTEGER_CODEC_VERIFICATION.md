@@ -34,7 +34,7 @@ Hardware unavailable 失败关闭、typed null ordinal、v1/v2 回读和高熵 v
 
 ## x86-64 持久块设备 A/B
 
-原始报告：[2026-09-15-integer-codec-persistent-x86_64.json](performance-reports/2026-09-15-integer-codec-persistent-x86_64.json)
+原始报告：2026-09-15-integer-codec-persistent-x86_64.json（本地留存）
 
 入口使用 `scripts/bench-integer-codec-hdd.sh`，同时拒绝 `/tmp`、`/dev/shm`、tmpfs、ramfs和覆盖已有
 报告。每个 workload 是 32,768 个 u64，执行30对交替 Raw64/FOR 样本；CPU encode/decode消费完整
@@ -53,7 +53,7 @@ Hardware unavailable 失败关闭、typed null ordinal、v1/v2 回读和高熵 v
 random64 增加3.95%，而 typed adapter 会按完整成本保持 v1，故生产
 高熵列不承担该膨胀。
 
-mount 为 `/dev/sdd1` ext4，leaf `sdd` 报告 ROTA=1、512-byte logical block，但型号是 `Virtual Disk`、
+mount 为 `${TEST_BLOCK_DEVICE}` ext4，leaf `sdd` 报告 ROTA=1、512-byte logical block，但型号是 `Virtual Disk`、
 主机非独占。观测窗口 leaf 写入130,272 sectors（66,699,264 bytes）、901次完成写；进程 write_bytes
 增加54,681,600，证明写入抵达持久块设备统计层。leaf读取为0，readback是页缓存命中，不能当作HDD冷读。
 设备统计覆盖共享宿主整个窗口，不按单样本归因。

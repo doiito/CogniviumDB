@@ -62,7 +62,7 @@ ARCHITECTURE PASS
 完整pending安装、截断pending重建、final+pending清理、幂等重复、封存后SoakStore/worker拒写、unknown成员和report symlink；
 ADR-0346再覆盖三类样本数复核、报告v1.0拒绝、直方图merge/溢出和随机排序oracle。
 
-真实进程E2E位于workspace持久ext4：mount source为`/dev/sdd1`，leaf model为`Virtual Disk`。三次独立worker完成Database恢复、
+真实进程E2E位于workspace持久ext4：mount source为`${TEST_BLOCK_DEVICE}`，leaf model为`Virtual Disk`。三次独立worker完成Database恢复、
 ingest/query/checkpoint/verify及backup/restore后生成final；inspect验证sealed，后续run返回`SOAK_CONFLICT`，重复report摘要相同。该证据
 关闭非tmpfs软件流程，不关闭物理HDD性能或介质真实性。
 

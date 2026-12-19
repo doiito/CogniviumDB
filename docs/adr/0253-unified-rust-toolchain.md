@@ -59,7 +59,7 @@ backup包通过。另一个负向用例曾隐含`TMPDIR=/tmp`，改为显式`/tm
 
 本机 C/C++ 编译器继续固定为 `/usr/local/gcc-14.2.0/bin/gcc`、
 `/usr/local/gcc-14.2.0/bin/g++`，AR/RANLIB 使用同目录 gcc-ar/gcc-ranlib；
-ARM64 使用 `/base-devp/rust-builder-linux-musl-14.2.0/aarch64-linux-musl/bin/` 下的
+ARM64 使用 `${COGNIVIUM_RUST_BUILDER_ROOT}` 下的
 既定工具，通过 `scripts/check-arm64-cross.sh` 校验。不得因缓存或依赖错误改用系统默认 GCC。
 
 每个同时保留的工作树必须拥有独立 CARGO_TARGET_DIR，不能切换源码路径后直接共用同一构建根；

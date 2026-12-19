@@ -5,8 +5,8 @@
 ## 可复现输入
 
 - 设计提交：`695d964`；实现提交：`e1d6620a11273ee909c7ca369b4ab92e304da817`。
-- 原始报告：[2026-09-11-storage-metadata-governor-ab.json](performance-reports/2026-09-11-storage-metadata-governor-ab.json)，SHA-256 `e205d1e9e82c85ba9e85af11b5a9d4f1b9ea61bbd8bf32f3ae3fe8d0efca3ca8`。
-- production profile，x86-64，Linux 6.18 WSL2；根目录和 `TMPDIR` 都位于 `/dev/sdd1` ext4。设备报告 `ROTA=1`、型号为 Virtual Disk，宿主不独占。
+- 原始报告：2026-09-11-storage-metadata-governor-ab.json（本地留存），SHA-256 `e205d1e9e82c85ba9e85af11b5a9d4f1b9ea61bbd8bf32f3ae3fe8d0efca3ca8`。
+- production profile，x86-64，Linux 6.18 WSL2；根目录和 `TMPDIR` 都位于 `${TEST_BLOCK_DEVICE}` ext4。设备报告 `ROTA=1`、型号为 Virtual Disk，宿主不独占。
 - 每个 case 执行 30 对交替 raw/governed 样本。计时范围包含目录打开、有界迭代及 name/path/file-type 捕获，不包含建档、排序和正确性摘要。
 - 文件在建档后同步目录，但未 drop cache；所有计时扫描都是同进程重复 warm scan，不能充当真实机械 HDD cold-cache 结果。
 
@@ -39,7 +39,7 @@ generation 选择只进行一次有界目录扫描，求活动 generation 与所
 - 启动归类、维护扫描归类、备份 bulk 归类、generation 单遍、旧/新 Manifest authority、reader/backup lease、grace/file/byte purge、空间 backpressure 与重开测试通过。
 - publication Error/unwind/独立进程 exit、WAL/recovery pack/backup fault matrix 和 HTTP E2E 不得因本实现减少；完整门禁由 `./scripts/verify.sh` 执行。
 
-2026-09-11 在 `/dev/sdd1` ext4 工作区对验证文档提交前的完整实现执行 `./scripts/verify.sh`：gate-tool 自测、fmt、严格 Clippy、workspace tests、locked production build、架构/3,000 行/safe-core/正式文档门禁、publication/WAL/recovery-pack/backup 的 fault 与独立进程矩阵、实际旧 writer 兼容及六轮 HTTP E2E 全部通过。该本地结果是 x86-64 证据，不替代原生 ARM64。
+2026-09-11 在 `${TEST_BLOCK_DEVICE}` ext4 工作区对验证文档提交前的完整实现执行 `./scripts/verify.sh`：gate-tool 自测、fmt、严格 Clippy、workspace tests、locked production build、架构/3,000 行/safe-core/正式文档门禁、publication/WAL/recovery-pack/backup 的 fault 与独立进程矩阵、实际旧 writer 兼容及六轮 HTTP E2E 全部通过。该本地结果是 x86-64 证据，不替代原生 ARM64。
 
 GitHub Actions [run 34546166662](https://github.com/doiito/CogniviumDB/actions/runs/34546166662) 对提交 `4100bd3` 的 `quality-x86-64`、`quality-arm64` 和 `audit` 均在 runner 分配前结束，三个 job 的 step 列表为空；平台 annotation 明确指出近期账户付款失败或 spending limit 需要提高。portable 互换 job 因上游未运行而跳过。因此远端红灯记录为外部 billing 阻塞，不解释成代码失败，也不把原生 ARM64/互换门禁降级为通过。
 

@@ -66,8 +66,8 @@ COGNIVIUM_EXPECTED_NATIVE_ARCH=x86-64 ./scripts/check-native-architecture.sh
 ## x86-64 持久路径性能结果
 
 正式报告位于
-[`performance-reports/2026-09-15-query-result-memory/x86-64-persistent-ext4.json`](performance-reports/2026-09-15-query-result-memory/x86-64-persistent-ext4.json)。
-它使用 `/dev/sdd1` 上的 ext4 报告目录、production profile、4,096个CPU驻留源行和两臂各30个交替样本。
+`performance-reports/2026-09-15-query-result-memory/x86-64-persistent-ext4.json`（本地留存）。
+它使用 `${TEST_BLOCK_DEVICE}` 上的 ext4 报告目录、production profile、4,096个CPU驻留源行和两臂各30个交替样本。
 优化先按逻辑ID判定是否进入全局Top-N，只有接受/替换行才计算源上界；projection shape每请求只计算一次。
 报告必须同时满足 P95 比值不超过2.0、P95绝对增量不超过每源行250 ns、digest一致及逐样本释放归零。
 

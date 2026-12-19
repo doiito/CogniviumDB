@@ -52,7 +52,7 @@ BM25、learned-sparse、dense、graph四通道先各自截断并保留rank/prove
 
 实现拆为运行时配置/加载、权威投影、generation、sync、query adapter和测试模块；不继续扩大`engine.rs`或`indexes.rs`，每个文件保持3000行以内。
 
-验收至少覆盖：disabled兼容；真实离线bundle Rust推理；build→publish→FullArtifact→activate→query；update/delete/noop追平；推理失败、模型漂移、overlay满、内存/I/O/deadline/容量一字节不足；restart、rollback、reader pin、quarantine、backup/restore；跨tenant/状态/valid-time不泄漏；四通道RRF provenance；HTTP E2E。性能报告必须来自`/dev-data`持久盘，拆分tokenize/infer/postprocess/build/query P50/P95/P99、RSS和I/O；原生x86-64与ARM64均通过后才关闭平台门禁。
+验收至少覆盖：disabled兼容；真实离线bundle Rust推理；build→publish→FullArtifact→activate→query；update/delete/noop追平；推理失败、模型漂移、overlay满、内存/I/O/deadline/容量一字节不足；restart、rollback、reader pin、quarantine、backup/restore；跨tenant/状态/valid-time不泄漏；四通道RRF provenance；HTTP E2E。性能报告必须来自`${PERSISTENT_DIR}`持久盘，拆分tokenize/infer/postprocess/build/query P50/P95/P99、RSS和I/O；原生x86-64与ARM64均通过后才关闭平台门禁。
 
 本 ADR 的External sparse build已由ADR-0291交付；目标中英文金标质量、真实模型全生命周期E2E、物理HDD并发干扰和双原生性能仍须独立关闭，不能由组件功能测试替代。
 

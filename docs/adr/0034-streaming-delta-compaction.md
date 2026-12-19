@@ -43,7 +43,7 @@ compaction 的可证明上界包括 input immutable bytes、一个 source group/
 
 ### 指标与门禁
 
-新增 last/maximum compaction input rows/bytes、output rows/bytes、maximum buffered rows/estimated bytes、elapsed 和 sink/backend 指标。性能基准在 `/dev-data` 持久路径记录每阶段 VmRSS/VmHWM；不得用 `/tmp` 数字作结论。
+新增 last/maximum compaction input rows/bytes、output rows/bytes、maximum buffered rows/estimated bytes、elapsed 和 sink/backend 指标。性能基准在 `${PERSISTENT_DIR}` 持久路径记录每阶段 VmRSS/VmHWM；不得用 `/tmp` 数字作结论。
 
 - canonical：旧 builder 与 encoder 对空、随机、边界、多版本输入 byte-for-byte 相同，固定 digest 不变；
 - correctness：随机 fan-in 与完整 merge oracle 对拍，duplicate/coverage/limit/corruption错误码稳定；

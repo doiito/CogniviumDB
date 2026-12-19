@@ -29,7 +29,7 @@ Database 从进程 retained-memory 父池派生一个 `RecoveryProofMemory` capa
 
 ## 持久 ext4 性能消融
 
-最终原始报告：[2026-09-13-recovery-proof-memory-ab.json](performance-reports/2026-09-13-recovery-proof-memory-ab.json)，SHA-256 `82c0a5a416b16fc3ba4b6eb9b363720d8770cb0ab65168623b23dced2a1f353e`。source commit 为 `2233d4e`，除用户已有 `.gitignore` 外源码 clean；报告位于 `/dev/sdd1` 的 ext4 `/dev-data`，不是 `/tmp`/tmpfs。每个 case 30 对交错 release 样本，当前线程 schedstat 与 wall 同时记录，父池每 repeat 后均为零。
+最终原始报告：2026-09-13-recovery-proof-memory-ab.json（本地留存），SHA-256 `82c0a5a416b16fc3ba4b6eb9b363720d8770cb0ab65168623b23dced2a1f353e`。source commit 为 `2233d4e`，除用户已有 `.gitignore` 外源码 clean；报告位于 `${TEST_BLOCK_DEVICE}` 的 ext4 `${PERSISTENT_DIR}`，不是 `/tmp`/tmpfs。每个 case 30 对交错 release 样本，当前线程 schedstat 与 wall 同时记录，父池每 repeat 后均为零。
 
 | entries | repeats/sample | governed wall P95 / standalone | governed CPU P95 / standalone | 门禁 |
 |---:|---:|---:|---:|---|
@@ -38,7 +38,7 @@ Database 从进程 retained-memory 父池派生一个 `RecoveryProofMemory` capa
 | 65,536 | 4 | 2.5884 / 2.5094 ms | 4.0005 / 4.0084 ms | 1.0315 / 0.9980，均 ≤1.05 |
 | 262,144 | 1 | 2.7700 / 2.7643 ms | 4.0003 / 4.0005 ms | 1.0021 / 0.99995，均 ≤1.05 |
 
-最初把单条 case 也设为 1.20 倍门禁是不合理的统计模型：独立基线每 proof 仅约 37 ns，父子原子 reservation 的固定成本令比值达到 1.93，但绝对增量仅约 35 ns。失败原始报告 [2026-09-13-recovery-proof-memory-preliminary-failed.json](performance-reports/2026-09-13-recovery-proof-memory-preliminary-failed.json) 保留，ADR 公开修正为单条绝对增量门禁；4,096 以上相对门禁未改变。
+最初把单条 case 也设为 1.20 倍门禁是不合理的统计模型：独立基线每 proof 仅约 37 ns，父子原子 reservation 的固定成本令比值达到 1.93，但绝对增量仅约 35 ns。失败原始报告 2026-09-13-recovery-proof-memory-preliminary-failed.json（本地留存） 保留，ADR 公开修正为单条绝对增量门禁；4,096 以上相对门禁未改变。
 
 该报告只认证 CPU-resident primitive、动态计费成本和 release 守恒。它没有 WAL/Storage 数据路径，不能证明物理 HDD 吞吐、cold-cache RTO、完整 Engine RSS 或双架构性能。
 

@@ -76,6 +76,6 @@ calls/bytes 完全相同；31,680 次候选账本更新无 error/interrupt/short
 按设计保留为 CPU 区间 unavailable。物理读取为零且设备为非独占 Virtual Disk，因此结果只关闭
 warm 软件增量开销门禁。
 
-ADR-0127 的绑定提交复测进一步把 `/dev-data` mount 分区解析到 leaf `sdd`，并在计时外保存 suite
+ADR-0127 的绑定提交复测进一步把 `${PERSISTENT_DIR}` mount 分区解析到 leaf `sdd`，并在计时外保存 suite
 block stat。两组 wall 95% 上界仍为 +1.887%/+1.837%；leaf 与进程 physical read bytes 都为零，
 且 Virtual model/非独占宿主被显式拒绝，所以不会扩大本 ADR 的适用范围。

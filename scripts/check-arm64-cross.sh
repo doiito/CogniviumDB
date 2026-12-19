@@ -4,7 +4,7 @@ set -euo pipefail
 # Keep local compiler selection explicit. The native GCC root is not an
 # AArch64 compiler and must never be passed to target C build scripts.
 readonly native_gcc_root="${COGNIVIUM_NATIVE_GCC_ROOT:-/usr/local/gcc-14.2.0}"
-readonly rust_builder_root="${COGNIVIUM_RUST_BUILDER_ROOT:-/base-devp/rust-builder-linux-musl-14.2.0}"
+readonly rust_builder_root="${COGNIVIUM_RUST_BUILDER_ROOT:?set the GCC 14.2.0 musl toolchain root}"
 readonly cross_bin="${rust_builder_root}/aarch64-linux-musl/bin"
 readonly native_cc="${native_gcc_root}/bin/gcc"
 readonly target_cc="${cross_bin}/aarch64-linux-musl-gcc"

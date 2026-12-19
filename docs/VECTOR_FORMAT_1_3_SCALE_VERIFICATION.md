@@ -19,7 +19,7 @@
 
 ## 2026-09-28 干净提交 smoke
 
-原始报告：[2026-09-28-format-1-3-scale-smoke.json](performance-reports/2026-09-28-format-1-3-scale-smoke.json)，
+原始报告：2026-09-28-format-1-3-scale-smoke.json（本地留存），
 SHA-256 `4e76d1972f5b1da314ef270daad92bbd550900073ee161d421da860e0a6b1cfe`，绑定提交
 `473911dadea34517e4de2afcc98d3a4f3bf68b92`，`source_dirty=false`。形状为 2,000×64、4 partitions、256
 训练样本、2 iterations、5 queries；该缩小形状只验证编排和合同，报告明确标记 `smoke-only`。
@@ -36,7 +36,7 @@ SHA-256 `4e76d1972f5b1da314ef270daad92bbd550900073ee161d421da860e0a6b1cfe`，绑
 
 ## 2026-09-28 默认百万 production 结果
 
-原始报告：[2026-09-28-format-1-3-scale-1m-x86-64-persistent-ext4.json](performance-reports/2026-09-28-format-1-3-scale-1m-x86-64-persistent-ext4.json)，
+原始报告：2026-09-28-format-1-3-scale-1m-x86-64-persistent-ext4.json（本地留存），
 SHA-256 `e970377d9b198730274d412e70a232269e28ece4612d94e3fc66e4d0b4d82b7a`，绑定提交
 `9fcfb01a2439db16b8c131ffc607dbb373822487`，`source_dirty=false`，validation tier为`persistent-scale`。
 正式形状为1,000,000×64、256 partitions、100,000训练样本、12 iterations、`nprobe=8`和30 queries。
@@ -55,7 +55,7 @@ SHA-256 `e970377d9b198730274d412e70a232269e28ece4612d94e3fc66e4d0b4d82b7a`，绑
 
 ## 2026-09-28 受治理顺序缓冲 A/B
 
-优化报告：[2026-09-28-format-1-3-scale-1m-buffered-x86-64-persistent-ext4.json](performance-reports/2026-09-28-format-1-3-scale-1m-buffered-x86-64-persistent-ext4.json)，
+优化报告：2026-09-28-format-1-3-scale-1m-buffered-x86-64-persistent-ext4.json（本地留存），
 SHA-256 `5ea70eb401069391c53fd0acd1e2b962e57562e3bc964be90f07d0671d86f698`，绑定提交
 `492148b736d330c1608bfae3bc68acd8a77f944c`，`source_dirty=false`。形状、production profile、持久ext4根和
 功能参数与上述基线相同。

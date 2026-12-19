@@ -32,7 +32,7 @@ document version、snapshot、Context、dataset digest、output digest及精确�
   再次逐内容读取。
 - production x86-64 kernel benchmark：10,000轮逐轮验证输出长度和BLAKE3稳定，compacted JSON-LD
   P50/P95/P99为63.1/83.2/108.5 us，N-Quads为47.9/63.5/92.4 us；计时包含输出BLAKE3，机器可读结果见
-  [报告](performance-reports/2026-09-24-semantic-export-x86-64.json)。
+  报告（本地留存）。
 
 ## 证据边界
 

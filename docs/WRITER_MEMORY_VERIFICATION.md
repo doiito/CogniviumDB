@@ -23,11 +23,11 @@
 
 ## 持久文件 A/B 裁决
 
-命令使用 `--locked --offline --profile production`，测试根和 `TMPDIR` 均在 `/dev/sdd1` ext4 持久卷，不使用 `/tmp`。数据为 1,024 行 × 4 KiB payload，filter 开启；Raw/adaptive × 可压缩/随机四种 case 各执行 30 对交替样本，计时包含 authority/filter/page 编码、group CRC、文件发射和 `sync_all`，逐文件校验完全相同的长度与 BLAKE3。
+命令使用 `--locked --offline --profile production`，测试根和 `TMPDIR` 均在 `${TEST_BLOCK_DEVICE}` ext4 持久卷，不使用 `/tmp`。数据为 1,024 行 × 4 KiB payload，filter 开启；Raw/adaptive × 可压缩/随机四种 case 各执行 30 对交替样本，计时包含 authority/filter/page 编码、group CRC、文件发射和 `sync_all`，逐文件校验完全相同的长度与 BLAKE3。
 
-纯 vectored 首轮报告 [governed-streaming-writer-ab.json](performance-reports/2026-09-11-governed-streaming-writer-ab.json)，SHA-256 `0f5d2a52b43ea605114528f272260c1bc434d842e3a7badba6631078a485fc7a`。65,354-byte adaptive 可压缩 case 的配对均值回归约 38.2%，95% 区间约 +12.7%～+64.9%，因此该策略被否决。
+纯 vectored 首轮报告 governed-streaming-writer-ab.json（本地留存），SHA-256 `0f5d2a52b43ea605114528f272260c1bc434d842e3a7badba6631078a485fc7a`。65,354-byte adaptive 可压缩 case 的配对均值回归约 38.2%，95% 区间约 +12.7%～+64.9%，因此该策略被否决。
 
-最终有界混合报告 [governed-streaming-writer-hybrid-ab.json](performance-reports/2026-09-11-governed-streaming-writer-hybrid-ab.json)，SHA-256 `c830ca9cf949e76e7978379ef25aba5e4fda9b8cacbcfc96fbf6c7a137685a5e`，实现提交 `3da07d235afb83a563623e17fe007681a303ec18`：
+最终有界混合报告 governed-streaming-writer-hybrid-ab.json（本地留存），SHA-256 `c830ca9cf949e76e7978379ef25aba5e4fda9b8cacbcfc96fbf6c7a137685a5e`，实现提交 `3da07d235afb83a563623e17fe007681a303ec18`：
 
 | case | bytes | 策略 | 旧/新 P50 | 旧/新 P95 | 配对均值与 95% 区间 |
 |---|---:|---|---:|---:|---:|

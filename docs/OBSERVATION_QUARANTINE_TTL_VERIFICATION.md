@@ -7,7 +7,7 @@
 证据文件：
 `performance-reports/2026-09-15-observation-quarantine-ttl-persistent-x86_64.json`。
 
-测试根位于 `/dev-data`，文件系统为 ext4；采集到的块设备为 `ROTA=1` 的 Virtual Disk。工作目录不在 `/tmp`、
+测试根位于 `${PERSISTENT_DIR}`，文件系统为 ext4；采集到的块设备为 `ROTA=1` 的 Virtual Disk。工作目录不在 `/tmp`、
 `/dev/shm`、tmpfs 或 ramfs，benchmark 会在运行前拒绝这些文件系统。该环境可以证明真实持久文件写入和崩溃边界，
 但不能证明物理 HDD 寻道、转速、CMR/SMR、控制器缓存或 RAID 表现。
 
@@ -35,7 +35,7 @@ ADR-0189 规定用有界原子 batch 降低提交放大，然后以完全相同�
 证据文件：
 `performance-reports/2026-09-16-observation-quarantine-ttl-atomic-batch-persistent-x86_64.json`。
 
-复测保持相同 `/dev-data` 根、3,000 条、100 条/页和 30 页。全部扫描并回收 3,000 条，跳过数为零；每页只提交
+复测保持相同 `${PERSISTENT_DIR}` 根、3,000 条、100 条/页和 30 页。全部扫描并回收 3,000 条，跳过数为零；每页只提交
 一个最多 256 条的有界 batch。相对首版结果为：
 
 | 指标 | 首版 | 原子 batch | 改善 |

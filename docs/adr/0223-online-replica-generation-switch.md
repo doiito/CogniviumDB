@@ -92,4 +92,4 @@ CRC、压缩、SIMD、Direct I/O 与 `io_uring` 的选择不因在线切换改�
 
 持久工作盘自动测试覆盖：服务reader与publisher并存、第二服务/installer互斥、pointer-only读取字节严格少于完整generation验证、服务存活期间安装、旧lease读head=1、新lease读head=2、最后旧lease释放前服务锁不释放、重复refresh幂等，以及真实`cogniviumd`进程从head=1自动切换head=2并继续以`READ_ONLY_REPLICA`拒绝写入。完整`cargo test --workspace --all-targets --all-features -- --test-threads=4`、strict Clippy、production profile全workspace/all-targets/all-features构建、正式文档和架构门禁通过。
 
-测试路径位于`/dev-data`持久文件系统，不使用`/tmp`或tmpfs；当前设备并非经认证的独占物理HDD，因此没有据此启用新codec、额外SIMD、Direct I/O或`io_uring`。当前提交的原生ARM64运行和跨架构generation消费仍需外部runner提供，不能由本地x86-64结果或交叉编译替代。
+测试路径位于`${PERSISTENT_DIR}`持久文件系统，不使用`/tmp`或tmpfs；当前设备并非经认证的独占物理HDD，因此没有据此启用新codec、额外SIMD、Direct I/O或`io_uring`。当前提交的原生ARM64运行和跨架构generation消费仍需外部runner提供，不能由本地x86-64结果或交叉编译替代。

@@ -28,7 +28,7 @@ Deletion Ledger精确读接口及当时的 C ABI v1.4 operation 16/17 已同步�
 
 ## 执行证据
 
-以下门禁在 `/dev-data/ai-test/project_report/td_agent/CogniviumDB` 执行：
+以下门禁在 `${PERSISTENT_DIR}` 执行：
 
 ~~~text
 cargo test --workspace --all-targets --all-features
@@ -63,7 +63,7 @@ cargo test -p cogniviumdb --lib \
   ID/digest/commit/obligations逐字段相同，Artifact/Chunk/Claim不会复活；
 - 同 sequence 两个 Resource tombstone 的索引批次按稳定 ID 顺序完整生成。
 
-执行目录挂载为 `/dev/sdd1` 上的 ext4，选项包含 `noatime,nodiratime`；leaf `/dev/sdd` 报告
+执行目录挂载为 `${TEST_BLOCK_DEVICE}` 上的 ext4，选项包含 `noatime,nodiratime`；leaf `${TEST_BLOCK_DEVICE}` 报告
 `ROTA=1, MODEL=Virtual Disk`。它不是 tmpfs，因此可作为持久软件/恢复 E2E；由于设备是虚拟盘且本轮没有
 cold-cache、P95/P99、并发干扰或进程 physical-I/O 计数，本记录不把它称为真实机械 HDD 性能认证。
 

@@ -2,16 +2,16 @@
 
 ## Extended RaBitQ 4-bit/7-bit（ADR-0294）
 
-[验证记录](EXTENDED_RABITQ_VERIFICATION.md)与[原始 JSON](performance-reports/rabitq-extended-x86_64.json)保存 x86-64 release、256×128 Cosine 合成语料、8 query、30轮的1/4/7-bit对照。4/7-bit的artifact/raw为0.1539/0.2477，Recall@10为0.975/1.000，平均绝对距离误差为0.005725/0.000644；1-bit分别为0.0601、0.925和0.044935。质量/空间折中得到实证，但portable 4/7-bit全扫描P50为1,098.9/801.1 µs，明显慢于exact FP32的134.6 µs，因此保持显式opt-in并把查询位平面点积列为SIMD首要候选。
+[验证记录](EXTENDED_RABITQ_VERIFICATION.md)与原始 JSON（本地留存）保存 x86-64 release、256×128 Cosine 合成语料、8 query、30轮的1/4/7-bit对照。4/7-bit的artifact/raw为0.1539/0.2477，Recall@10为0.975/1.000，平均绝对距离误差为0.005725/0.000644；1-bit分别为0.0601、0.925和0.044935。质量/空间折中得到实证，但portable 4/7-bit全扫描P50为1,098.9/801.1 µs，明显慢于exact FP32的134.6 µs，因此保持显式opt-in并把查询位平面点积列为SIMD首要候选。
 
-[查询内核验证](RABITQ_QUERY_KERNEL_VERIFICATION.md)与[成对原始JSON](performance-reports/rabitq-query-kernels-x86_64.json)进一步以production profile的100对样本在同一artifact/query上交替比较portable与Auto。x86-64 Auto选择AVX2：4-bit P50/P95由431.9/531.3降至98.4/184.9 µs，加速4.39×/2.87×；7-bit由772.6/1,407.0降至127.2/322.6 µs，加速6.07×/4.36×。逐轮结果checksum、Recall、误差与artifact摘要相同，且两分位加速均成立，因此生产Engine启用Auto；ANN算法仍保持显式opt-in。
+[查询内核验证](RABITQ_QUERY_KERNEL_VERIFICATION.md)与成对原始JSON（本地留存）进一步以production profile的100对样本在同一artifact/query上交替比较portable与Auto。x86-64 Auto选择AVX2：4-bit P50/P95由431.9/531.3降至98.4/184.9 µs，加速4.39×/2.87×；7-bit由772.6/1,407.0降至127.2/322.6 µs，加速6.07×/4.36×。逐轮结果checksum、Recall、误差与artifact摘要相同，且两分位加速均成立，因此生产Engine启用Auto；ANN算法仍保持显式opt-in。
 
-两份报告均写入持久`/dev-data`而非tmpfs，但计时路径本身是内存CPU profile，不包含物理设备读取。它们不关闭领域金标、百万规模、物理HDD/NVMe cold/warm、并发重建、原生ARM64 NEON或AVX-512门禁，也不授权直接近似top-k或默认算法切换。
+两份报告均写入持久`${PERSISTENT_DIR}`而非tmpfs，但计时路径本身是内存CPU profile，不包含物理设备读取。它们不关闭领域金标、百万规模、物理HDD/NVMe cold/warm、并发重建、原生ARM64 NEON或AVX-512门禁，也不授权直接近似top-k或默认算法切换。
 
 ADR-0296 已形成分页向量1.2的持久候选路径：共享模型、码目录、码路由和码数据均独立校验，
 buffered/external构建生成同一物理合同，查询顺序扫描码extent后复用FP32 routed rerank。
 ADR-0297的[完整验证记录](SEGMENTED_VECTOR_QUANTIZATION_VERIFICATION.md)与
-[原始JSON](performance-reports/2026-09-27-paged-vector-quantization-100k-x86-64-persistent-ext4.json)
+原始JSON（本地留存）
 新增100k×64、64 query质量集和三臂各30样本：4/7-bit合成Recall@25与NDCG@25均1.000，FP32
 authority bytes减少88.57%/88.60%，总source bytes减少63.47%/55.18%；代价是artifact增加
 24.80%/33.10%，每查询仍约196.7个离散extent，warm P95相对精确回退4.49×/7.31×。故当前
@@ -29,20 +29,20 @@ Engine candidate source calls 从 160 降至 96（-40%）；组件 A/B 每 512 �
 512（-66.67%），source bytes 增加 126.76%，paired wall 均值改善 4.657%，95% 区间为
 -5.603%～-3.608%。P95 单点因一个长尾样本略升 0.12%，CPU 区间跨零，均如实保留。
 
-报告位于持久 `/dev/sdd1` ext4 而非 tmpfs，CRC auto 选择 `x86_pclmulqdq`；但环境是 warm、非独占
+报告位于持久 `${TEST_BLOCK_DEVICE}` ext4 而非 tmpfs，CRC auto 选择 `x86_pclmulqdq`；但环境是 warm、非独占
 WSL2 Virtual Disk且没有leaf physical I/O，因此只通过软件回归和因果wall门禁，不构成真实物理HDD或
 原生双架构认证。默认压缩继续为Raw，也不授权扩大64 KiB阈值、增加手写SIMD、启用Direct I/O或
 `io_uring`。
 
 ## 父级治理的索引制品加载（ADR-0080）
 
-[验证记录](INDEX_ARTIFACT_MEMORY_VERIFICATION.md)与[原始 JSON](performance-reports/2026-09-11-index-artifact-load-memory.json)保存 x86-64 production、`/dev/sdd1` ext4 持久路径的 1 文件/64 KiB、64 文件/8 MiB、4,096 文件/56 MiB 三组各 30 次完整 warm open。P50/P95/P99 分别为 0.026/0.042/0.105 ms、3.685/4.026/4.525 ms、45.492/47.341/48.222 ms；每次 governor 完成字节严格等于 Manifest+payload，read syscall 计数固定为 8/134/8,198。
+[验证记录](INDEX_ARTIFACT_MEMORY_VERIFICATION.md)与原始 JSON（本地留存）保存 x86-64 production、`${TEST_BLOCK_DEVICE}` ext4 持久路径的 1 文件/64 KiB、64 文件/8 MiB、4,096 文件/56 MiB 三组各 30 次完整 warm open。P50/P95/P99 分别为 0.026/0.042/0.105 ms、3.685/4.026/4.525 ms、45.492/47.341/48.222 ms；每次 governor 完成字节严格等于 Manifest+payload，read syscall 计数固定为 8/134/8,198。
 
 三组 snapshot charge 为 70,732/8,454,296/62,640,284 B，最后 owner 释放后子池与进程父池 used 均为零；每组恰好 30 次 Manifest 和 30 次 snapshot 准入、零拒绝。父+子两级 reservation-only 消融每样本 4,096 次，P50 为 55.3～56.4 ns/次，P95 为 57.2～61.9 ns/次，满足本机 100 ns P95 固定成本门禁。全部 `/proc/self/io` physical read bytes 为零且设备是共享 Virtual Disk，因此这里只关闭 warm-cache 软件计量和固定成本门禁，不证明物理 HDD 冷读、原生 ARM64、完整启动 RTO、query+rebuild 干扰或 provider 解码后内存上限。
 
 ## Provider 索引内存治理（ADR-0081）
 
-[验证记录](INDEX_PROVIDER_MEMORY_VERIFICATION.md)与[原始 JSON](performance-reports/2026-09-11-index-provider-memory.json)保存 x86-64 production、`/dev/sdd1` ext4 持久路径的五类 Provider 对照。每类使用 256 个多租户文档，build/open 各 30 个交替样本，apply 为 300 个交替的单条已有文档 replacement；不用 batch 隐藏固定成本。
+[验证记录](INDEX_PROVIDER_MEMORY_VERIFICATION.md)与原始 JSON（本地留存）保存 x86-64 production、`${TEST_BLOCK_DEVICE}` ext4 持久路径的五类 Provider 对照。每类使用 256 个多租户文档，build/open 各 30 个交替样本，apply 为 300 个交替的单条已有文档 replacement；不用 batch 隐藏固定成本。
 
 五类 build 的配对均值 95% 区间上界为 1.42%～2.54%，且 P95 回退不超过 5%；BM25/ANN/graph warm open 区间上界为 1.39%/1.73%/1.80%，均通过。estimator 按 256 条输入的 P95 为 5.209～9.575 µs，父子 reservation-only P95 为 59.47～69.38 ns。图格式加入受 decoder 约束的 shape header 后，open estimator 从前一实现的约 18.2 µs 降到 0.6 µs，artifact 增加 144 B。
 
@@ -50,7 +50,7 @@ WSL2 Virtual Disk且没有leaf physical I/O，因此只通过软件回归和因�
 
 ## Manifest-bound v3 延迟打开（ADR-0076）
 
-[完整验证记录](STORAGE_DEFERRED_OPEN_VERIFICATION.md)与[原始 JSON](performance-reports/2026-09-11-storage-deferred-open-ab.json)保存 x86-64 production、`/dev/sdd1` ext4 持久路径上的 Raw/adaptive × 1/16/128 groups × 30 对交替样本。每行 16 KiB、每组 8 行；两臂打开相同不可变 v3 文件并核对 row/range/identity/末行 payload。
+[完整验证记录](STORAGE_DEFERRED_OPEN_VERIFICATION.md)与原始 JSON（本地留存）保存 x86-64 production、`${TEST_BLOCK_DEVICE}` ext4 持久路径上的 Raw/adaptive × 1/16/128 groups × 30 对交替样本。每行 16 KiB、每组 8 行；两臂打开相同不可变 v3 文件并核对 row/range/identity/末行 payload。
 
 16/128-group 的 deferred/full source byte 比率为 Raw 0.94%/0.94%、adaptive 1.25%/1.24%；配对平均耗时分别变化 -93.54%/-93.97% 与 -96.58%/-96.89%，所有 95% 区间上界小于零。代价是 source calls/次从 20/132 增至 100/772；实现已硬断言每个 group 内读取偏移非递减，仍无法用 warm cache 推断机械寻道。所有 case 的 process physical read bytes 为零，设备是 Virtual Disk/ROTA=1，因此只关闭用户态全 payload 重读/解压问题，不证明物理 HDD cold-start、完整 Engine RTO、并发维护、超内存或 ARM64 性能。Run 外层仍顺序读全文件，只复用同一遍 inner digest 以避免第二次 inner 深读。
 
@@ -58,9 +58,9 @@ CRC/压缩继续使用既有跨架构共通内核和版本化 codec session；�
 
 ## 经验证时序点查：实际文件 A/B（ADR-0049）
 
-2026-09-09，代码 `163671a`，production、x86-64、WSL2、非独占宿主机。数据与报告均位于 `/dev-data` 的 `/dev/sdd1` ext4；设备为 Virtual Disk/ROTA=1。所有构建与本任务其他测试停止后执行 A/B。Oracle 预热 OS cache，全部 case 的 `/proc/self/io` physical read 增量为 0；**不是机械 HDD 冷读认证，也不是完整 HTTP/SLO、ARM64 性能或超内存验收**。
+2026-09-09，代码 `163671a`，production、x86-64、WSL2、非独占宿主机。数据与报告均位于 `${PERSISTENT_DIR}` 的 `${TEST_BLOCK_DEVICE}` ext4；设备为 Virtual Disk/ROTA=1。所有构建与本任务其他测试停止后执行 A/B。Oracle 预热 OS cache，全部 case 的 `/proc/self/io` physical read 增量为 0；**不是机械 HDD 冷读认证，也不是完整 HTTP/SLO、ARM64 性能或超内存验收**。
 
-最终原始报告：[Raw/零驻留](performance-reports/2026-09-09-routing-raw-final.json)、[Adaptive/零驻留](performance-reports/2026-09-09-routing-adaptive-final.json)、[Raw/热 cache](performance-reports/2026-09-09-routing-cached-final.json)。每份 18 配置：1/4/16 Run + 一个 Base，latest/old/Base/missing/delta/Delete 六类，每类 30 个交替批次 × 128 点查；4 KiB payload、16 行/group，cache 预算为 1 B 或 64 MiB，均有 256 group 硬上限，后者确实容纳完整工作集而非仅增大字节预算。数据使用偶数 ID，缺失键为每个第一组范围内不存在的奇数 ID，强制负路径最大候选探查。
+最终原始报告：Raw/零驻留（本地留存）、Adaptive/零驻留（本地留存）、Raw/热 cache（本地留存）。每份 18 配置：1/4/16 Run + 一个 Base，latest/old/Base/missing/delta/Delete 六类，每类 30 个交替批次 × 128 点查；4 KiB payload、16 行/group，cache 预算为 1 B 或 64 MiB，均有 256 group 硬上限，后者确实容纳完整工作集而非仅增大字节预算。数据使用偶数 ID，缺失键为每个第一组范围内不存在的奇数 ID，强制负路径最大候选探查。
 
 基线保留改造前 LocalSnapshot 的 Base 二分、run Vec、通用跨来源 merge/重复键检查；新路径为 FileReadView 的时序短路。两臂独立打开同一批已验证文件、独立 cache/counter，使用相同 delta root，逐查询与独立构造的完整行 oracle 对拍并核对结果摘要。两臂共用本次 SegmentReader，因此这是**跨来源优化**的对照，不是把旧版本二进制与新版本全链路比较。样本含单点 P50/P95/P99、批次原始耗时、配对 bootstrap、source/metadata/payload/extent/物化计数。
 
@@ -81,7 +81,7 @@ CRC/压缩继续使用既有跨架构共通内核和版本化 codec session；�
 
 ### 不利结果与未通过门槛
 
-首轮[目录 gap 夹具](performance-reports/2026-09-09-routing-raw-keygap.json)容易被组目录排除，只作为早期诊断。随后[Raw](performance-reports/2026-09-09-routing-raw.json)、[Adaptive](performance-reports/2026-09-09-routing-adaptive.json)、[热 cache](performance-reports/2026-09-09-routing-cached.json)改用真正的组内缺失键；热 cache 16 Run 缺失查询平均回退 4.76%，95% 区间为 3.22%～6.25%。据此先补充细化设计，再实施栈上累计/每查询合并计数，以及无候选时跳过 cache 状态访问；没有丢弃首轮结果。
+首轮目录 gap 夹具（本地留存）容易被组目录排除，只作为早期诊断。随后Raw（本地留存）、Adaptive（本地留存）、热 cache（本地留存）改用真正的组内缺失键；热 cache 16 Run 缺失查询平均回退 4.76%，95% 区间为 3.22%～6.25%。据此先补充细化设计，再实施栈上累计/每查询合并计数，以及无候选时跳过 cache 状态访问；没有丢弃首轮结果。
 
 细化没有证明消除了所有负路径退化：最终热 cache 的 16 Run 缺失查询平均回退 7.16%（95% 区间 3.96%～11.70%），P95 回退约 9.5%；4 Run 热 cache 缺失 P95 为 0.8→1.1 µs。16 Run 热 cache Base 命中虽 P95 同为 0.8 µs，平均仍回退 5.25%（3.60%～6.78%）。Adaptive 4 Run Base P95 为 4.0→4.5 µs，平均区间跨零；16 Run 缺失为 12.8→13.3 µs。不能挑选有利指标或用调度噪声直接豁免回归，也不能从两次不同时间的运行断言细化导致其变化。
 
@@ -89,11 +89,11 @@ CRC/压缩继续使用既有跨架构共通内核和版本化 codec session；�
 
 ## HDD 校验/压缩内核分项（ADR-0048）
 
-2026-09-09、production、x86-64、WSL2，非独占宿主机。本任务构建停止后单独运行，输入为热内存 bytes，原始报告写入 `/dev-data` ext4（Virtual Disk/ROTA=1）。这不是实际 HDD 冷读、文件系统吞吐或 HTTP 延迟；没有采集硬件 counters/RSS，不作为全进程预算或完整性能认证。
+2026-09-09、production、x86-64、WSL2，非独占宿主机。本任务构建停止后单独运行，输入为热内存 bytes，原始报告写入 `${PERSISTENT_DIR}` ext4（Virtual Disk/ROTA=1）。这不是实际 HDD 冷读、文件系统吞吐或 HTTP 延迟；没有采集硬件 counters/RSS，不作为全进程预算或完整性能认证。
 
 ### CRC 收口的真实成本
 
-[crc-kernels.json](performance-reports/2026-09-09-crc-kernels.json) 比较原来直接调用依赖、共通 auto、portable slicing-by-8；0/64/128 B、4/32/64 KiB、1 MiB × 0/1/31 字节偏移，每项 30 个轮换顺序批次，逐结果与独立 bit oracle 对拍。当前 auto 为 `x86_pclmulqdq`；它是已有加速，不是本轮新发明的 SIMD。报告纳秒值是批次合计，下面已按 iterations 换算。
+crc-kernels.json（本地留存） 比较原来直接调用依赖、共通 auto、portable slicing-by-8；0/64/128 B、4/32/64 KiB、1 MiB × 0/1/31 字节偏移，每项 30 个轮换顺序批次，逐结果与独立 bit oracle 对拍。当前 auto 为 `x86_pclmulqdq`；它是已有加速，不是本轮新发明的 SIMD。报告纳秒值是批次合计，下面已按 iterations 换算。
 
 | 输入（偏移 0） | 直接依赖 P95 | 共通 auto P95 | portable P95 |
 |---|---:|---:|---:|
@@ -108,7 +108,7 @@ CRC/压缩继续使用既有跨架构共通内核和版本化 codec session；�
 
 ### 共享页 decoder 与压缩对照
 
-[checked-pages-final.json](performance-reports/2026-09-09-checked-pages-final.json) 包含 16/32/64 KiB × Raw 重复/随机、adaptive 重复/周期251/随机，共 15 配置，每项 30 个交替对照、每批 128 次。基线是改造前实际双 hash 校验顺序及同一尺寸/版本/膨胀比 guard；新路径共用 checked decoder。两侧逐配置校验全部输出，计时包含页分配和前次结果 Drop，最终 Drop/结果对拍在计时外。
+checked-pages-final.json（本地留存） 包含 16/32/64 KiB × Raw 重复/随机、adaptive 重复/周期251/随机，共 15 配置，每项 30 个交替对照、每批 128 次。基线是改造前实际双 hash 校验顺序及同一尺寸/版本/膨胀比 guard；新路径共用 checked decoder。两侧逐配置校验全部输出，计时包含页分配和前次结果 Drop，最终 Drop/结果对拍在计时外。
 
 | 32 KiB 输入/策略 | encoded 大小 | 旧/新 decode P95 | 配对平均相对耗时的 95% 区间 |
 |---|---:|---:|---:|
@@ -120,13 +120,13 @@ CRC/压缩继续使用既有跨架构共通内核和版本化 codec session；�
 
 Raw 配对平均相对耗时约下降 29%～39%，但 P95 并非每项都改善，不能以平均收益覆盖尾延迟。压缩页仍进行两次 CRC，区间没有证明稳定收益；32 KiB 压缩 P95 本轮上升约 9.4%，需要受控环境复测，不能宣布通过端到端回归阈值。实际 adaptive 页编码（不含 CRC/目录）的 32 KiB 周期64 P95 为 2.593 µs，随机页预筛选/Raw 输出为 0.759 µs；这只是 CPU/压缩率对照，压缩默认仍关闭。
 
-[首轮无效夹具记录](performance-reports/2026-09-09-checked-pages.json) 保留失败原因：测试错误地假定高基数周期251页必然压缩，而当前保守预筛选选择 Raw。最终把周期64压缩和周期251回退分列，没有修改筛选算法来迁就分数。周期251说明预筛选存在可压缩数据的假阴性，是后续可优化项；LZ4/字典/更高等级及新的 SIMD/异步 I/O 都需独立设计和同条件实测。
+首轮无效夹具记录（本地留存） 保留失败原因：测试错误地假定高基数周期251页必然压缩，而当前保守预筛选选择 Raw。最终把周期64压缩和周期251回退分列，没有修改筛选算法来迁就分数。周期251说明预筛选存在可压缩数据的假阴性，是后续可优化项；LZ4/字典/更高等级及新的 SIMD/异步 I/O 都需独立设计和同条件实测。
 
 已增加 auto/portable 独立进程 Raw/adaptive 文件逐字节对拍、eager/lazy/损坏及膨胀限制测试；原生双架构 CI 的四组合 E2E 和跨 kernel 双向备份是功能硬门禁，不替代以上 pending 性能要求。
 
 ### 版本化页 codec 注册表与工作量账本
 
-2026-09-10 的[最终原始报告](performance-reports/2026-09-10-codec-registry-final.json)在实现 ADR-0066 后重新运行相同 15 配置。报告路径位于 `/dev-data` 持久 ext4，输入仍为 CPU resident；x86-64 `auto` 实际选择 `x86_pclmulqdq`，宿主为 WSL2 Virtual Disk、非独占且未收集硬件计数。旧臂使用改造前的直接 codec 分派，新臂使用版本注册表、复用 session 和精确工作量计数；两臂的成功压缩页都保留 encoded/decoded 两次 CRC，只有 Raw 新臂把相同字节的两个声明合并为一次 CRC。
+2026-09-10 的最终原始报告（本地留存）在实现 ADR-0066 后重新运行相同 15 配置。报告路径位于 `${PERSISTENT_DIR}` 持久 ext4，输入仍为 CPU resident；x86-64 `auto` 实际选择 `x86_pclmulqdq`，宿主为 WSL2 Virtual Disk、非独占且未收集硬件计数。旧臂使用改造前的直接 codec 分派，新臂使用版本注册表、复用 session 和精确工作量计数；两臂的成功压缩页都保留 encoded/decoded 两次 CRC，只有 Raw 新臂把相同字节的两个声明合并为一次 CRC。
 
 | 成功压缩的重复输入 | encoded | 旧/新 decode P50（128次/批） | 配对均值变化的 95% 区间 |
 |---|---:|---:|---:|
@@ -138,7 +138,7 @@ Raw 配对平均相对耗时约下降 29%～39%，但 P95 并非每项都改善�
 
 ### 受治理 codec session 的最终 CPU 回归
 
-2026-09-11 的[原始报告](performance-reports/2026-09-11-codec-session-memory-final.json)在 ADR-0067 实现后，以相同15配置、30个交替样本和每批128次操作重跑。报告及 `TMPDIR` 都位于 `/dev-data` 的 ext4 持久工作盘；页输入仍驻留内存，设备仍是 WSL2 Virtual Disk，因此只裁决内存准入与每调用 retained 契约检查的 CPU 固定成本。新臂的共享32 MiB Runtime在计时前完成session reservation和factory；每次codec调用后的实际retained上界检查保留在计时内。
+2026-09-11 的原始报告（本地留存）在 ADR-0067 实现后，以相同15配置、30个交替样本和每批128次操作重跑。报告及 `TMPDIR` 都位于 `${PERSISTENT_DIR}` 的 ext4 持久工作盘；页输入仍驻留内存，设备仍是 WSL2 Virtual Disk，因此只裁决内存准入与每调用 retained 契约检查的 CPU 固定成本。新臂的共享32 MiB Runtime在计时前完成session reservation和factory；每次codec调用后的实际retained上界检查保留在计时内。
 
 | 成功压缩的重复输入 | encoded | 旧/新 decode P50（128次/批） | 配对均值变化 | 95% 区间 | 同时保留的 session reservation |
 |---|---:|---:|---:|---:|---:|
@@ -150,11 +150,11 @@ Raw 配对平均相对耗时约下降 29%～39%，但 P95 并非每项都改善�
 
 这证明当前x86-64主机上新增资源治理的CPU固定成本受控，不证明物理HDD、原生ARM64、端到端P99或RSS/cgroup门禁。默认继续为Raw；自有SIMD、`io_uring`和Direct I/O仍等待目标介质的独立设计与数据。
 
-另对代码提交 `762e10b` 执行[100k 实际文件组件诊断](performance-reports/2026-09-09-crc-admission-file-100k.json)：100k × 128 B、Raw、10 次 freeze/2 次 compaction、Run/Base 各 30 次完整 100k 行 scan，覆盖 reopen、checkpoint、pin/reclaim 与后续更新/删除。发布 65.9k/s，Run/Base scan P95 为 30.94/29.65 ms，单次 checkpoint 294.3 ms，最大编码缓冲 2048 行/555264 B，峰值 RSS 35400 KiB。实际 storage write 49,205,248 B、read 0 B，说明读命中 OS cache；不是 HDD 冷读。该样本不能与此前 58.7k/s 非配对运行直接归因比较，也不代替 30 次独立维护或全进程超内存验收。
+另对代码提交 `762e10b` 执行100k 实际文件组件诊断（本地留存）：100k × 128 B、Raw、10 次 freeze/2 次 compaction、Run/Base 各 30 次完整 100k 行 scan，覆盖 reopen、checkpoint、pin/reclaim 与后续更新/删除。发布 65.9k/s，Run/Base scan P95 为 30.94/29.65 ms，单次 checkpoint 294.3 ms，最大编码缓冲 2048 行/555264 B，峰值 RSS 35400 KiB。实际 storage write 49,205,248 B、read 0 B，说明读命中 OS cache；不是 HDD 冷读。该样本不能与此前 58.7k/s 非配对运行直接归因比较，也不代替 30 次独立维护或全进程超内存验收。
 
 ## WAL 前候选构造与发布成本（ADR-0047）
 
-2026-09-09，x86-64、production、WSL2、非独占宿主机。[原始 JSON](performance-reports/2026-09-09-prepared-publication.json) 位于 `/dev-data` ext4；数据操作在内存中，每配置 30 个样本，持有一个旧 snapshot。完整行对拍，prepare 期间 head 不变、cancel 恢复额度、publish 不增加 retained peak。没有 WAL/fsync/自动 freeze，不称 HDD 或 HTTP 性能。
+2026-09-09，x86-64、production、WSL2、非独占宿主机。原始 JSON（本地留存） 位于 `${PERSISTENT_DIR}` ext4；数据操作在内存中，每配置 30 个样本，持有一个旧 snapshot。完整行对拍，prepare 期间 head 不变、cancel 恢复额度、publish 不增加 retained peak。没有 WAL/fsync/自动 freeze，不称 HDD 或 HTTP 性能。
 
 | 初始行 × payload | prepare P95 | publish P95 | cancel P95 |
 |---|---:|---:|---:|
@@ -167,7 +167,7 @@ Raw 配对平均相对耗时约下降 29%～39%，但 P95 并非每项都改善�
 
 ## 活跃 memtable 共享快照与写入代价（ADR-0046）
 
-2026-09-09，production、x86-64、WSL2。最终样本：[active-memtable-final.json](performance-reports/2026-09-09-active-memtable-final.json)；[首轮诊断](performance-reports/2026-09-09-active-memtable.json)与构建重叠，不能作发布阈值。最终轮在本任务构建/测试结束后单独运行，但宿主机非独占。JSON 位于 `/dev-data` ext4；实验数据结构在内存中，不包含 WAL、fsync、磁盘读写或 HTTP，明确不是 HDD 性能测试。
+2026-09-09，production、x86-64、WSL2。最终样本：active-memtable-final.json（本地留存）；首轮诊断（本地留存）与构建重叠，不能作发布阈值。最终轮在本任务构建/测试结束后单独运行，但宿主机非独占。JSON 位于 `${PERSISTENT_DIR}` ext4；实验数据结构在内存中，不包含 WAL、fsync、磁盘读写或 HTTP，明确不是 HDD 性能测试。
 
 4 个规模/载荷配置，每项 30 批次、交替旧/新执行次序。旧路径使用实际 `BTreeMap<(ResourceId,CommitSeq),PhysicalRow>` 深 clone；新路径使用生产 DeltaMemTable。每批共享快照重复 128 次摊薄时钟开销，旧全量 clone 每批一次；两侧时间均含临时快照 Drop。全部内容与独立完整 BTree 历史结果对拍；写入期间两侧各保留一个旧快照。
 
@@ -186,7 +186,7 @@ Raw 配对平均相对耗时约下降 29%～39%，但 P95 并非每项都改善�
 
 全量 correctness 与 Raw/低 cache adaptive HTTP E2E 纳入双架构硬门禁；100k、顺序全 scan、freeze/checkpoint 的 30 样本回归、维护干扰、原生 ARM64 性能、真实 HDD/NVMe 受控冷读和超内存认证仍待完成。本报告初次采样时的 WAL 后 retained 准入窗口，已由 ADR-0047 的真实候选预留关闭；其他真实 post-WAL 故障仍遵循 not-ready/重放恢复语义，详见运维手册。
 
-另补一次实际文件组件集成诊断：[shared-delta-file-100k.json](performance-reports/2026-09-09-shared-delta-file-100k.json)。`/dev-data`、100k × 128 B、Raw、每 10k freeze，共 10 次 freeze/2 次 compaction；Run/Base 各 30 次完整 scan 校验 100k 行及 digest，并验证 reopen、任意 point、checkpoint、pin/reclaim 和后续 delta。发布 58.7k/s，Run/Base scan P95 为 31.6/29.3 ms，单次 checkpoint 304 ms，最大编码缓冲 2048 行/555,264 bytes，进程峰值 RSS 35,204 KiB。physical write 为 49,205,248 bytes，physical read 为 0；它证明共享实现仍通过文件维护流水线，不是 HDD 冷读或超内存认证。发布吞吐低于此前非配对单样本 72.9k/s，不能宣称无回归；需要在同一负载下分离节点分配、校验、编码与 I/O，做旧/新交替对照。这里的 30 次 scan 不充当 30 次独立维护样本，也不改变前述 pending 门禁。
+另补一次实际文件组件集成诊断：shared-delta-file-100k.json（本地留存）。`${PERSISTENT_DIR}`、100k × 128 B、Raw、每 10k freeze，共 10 次 freeze/2 次 compaction；Run/Base 各 30 次完整 scan 校验 100k 行及 digest，并验证 reopen、任意 point、checkpoint、pin/reclaim 和后续 delta。发布 58.7k/s，Run/Base scan P95 为 31.6/29.3 ms，单次 checkpoint 304 ms，最大编码缓冲 2048 行/555,264 bytes，进程峰值 RSS 35,204 KiB。physical write 为 49,205,248 bytes，physical read 为 0；它证明共享实现仍通过文件维护流水线，不是 HDD 冷读或超内存认证。发布吞吐低于此前非配对单样本 72.9k/s，不能宣称无回归；需要在同一负载下分离节点分配、校验、编码与 I/O，做旧/新交替对照。这里的 30 次 scan 不充当 30 次独立维护样本，也不改变前述 pending 门禁。
 
 ## 精确 provider 基线
 
@@ -213,17 +213,17 @@ Raw 配对平均相对耗时约下降 29%～39%，但 P95 并非每项都改善�
 
 ## 分页全文1m External容量门禁
 
-[ADR-0092报告](performance-reports/2026-09-12-paged-fulltext-1m-scale.json)在clean-tree提交`c11f36b`、x86-64、`/dev/sdd1`持久ext4上生成1,000,000条确定性短文档。Raw External构建与耐久发布耗时37.161 s，形成83个初始run、3个归并轮次及562.41 MiB三文件；Runtime声明峰值65.03 MiB/2 GiB，query峰值29.77 MiB/256 MiB，结束used均归零。scratch峰值972.02 MiB，累计写1.64 GiB、读5.62 GiB，103次scratch写与删除守恒。
+ADR-0092报告（本地留存）在clean-tree提交`c11f36b`、x86-64、`${TEST_BLOCK_DEVICE}`持久ext4上生成1,000,000条确定性短文档。Raw External构建与耐久发布耗时37.161 s，形成83个初始run、3个归并轮次及562.41 MiB三文件；Runtime声明峰值65.03 MiB/2 GiB，query峰值29.77 MiB/256 MiB，结束used均归零。scratch峰值972.02 MiB，累计写1.64 GiB、读5.62 GiB，103次scratch写与删除守恒。
 
 warm Any/All/Phrase/missing单次样本为1.18/1.92/2.04/0.20 ms，四次查询共25次source read、1.41 MiB，零读取与CRC错误。OS storage read仅28 KiB，说明这些时延主要是cache路径；单样本没有P95/P99或95%区间，因此只关闭1m默认配额和资源守恒，不证明物理HDD延迟。Store按保守计划预留46.62 GiB容量，而process实际storage write约2.19 GiB，这个放大不会被当作性能成果，后续需用可信Analyzer输出shape收紧。
 
-ADR-0095实现后的dirty-tree production smoke在相同`/dev-data`持久ext4分别执行10k重复/多样文档以及Raw/LZ4/Zstandard六case。常量空间shape证明使Raw workspace计划分别为81,205,320/94,805,320 B，实际峰值12,172,317/19,257,776 B；三codec查询摘要、三文件CRC、scratch删除、Runtime/query/capacity归零均通过。该smoke只验证数学上界和harness，不是可发布性能证据。
+ADR-0095实现后的dirty-tree production smoke在相同`${PERSISTENT_DIR}`持久ext4分别执行10k重复/多样文档以及Raw/LZ4/Zstandard六case。常量空间shape证明使Raw workspace计划分别为81,205,320/94,805,320 B，实际峰值12,172,317/19,257,776 B；三codec查询摘要、三文件CRC、scratch删除、Runtime/query/capacity归零均通过。该smoke只验证数学上界和harness，不是可发布性能证据。
 
-[ADR-0095 clean-tree 1m报告](performance-reports/2026-09-13-paged-fulltext-output-shape-1m.json)绑定提交`9596aba`，SHA-256为`1f3da30e7ed995aef1a86e29973deaafbde01c6b7819d187677769f583ce840c`。新计划与旧基线的589,731,098 B三文件、run-chain digest、四类查询摘要、83个spill runs和3个merge passes逐项相同；workspace上界从50,055,539,840降至7,497,471,360 B，减少85.02%，并覆盖1,216,409,737 B实际峰值6.16倍。容量实际预留7,501,665,664 B且结束归零；构建36.750 s，Runtime峰值68,188,406 B/2 GiB、query峰值31,220,162 B/256 MiB且均归零。process storage write为2,352,832,512 B，read为0；因此本报告关闭1m容量精度、确定性与资源守恒，不用单样本约1.1%的构建差异宣称提速，也不关闭物理HDD、并发干扰、偏斜长文本或原生ARM64门禁。
+ADR-0095 clean-tree 1m报告（本地留存）绑定提交`9596aba`，SHA-256为`1f3da30e7ed995aef1a86e29973deaafbde01c6b7819d187677769f583ce840c`。新计划与旧基线的589,731,098 B三文件、run-chain digest、四类查询摘要、83个spill runs和3个merge passes逐项相同；workspace上界从50,055,539,840降至7,497,471,360 B，减少85.02%，并覆盖1,216,409,737 B实际峰值6.16倍。容量实际预留7,501,665,664 B且结束归零；构建36.750 s，Runtime峰值68,188,406 B/2 GiB、query峰值31,220,162 B/256 MiB且均归零。process storage write为2,352,832,512 B，read为0；因此本报告关闭1m容量精度、确定性与资源守恒，不用单样本约1.1%的构建差异宣称提速，也不关闭物理HDD、并发干扰、偏斜长文本或原生ARM64门禁。
 
 ### 分页全文100k×30 codec裁决
 
-[原始报告](performance-reports/2026-09-12-paged-fulltext-codec-100k.json)在clean-tree提交`5cd5242`、x86-64、`/dev/sdd1`持久ext4上执行重复/多样文本×Raw/LZ4-fast/Zstandard-level1共180次独立External构建、同步发布、VerifiedRange open/verify和四类查询。codec顺序按样本轮换，分布起点交替；同分布的候选ID、顺序及score bits摘要完全相同。进程使用auto CRC并选择`x86_pclmulqdq`，压缩查询真实验证5个压缩页且checksum failure为零。
+原始报告（本地留存）在clean-tree提交`5cd5242`、x86-64、`${TEST_BLOCK_DEVICE}`持久ext4上执行重复/多样文本×Raw/LZ4-fast/Zstandard-level1共180次独立External构建、同步发布、VerifiedRange open/verify和四类查询。codec顺序按样本轮换，分布起点交替；同分布的候选ID、顺序及score bits摘要完全相同。进程使用auto CRC并选择`x86_pclmulqdq`，压缩查询真实验证5个压缩页且checksum failure为零。
 
 重复文本中LZ4/Zstandard制品为Raw的71.32%/67.70%，build均值变化为-4.39%/-0.63%，但四查询合计分别回退18.14%/11.81%，配对95%区间下界仍为+6.09%/+0.13%。多样文本中两者制品为Raw的83.23%/80.98%，未达到至少20%节省；Zstandard build回退11.15%，95%区间上界21.01%。因此两候选都未通过全分布默认门槛，Raw保持默认。
 
@@ -371,7 +371,7 @@ point P99 包含 25 个 row group 的首次惰性解码，后续共享 cache 与
 
 ## Phase 2/3：100k/1m 持久 Delta Run、Compaction 与物理回收
 
-日期：2026-09-08。`production` 构建、单线程、单 type、128-byte payload、10,000-row freeze 和 fan-in 4。本轮按真实持久路径要求在 `/dev-data` ext4 工作盘执行；Linux 将承载块设备报告为 `ROTA=1`，但 WSL 只暴露 `Virtual Disk`，因此记录为旋转介质路径而不推断具体物理 HDD 型号。未执行影响整机的全局 drop-cache，重开读延迟包含 OS/宿主页缓存。
+日期：2026-09-08。`production` 构建、单线程、单 type、128-byte payload、10,000-row freeze 和 fan-in 4。本轮按真实持久路径要求在 `${PERSISTENT_DIR}` ext4 工作盘执行；Linux 将承载块设备报告为 `ROTA=1`，但 WSL 只暴露 `Virtual Disk`，因此记录为旋转介质路径而不推断具体物理 HDD 型号。未执行影响整机的全局 drop-cache，重开读延迟包含 OS/宿主页缓存。
 
 基准先逐条 publish，强制 flush 后关闭并从纯 run Manifest v3 重开，执行分散 point get 与 4,096-row k-way batch 全扫描。随后故意保持该 run snapshot，checkpoint 为单 Columnar Base，验证所有 retired run 因 lease 暂缓；释放 snapshot 后显式回收，再重开并重复 point/scan，最后验证 update/delete 与旧 Base snapshot。所有 point payload、每轮 row count 和全量 BLAKE3 均与独立 oracle 一致。
 
@@ -402,7 +402,7 @@ point P99 包含 25 个 row group 的首次惰性解码，后续共享 cache 与
 
 ## Phase 4：multi-Base、选择性点查与流式维护
 
-日期：2026-09-08。与 Phase 2/3 相同的 `/dev-data` ext4、`ROTA=1` WSL Virtual Disk 持久工作路径，production profile、1m 不同 ID、128-byte payload、10k freeze、fan-in 4、5,000 次 point、5 次全扫描。未 drop cache，因此只称 warm/OS-cache-unknown component profile，不称裸 HDD 或 cold SLA。每轮 point payload、1m scan rows/BLAKE3、checkpoint snapshot、post-delta update/delete、Manifest range、reader touch 和 reclaim 都通过 oracle。
+日期：2026-09-08。与 Phase 2/3 相同的 `${PERSISTENT_DIR}` ext4、`ROTA=1` WSL Virtual Disk 持久工作路径，production profile、1m 不同 ID、128-byte payload、10k freeze、fan-in 4、5,000 次 point、5 次全扫描。未 drop cache，因此只称 warm/OS-cache-unknown component profile，不称裸 HDD 或 cold SLA。每轮 point payload、1m scan rows/BLAKE3、checkpoint snapshot、post-delta update/delete、Manifest range、reader touch 和 reclaim 都通过 oracle。
 
 按单变量顺序得到以下决策证据：
 
@@ -424,7 +424,7 @@ owned uncached cursor 已避免临时 group 的二次深 clone，但 1m 重复 s
 
 ## Phase 5：数据库级 cache 与有序 group seek
 
-日期：2026-09-08。构建、数据生成、校验 oracle、`/dev-data` 持久工作路径和 1m 参数与 Phase 4 最终复现实例相同。该轮将 decoded row-group 预算从每个 reader 收敛为每个数据库唯一 pool；key 使用已强校验 segment 的完整内容摘要和首行 ordinal，相同内容的重复 reader 不重复占用。pool 对当前全部唯一内容做整体准入：工作集超过 64 groups 或 64 MiB 时 point 走 selective decoder，scan 走 owned streaming，避免多个各自可放入、合计不可放入的 segment 相互驱逐。准入结论通过 release/acquire 原子 fast path 发布，resident 仍在同一 accounting 锁下执行双限制。
+日期：2026-09-08。构建、数据生成、校验 oracle、`${PERSISTENT_DIR}` 持久工作路径和 1m 参数与 Phase 4 最终复现实例相同。该轮将 decoded row-group 预算从每个 reader 收敛为每个数据库唯一 pool；key 使用已强校验 segment 的完整内容摘要和首行 ordinal，相同内容的重复 reader 不重复占用。pool 对当前全部唯一内容做整体准入：工作集超过 64 groups 或 64 MiB 时 point 走 selective decoder，scan 走 owned streaming，避免多个各自可放入、合计不可放入的 segment 相互驱逐。准入结论通过 release/acquire 原子 fast path 发布，resident 仍在同一 accounting 锁下执行双限制。
 
 首个候选版本错误地按“每个 reader 自己可放入”准入。1m 峰值 RSS 虽降为 895,408 KiB，但两个约 43 MiB reader 在 64 MiB pool 内交替驱逐，Run point P50/P95/P99 回退到 `86/496/590 µs`；该版本被性能门禁拒绝。整体准入修正后的第一次样本得到 Run P95 101 µs，仍未满足相对 94 µs 基线不超过 3%的门限。进一步检查发现 point 每次线性检查一个 segment 的所有 group 范围，随后按 ADR-0037 改为在单调 `max_id` 上 lower-bound，并只续扫同 ID 实际跨越的 group，复杂度由 `O(G)` 降为 `O(log G + K)`。
 
@@ -447,7 +447,7 @@ owned uncached cursor 已避免临时 group 的二次深 clone，但 1m 重复 s
 
 ## File-backed random-access source 与 row-group 粒度裁决
 
-日期：2026-09-09。构建、1m数据、oracle与 `/dev-data` ROTA=1持久路径沿用前述Columnar workload；每次使用新空目录，单线程执行1,000次跨全数据集deterministic point与5次full scan。该环境未执行全局drop-cache，因此是热OS页缓存架构裁决，不是冷盘SLA。
+日期：2026-09-09。构建、1m数据、oracle与 `${PERSISTENT_DIR}` ROTA=1持久路径沿用前述Columnar workload；每次使用新空目录，单线程执行1,000次跨全数据集deterministic point与5次full scan。该环境未执行全局drop-cache，因此是热OS页缓存架构裁决，不是冷盘SLA。
 
 `ByteSource`首版保留4,096-row默认时，完整encoded bytes已不驻留heap，峰值由共享memory region相邻样本492,536 KiB降至52,608 KiB；但每个随机point仍需positioned read约700 KiB block，Run/Base P95达到167/172 µs，明确违反3%门禁。随后只改变row-group粒度、保持格式算法和其他参数，对512/1,024/2,048执行相邻样本：
 
@@ -497,13 +497,13 @@ N-Quads为2,602 bytes，digest `d00b46fed8a054160df9efa6802e955aca75ad549383d032
 | N-Quads proof + export + output digest | 47,900 | 63,500 | 92,400 |
 
 命令：`target/production/cognivium-semantic-bench --iterations 10000`；机器可读结果见
-[semantic export report](performance-reports/2026-09-24-semantic-export-x86-64.json)。基准包含每轮deadline检查、
+semantic export report（本地留存）。基准包含每轮deadline检查、
 source proof重算、compacted round-trip及确定性digest验证，不包含Engine锁、WAL/fsync、HTTP/TLS、shadow snapshot扫描
 或大型Ontology编译。它是CPU/内存路径证据，不是物理HDD、cold-cache或原生ARM64容量认证。
 
 ## Columnar v3页、extent、延迟物化与压缩裁决
 
-日期：2026-09-09。production release、`/dev-data` ext4、ROTA=1虚拟持久工作盘、x86-64；未drop cache，`/proc/self/io`显示查询主要命中OS/宿主页缓存，因此只作实现裁决，不称裸HDD/cold SLA。全部运行逐点校验payload、逐轮校验row count与BLAKE3，并验证checkpoint、pinned lease/reclaim和post-delta MVCC。
+日期：2026-09-09。production release、`${PERSISTENT_DIR}` ext4、ROTA=1虚拟持久工作盘、x86-64；未drop cache，`/proc/self/io`显示查询主要命中OS/宿主页缓存，因此只作实现裁决，不称裸HDD/cold SLA。全部运行逐点校验payload、逐轮校验row count与BLAKE3，并验证checkpoint、pinned lease/reclaim和post-delta MVCC。
 
 1m×128 B、2,048-row group对16/32/64 KiB page作单变量比较：
 
@@ -536,9 +536,9 @@ adaptive Zstandard level 1与raw的端到端单样本A/B：
 
 ## MVCC 点查：跨来源选择后读取 payload
 
-2026-09-09，ADR-0044。`production`、x86-64、WSL2 `6.18.33.2`、`/dev/sdd1` ext4 持久目录；设备为 `ROTA=1 Virtual Disk`。采用生产 `FileByteSource` positioned read 和 v3 writer；每个 source 1,024 个 ID、64-row group、32 KiB page、1 MiB extent。每项 30 组交替 eager/planned 顺序、每组 128 次相同 point；完整返回行与预生成 oracle 逐次比较，保存 source digest 和结果 digest。查询计时不含数据生成、校验断言和结果摘要计算。
+2026-09-09，ADR-0044。`production`、x86-64、WSL2 `kernel`、`${TEST_BLOCK_DEVICE}` ext4 持久目录；设备为 `ROTA=1 Virtual Disk`。采用生产 `FileByteSource` positioned read 和 v3 writer；每个 source 1,024 个 ID、64-row group、32 KiB page、1 MiB extent。每项 30 组交替 eager/planned 顺序、每组 128 次相同 point；完整返回行与预生成 oracle 逐次比较，保存 source digest 和结果 digest。查询计时不含数据生成、校验断言和结果摘要计算。
 
-最终原始样本、文件/结果摘要、CPU/挂载信息及 2,000 次配对 bootstrap 的 95% 区间见 [final JSON](performance-reports/2026-09-09-point-final.json)。[initial JSON](performance-reports/2026-09-09-point-initial.json) 保留首次诊断：强制 deferred 在小工作集热缓存上发生明显回退；该轮 eager 基线未含 memtable lookup，4 KiB 纯重复数据还会因扩展比限制回退 raw，不能用它证明最终压缩或回归门禁。最终基线已补齐原 point 的 memtable lookup/重复检查，payload 增加确定性 ID/commit 前缀，并以 encoded < decoded 的实测断言确认 adaptive 页确实压缩。
+最终原始样本、文件/结果摘要、CPU/挂载信息及 2,000 次配对 bootstrap 的 95% 区间见 final JSON（本地留存）。initial JSON（本地留存） 保留首次诊断：强制 deferred 在小工作集热缓存上发生明显回退；该轮 eager 基线未含 memtable lookup，4 KiB 纯重复数据还会因扩展比限制回退 raw，不能用它证明最终压缩或回归门禁。最终基线已补齐原 point 的 memtable lookup/重复检查，payload 增加确定性 ID/commit 前缀，并以 encoded < decoded 的实测断言确认 adaptive 页确实压缩。
 
 下面是 cache byte budget=1、16 个更新历史 source 的最终结果；累计读取为每个模式 3,840 次查询的应用 source bytes：
 
@@ -557,9 +557,9 @@ Raw Put 的 source bytes 减少约 88.1%，payload 物化从每次 16 行变为 
 
 ## Engine 逻辑对象文件权威读取诊断（ADR-0045）
 
-日期：2026-09-09。按提交独立 coverage 键后的原始报告：[engine-authority-final.json](performance-reports/2026-09-09-engine-authority-final.json)。首轮全局覆盖键报告仍保留为[早期诊断](performance-reports/2026-09-09-engine-authority.json)，其布局已被修正；不使用旧测试总数宣称覆盖了迁移前 tail flush 的崩溃窗口。本次 Resource 点查/搜索与 Claim 列表已接入文件快照，HTTP E2E 增加实际 point 增量与历史关闭区间断言；不改变上一节微基准当时尚未接入服务的证据边界。
+日期：2026-09-09。按提交独立 coverage 键后的原始报告：engine-authority-final.json（本地留存）。首轮全局覆盖键报告仍保留为早期诊断（本地留存），其布局已被修正；不使用旧测试总数宣称覆盖了迁移前 tail flush 的崩溃窗口。本次 Resource 点查/搜索与 Claim 列表已接入文件快照，HTTP E2E 增加实际 point 增量与历史关闭区间断言；不改变上一节微基准当时尚未接入服务的证据边界。
 
-环境为 x86-64、WSL2 `/dev/sdd1` ext4 持久工作路径，块设备标记 ROTA=1，但仍是 Virtual Disk。production profile，1000 Resource、每对象两版本、4 KiB 可重复属性；共 2000 次真实 Engine/WAL 提交。每种缓存/压缩配置执行 current 与 historical 各 30 个交替批次，每批 64 次点查，逐对象与旧内存历史查找对拍。读路径在同一进程运行、预热后计时，所有 physical read 增量为 0；环境非独占且有构建进程并发，数字是诊断基线，不是发布延迟门禁。
+环境为 x86-64、WSL2 `${TEST_BLOCK_DEVICE}` ext4 持久工作路径，块设备标记 ROTA=1，但仍是 Virtual Disk。production profile，1000 Resource、每对象两版本、4 KiB 可重复属性；共 2000 次真实 Engine/WAL 提交。每种缓存/压缩配置执行 current 与 historical 各 30 个交替批次，每批 64 次点查，逐对象与旧内存历史查找对拍。读路径在同一进程运行、预热后计时，所有 physical read 增量为 0；环境非独占且有构建进程并发，数字是诊断基线，不是发布延迟门禁。
 
 | 配置 | 当前文件 API P95 | 历史文件 API P95 | 原内存当前/历史 P95 | 1920 次当前/历史 source bytes |
 |---|---:|---:|---:|---:|
@@ -578,7 +578,7 @@ Raw Put 的 source bytes 减少约 88.1%，payload 物化从每次 16 行变为 
 
 ### 父预算列式读缓存复测（ADR-0068）
 
-日期：2026-09-11。原始报告：[parent-governed-read-cache.json](performance-reports/2026-09-11-parent-governed-read-cache.json)，SHA-256 `9e4132135a075ca50fb9639e2b11fd2694c84e769aa7b12d0078ec5dbe87e223`。production profile 在 `/dev/sdd1` ext4 持久路径运行相同 20 个 point 配置，每个配置 30 个交替批次 × 128 查询；x86-64、WSL2、设备报告 `ROTA=1` 且型号为 Virtual Disk。该环境没有 drop-cache，`/proc/self/io` 的物理读取增量为 0，不是物理 HDD 冷读认证。
+日期：2026-09-11。原始报告：parent-governed-read-cache.json（本地留存），SHA-256 `9e4132135a075ca50fb9639e2b11fd2694c84e769aa7b12d0078ec5dbe87e223`。production profile 在 `${TEST_BLOCK_DEVICE}` ext4 持久路径运行相同 20 个 point 配置，每个配置 30 个交替批次 × 128 查询；x86-64、WSL2、设备报告 `ROTA=1` 且型号为 Virtual Disk。该环境没有 drop-cache，`/proc/self/io` 的物理读取增量为 0，不是物理 HDD 冷读认证。
 
 每个 eager/planned reader 集合各用一个 512 MiB 父预算。64 MiB resident cache 可容纳时，1/4 source 的 128 B footprint 为 259,072/1,036,288 bytes，4 KiB 为 4,322,304/17,289,216 bytes，used 等于 peak 且均不越界；16 source 超过 64-group 门禁时 resident used/peak 都为 0，没有通过扩大 byte quota 绕过 group cap。1-byte cache 的 14 个 case 在计时后各执行 1,024 行完整 cursor；128 B/4 KiB 单 group transient peak 分别为 32,384/540,288 bytes，cursor drop 后 used 全部回到 0，Raw/adaptive 与 Delete 均通过完整结果摘要。
 
@@ -586,7 +586,7 @@ Raw Put 的 source bytes 减少约 88.1%，payload 物化从每次 16 行变为 
 
 ### Source buffer 与 lazy extent 父预算复测（ADR-0069）
 
-日期：2026-09-11。原始报告：[governed-source-lazy-memory.json](performance-reports/2026-09-11-governed-source-lazy-memory.json)，SHA-256 `d79702b0746f51eb325c089d1391c74e54f1f169dac6cd3b823619e1cfa9d7ee`。基准保持 production profile、20 个配置、每配置 30 个交替批次 × 128 点查；根目录与 `TMPDIR` 都位于 `/dev/sdd1` ext4 持久卷。设备报告 `ROTA=1`，但它是 WSL2 Virtual Disk；全部 case 的 `/proc/self/io` physical read 增量仍为 0，因此这里只是持久文件/热 OS 缓存验证，不是物理 HDD 冷读认证。
+日期：2026-09-11。原始报告：governed-source-lazy-memory.json（本地留存），SHA-256 `d79702b0746f51eb325c089d1391c74e54f1f169dac6cd3b823619e1cfa9d7ee`。基准保持 production profile、20 个配置、每配置 30 个交替批次 × 128 点查；根目录与 `TMPDIR` 都位于 `${TEST_BLOCK_DEVICE}` ext4 持久卷。设备报告 `ROTA=1`，但它是 WSL2 Virtual Disk；全部 case 的 `/proc/self/io` physical read 增量仍为 0，因此这里只是持久文件/热 OS 缓存验证，不是物理 HDD 冷读认证。
 
 20 个 planned case 的 source-buffer 峰值为 3,689/4,502/11,582/265,870 bytes，lazy decoded extent 峰值为 0/8,192/32,768 bytes，lazy decode scratch 峰值为 0/2,106/8,192/32,768 bytes；差异与压缩后的 metadata/block、payload 页和 Delete 零 payload 语义一致。三个域在每个 case 结束时 used 均为 0，拒绝总数均为 0；父池峰值 4,502～17,554,434 bytes，始终低于 512 MiB。16-source、4 KiB、1-byte cache 的 planned P50/P95/P99 分别为 Raw Put 43.1/52.0/61.4 µs、Raw Delete 40.4/49.7/59.1 µs、Adaptive Put 43.3/48.8/56.9 µs、Adaptive Delete 39.8/46.0/63.5 µs；相对同轮 eager 的配对改善区间分别为 56.32%～57.47%、58.69%～59.72%、62.14%～62.78%、63.40%～64.86%。
 
@@ -594,7 +594,7 @@ Raw Put 的 source bytes 减少约 88.1%，payload 物化从每次 16 行变为 
 
 ### 父预算 writer 与 group 发射 A/B（ADR-0070）
 
-日期：2026-09-11。两轮原始报告为被否决的纯 vectored [governed-streaming-writer-ab.json](performance-reports/2026-09-11-governed-streaming-writer-ab.json)（SHA-256 `0f5d2a52b43ea605114528f272260c1bc434d842e3a7badba6631078a485fc7a`）和最终 [governed-streaming-writer-hybrid-ab.json](performance-reports/2026-09-11-governed-streaming-writer-hybrid-ab.json)（SHA-256 `c830ca9cf949e76e7978379ef25aba5e4fda9b8cacbcfc96fbf6c7a137685a5e`）。production profile，根目录与 `TMPDIR` 均为 `/dev/sdd1` ext4；1,024 行 × 4 KiB、filter on，Raw/adaptive × 可压缩/随机各 30 对交替样本。计时包括列/页/filter 编码、CRC、文件发射和 `sync_all`，每个输出与旧完整 block 逐字节同摘要。
+日期：2026-09-11。两轮原始报告为被否决的纯 vectored governed-streaming-writer-ab.json（本地留存）（SHA-256 `0f5d2a52b43ea605114528f272260c1bc434d842e3a7badba6631078a485fc7a`）和最终 governed-streaming-writer-hybrid-ab.json（本地留存）（SHA-256 `c830ca9cf949e76e7978379ef25aba5e4fda9b8cacbcfc96fbf6c7a137685a5e`）。production profile，根目录与 `TMPDIR` 均为 `${TEST_BLOCK_DEVICE}` ext4；1,024 行 × 4 KiB、filter on，Raw/adaptive × 可压缩/随机各 30 对交替样本。计时包括列/页/filter 编码、CRC、文件发射和 `sync_all`，每个输出与旧完整 block 逐字节同摘要。
 
 纯 vectored 在 65,354-byte 高压缩 group 上配对均值回归 38.2%，95% 区间 +12.7%～+64.9%，所以没有采用。最终策略对 ≤128 KiB group 有界合并，对 4,248,906-byte group 使用 vectored：三个大块 case 配对均值为 -3.5%/+0.3%/-2.4%，95% 区间均跨 0；小块为 -8.0%，区间 -19.1%～+1.8%。每种模式每 case 的 30 次总写调用相同，大块 physical write bytes 均为 127,549,440，小块均为 1,966,080。大块删除 4,248,906-byte 完整副本，小块额外 owner 不超过 128 KiB。
 
@@ -602,7 +602,7 @@ Raw Put 的 source bytes 减少约 88.1%，payload 物化从每次 16 行变为 
 
 ### Storage 不可变发布治理 A/B（ADR-0071）
 
-日期：2026-09-11。原始报告：[storage-publication-governor-ab.json](performance-reports/2026-09-11-storage-publication-governor-ab.json)，SHA-256 `d831ef3e190f7183d65d2fb79486a3c7f9f77cde093d2a4cc3793366d1fdd3e3`，绑定提交 `a269fb1`。production profile，根目录与 `TMPDIR` 均在 `/dev/sdd1` ext4；每个大小 30 对交替 raw/governed 样本。两侧使用相同 bytes，以及相同 preflight/create/write/readback/file sync/no-replace link/unlink/directory sync 顺序。
+日期：2026-09-11。原始报告：storage-publication-governor-ab.json（本地留存），SHA-256 `d831ef3e190f7183d65d2fb79486a3c7f9f77cde093d2a4cc3793366d1fdd3e3`，绑定提交 `a269fb1`。production profile，根目录与 `TMPDIR` 均在 `${TEST_BLOCK_DEVICE}` ext4；每个大小 30 对交替 raw/governed 样本。两侧使用相同 bytes，以及相同 preflight/create/write/readback/file sync/no-replace link/unlink/directory sync 顺序。
 
 4 KiB 的 raw/governed P50 为 33.618/33.604 ms，P95 为 51.030/53.438 ms，配对均值 +0.02%，95% CI -7.41%～+10.03%；1 MiB P50 为 56.758/57.907 ms，P95 为 108.494/116.731 ms，配对均值 +12.95%，95% CI -8.11%～+40.60%。两侧每 case 的进程 read/write call 和 physical write bytes 完全一致；两个区间均跨零，未证明稳定收益或回归。1 MiB 区间较宽，必须在独占目标盘继续复测。
 
@@ -610,7 +610,7 @@ Raw Put 的 source bytes 减少约 88.1%，payload 物化从每次 16 行变为 
 
 ### Storage 元数据量子 A/B（ADR-0072）
 
-日期：2026-09-11。原始报告：[storage-metadata-governor-ab.json](performance-reports/2026-09-11-storage-metadata-governor-ab.json)，SHA-256 `e205d1e9e82c85ba9e85af11b5a9d4f1b9ea61bbd8bf32f3ae3fe8d0efca3ca8`，绑定实现提交 `e1d6620`。production profile，根目录和 `TMPDIR` 均在 `/dev/sdd1` ext4；0/64/4,096 entries 各 30 对交替 raw/governed warm scan。计时包含目录打开、迭代及 name/path/file-type 捕获，两臂逐次对拍。
+日期：2026-09-11。原始报告：storage-metadata-governor-ab.json（本地留存），SHA-256 `e205d1e9e82c85ba9e85af11b5a9d4f1b9ea61bbd8bf32f3ae3fe8d0efca3ca8`，绑定实现提交 `e1d6620`。production profile，根目录和 `TMPDIR` 均在 `${TEST_BLOCK_DEVICE}` ext4；0/64/4,096 entries 各 30 对交替 raw/governed warm scan。计时包含目录打开、迭代及 name/path/file-type 捕获，两臂逐次对拍。
 
 | 条目 | raw / governed P50 | raw / governed P95 | 配对均值变化与 95% 区间 |
 |---:|---:|---:|---:|
@@ -622,7 +622,7 @@ Raw Put 的 source bytes 减少约 88.1%，payload 物化从每次 16 行变为 
 
 ### Storage 流式目录内存 A/B（ADR-0073）
 
-日期：2026-09-11。原始报告：[storage-directory-stream-memory-ab.json](performance-reports/2026-09-11-storage-directory-stream-memory-ab.json)，SHA-256 `6028cbd0fe94e3182aabfa7b392938baa59e636922d8622cf2a0b73d2030f6ba`，绑定实现提交 `af0d8e9`。production profile，持久 `/dev/sdd1` ext4，0/64/4,096 个实际条目各 30 对交替 governed collect/stream warm scan；两臂都使用 100,000-entry limit、64-entry quantum 和相同顺序无关摘要。
+日期：2026-09-11。原始报告：storage-directory-stream-memory-ab.json（本地留存），SHA-256 `6028cbd0fe94e3182aabfa7b392938baa59e636922d8622cf2a0b73d2030f6ba`，绑定实现提交 `af0d8e9`。production profile，持久 `${TEST_BLOCK_DEVICE}` ext4，0/64/4,096 个实际条目各 30 对交替 governed collect/stream warm scan；两臂都使用 100,000-entry limit、64-entry quantum 和相同顺序无关摘要。
 
 | 条目 | collect / stream P50 | collect / stream P95 | stream 配对均值变化与 95% 区间 | collect / stream peak reservation |
 |---:|---:|---:|---:|---:|
@@ -634,7 +634,7 @@ Raw Put 的 source bytes 减少约 88.1%，payload 物化从每次 16 行变为 
 
 ### Storage 操作级容量清单 A/B（ADR-0074）
 
-日期：2026-09-11。原始报告：[storage-operation-capacity-inventory-ab.json](performance-reports/2026-09-11-storage-operation-capacity-inventory-ab.json)，SHA-256 `eaad5e023dc9d16cd0ddbd68a3932ef663c6293337aea846f6c57e2089c60232`，绑定实现提交 `8c84028`。production profile，持久 `/dev/sdd1` ext4；0/64/4,096 个初始受管文件、1/16/128 次输出准入各 30 对交替 warm 样本。两臂创建相同零字节受管输出并核对最终 entry 数；清理和目录 sync 不在计时范围。
+日期：2026-09-11。原始报告：storage-operation-capacity-inventory-ab.json（本地留存），SHA-256 `eaad5e023dc9d16cd0ddbd68a3932ef663c6293337aea846f6c57e2089c60232`，绑定实现提交 `8c84028`。production profile，持久 `${TEST_BLOCK_DEVICE}` ext4；0/64/4,096 个初始受管文件、1/16/128 次输出准入各 30 对交替 warm 样本。两臂创建相同零字节受管输出并核对最终 entry 数；清理和目录 sync 不在计时范围。
 
 | 初始条目 / 准入 | repeated / inventory P50 | inventory 配对均值变化与 95% 区间 | repeated / inventory scan |
 |---:|---:|---:|---:|
@@ -651,7 +651,7 @@ Raw Put 的 source bytes 减少约 88.1%，payload 物化从每次 16 行变为 
 
 ### Storage 有界批量点查 A/B（ADR-0075）
 
-日期：2026-09-11。原始报告：[storage-point-batch-ab.json](performance-reports/2026-09-11-storage-point-batch-ab.json)，SHA-256 `540b197500392f8b318d7f8ce73c54b03580b24a97cd44bf97f08592dfc32c71`，绑定完整实现提交 `090ba02110c3642ab58cb126302060912ce79b2d`。production profile、持久 `/dev/sdd1` ext4、4,096 × 512 B、2,048-row group、32 KiB page、1 MiB extent、decoded cache 1 B；每个 case 30 对交替 repeated `get_row` / `get_rows`，逐轮对拍完整结果。
+日期：2026-09-11。原始报告：storage-point-batch-ab.json（本地留存），SHA-256 `540b197500392f8b318d7f8ce73c54b03580b24a97cd44bf97f08592dfc32c71`，绑定完整实现提交 `090ba02110c3642ab58cb126302060912ce79b2d`。production profile、持久 `${TEST_BLOCK_DEVICE}` ext4、4,096 × 512 B、2,048-row group、32 KiB page、1 MiB extent、decoded cache 1 B；每个 case 30 对交替 repeated `get_row` / `get_rows`，逐轮对拍完整结果。
 
 | 分布 / ID | repeated / batch P50 | batch 配对均值变化与 95% 区间 | repeated / batch metadata calls | repeated / batch page calls |
 |---:|---:|---:|---:|---:|
@@ -667,7 +667,7 @@ Raw Put 的 source bytes 减少约 88.1%，payload 物化从每次 16 行变为 
 
 ### 可选 LZ4 页 codec 对照（ADR-0078）
 
-日期：2026-09-11。完整原始报告、环境、正确性与复现见 [LZ4 验证记录](LZ4_CODEC_VERIFICATION.md)。production profile 在 `/dev/sdd1` ext4 的 fresh file 上执行 16/32/64 KiB × repeated/mixed/random × Raw/LZ4/Zstandard，每策略 30 个轮换样本；写范围包含完整 group encode/CRC/write/`sync_all`，读范围为立即重开后的权威 decode/CRC。
+日期：2026-09-11。完整原始报告、环境、正确性与复现见 [LZ4 验证记录](LZ4_CODEC_VERIFICATION.md)。production profile 在 `${TEST_BLOCK_DEVICE}` ext4 的 fresh file 上执行 16/32/64 KiB × repeated/mixed/random × Raw/LZ4/Zstandard，每策略 30 个轮换样本；写范围包含完整 group encode/CRC/write/`sync_all`，读范围为立即重开后的权威 decode/CRC。
 
 repeated 的 2.12 MB Raw group 使用 LZ4 后为 46,137/38,329/34,361 B；write+sync 相对 Raw 配对均值改善 49.98%/46.36%/46.69%，warm reopen/decode 改善 40.93%/44.61%/37.72%，全部区间上界小于零。Zstandard 文件更小，64 KiB 的整体写/读也更优；CPU-only 对照显示 LZ4 主要在 16/32 KiB encode 较快，decode 并非更快。mixed/random 被 adaptive prescreen 拒绝并生成逐 byte Raw，LZ4 的时间区间跨零。
 
@@ -679,11 +679,11 @@ repeated 的 2.12 MB Raw group 使用 LZ4 后为 46,137/38,329/34,361 B；write+
 
 完整 512 × 4 KiB writer CPU 路径包含 probe、选择的 codec、所有 authority/payload/page/group CRC 和 immutable parts 构造。随机页的 LZ4/Zstandard 六项均保持 Raw 且 codec calls=0，均值变化为 -0.07%～+3.37%，95% 上界最高 +4.92%，通过均值≤5%、上界≤10%的硬门禁。首个 1 KiB anchor-table 原型曾产生约 +23.9% 均值回归，已被相同门禁拒绝并改为无表算法。
 
-持久 `/dev/sdd1` ext4 的 fresh-file/`sync_all`/立即重开对照显示：period=251 的 2.12 MB 旧 Raw group 使用新策略后为 32,409～70,073 B，减少 96.7%～98.5%；mixed 为 1,247,284～1,791,328 B，减少 15.7%～41.2%；random 文件、摘要和写入量逐 byte 相同。结构化页新增真实 codec 工作，且共享虚拟盘计时抖动明显，所以不声称 write latency 全面改善；physical read bytes 全为零，也不构成物理 HDD cold-read 或原生 ARM64 认证。Raw 继续为默认。
+持久 `${TEST_BLOCK_DEVICE}` ext4 的 fresh-file/`sync_all`/立即重开对照显示：period=251 的 2.12 MB 旧 Raw group 使用新策略后为 32,409～70,073 B，减少 96.7%～98.5%；mixed 为 1,247,284～1,791,328 B，减少 15.7%～41.2%；random 文件、摘要和写入量逐 byte 相同。结构化页新增真实 codec 工作，且共享虚拟盘计时抖动明显，所以不声称 write latency 全面改善；physical read bytes 全为零，也不构成物理 HDD cold-read 或原生 ARM64 认证。Raw 继续为默认。
 
 ### 分页全文Projection偏斜与并发容量门禁（ADR-0096）
 
-日期：2026-09-13。原始报告：[paged-fulltext-projection-adversarial.json](performance-reports/2026-09-13-paged-fulltext-projection-adversarial.json)，SHA-256 `e0450c08cfbd568eaa8a5c21e0a10b46a4396c885f3f8be81544af19d6f6869a`，绑定clean-tree实现提交`b52be9a76d6b625e881fc7d318c6c72f944bf884`。production profile在`/dev-data`持久ext4运行四类各20,000文档，另运行共享设备governor的双10,000文档并发构建。
+日期：2026-09-13。原始报告：paged-fulltext-projection-adversarial.json（本地留存），SHA-256 `e0450c08cfbd568eaa8a5c21e0a10b46a4396c885f3f8be81544af19d6f6869a`，绑定clean-tree实现提交`b52be9a76d6b625e881fc7d318c6c72f944bf884`。production profile在`${PERSISTENT_DIR}`持久ext4运行四类各20,000文档，另运行共享设备governor的双10,000文档并发构建。
 
 | 输入 | Projection计划workspace | 实际workspace峰值 | 计划/实际 | artifact | build |
 |---|---:|---:|---:|---:|---:|
@@ -698,7 +698,7 @@ multilingual的141.76倍表明当前以token数代替distinct term数推导目�
 
 ### 分页全文有界Distinct-Term容量复测（ADR-0097）
 
-日期：2026-09-13。原始报告：[paged-fulltext-distinct-projection-adversarial.json](performance-reports/2026-09-13-paged-fulltext-distinct-projection-adversarial.json)，SHA-256 `0170a2c723973be3d40ed5fa5a1b18a4349281645d47de7cd8fcf8dc7f8cd623`，绑定clean-tree实现提交`96fa778`。规模、输入、production profile和持久路径与ADR-0096完全相同，shape/projection pass仍排除在build计时之外。
+日期：2026-09-13。原始报告：paged-fulltext-distinct-projection-adversarial.json（本地留存），SHA-256 `0170a2c723973be3d40ed5fa5a1b18a4349281645d47de7cd8fcf8dc7f8cd623`，绑定clean-tree实现提交`96fa778`。规模、输入、production profile和持久路径与ADR-0096完全相同，shape/projection pass仍排除在build计时之外。
 
 | 输入 | 原计划 | Distinct计划 | 降幅 | 实际峰值 | 新计划/实际 |
 |---|---:|---:|---:|---:|---:|
@@ -713,7 +713,7 @@ multilingual的141.76倍表明当前以token数代替distinct term数推导目�
 
 ### 分页全文Projection Run内存整形复测（ADR-0098）
 
-日期：2026-09-13。原始报告：[paged-fulltext-run-memory-adversarial.json](performance-reports/2026-09-13-paged-fulltext-run-memory-adversarial.json)，SHA-256 `aa9c7567c6d596e31745b8c4795662819532d12cdba4c669ff4ebb44d1641690`，绑定clean-tree实现提交`259d712`。规模、输入、production profile和持久路径与ADR-0097相同。
+日期：2026-09-13。原始报告：paged-fulltext-run-memory-adversarial.json（本地留存），SHA-256 `aa9c7567c6d596e31745b8c4795662819532d12cdba4c669ff4ebb44d1641690`，绑定clean-tree实现提交`259d712`。规模、输入、production profile和持久路径与ADR-0097相同。
 
 | 输入 | 原run内存 | 新run内存 | 原workspace计划 | 新workspace计划 | 变化 | 新计划/实际 |
 |---|---:|---:|---:|---:|---:|---:|
@@ -728,11 +728,11 @@ multilingual的141.76倍表明当前以token数代替distinct term数推导目�
 
 Provider现公开总构建及plan复核、source spill、source merge、目录布局、目录merge、final发射/复核/回收六个墙钟账本。计量只发生在阶段边界，明确排除Runtime准入、Store容量/Manifest/fsync/rename及Engine Catalog提交；因此不得把Provider总时间解释为端到端发布延迟。真实多run健康和故障矩阵已关闭计数、阶段归因、unwind语义与Engine透传功能门禁。
 
-首轮clean-tree报告在`/dev/sdd1`上的持久虚拟ext4执行1,000文档真实多run构建30对，绑定`d084131`。60次的watermark、verification、receipt、workspace读写调用/字节和三文件摘要完全相同。CPU ticks的enabled相对disabled均值为-0.026%、95%区间[-0.948%, 0.897%]，P95同为49 ticks；wall P50分别为615.97/622.54 ms，但enabled一次6.306 s非CPU长尾把P95推至777.56 ms，对disabled的698.06 ms回归11.39%，配对wall区间上界95.12%。因此1%组合门禁明确失败，不删除长尾、不把CPU通过冒充总体通过。
+首轮clean-tree报告在`${TEST_BLOCK_DEVICE}`上的持久虚拟ext4执行1,000文档真实多run构建30对，绑定`d084131`。60次的watermark、verification、receipt、workspace读写调用/字节和三文件摘要完全相同。CPU ticks的enabled相对disabled均值为-0.026%、95%区间[-0.948%, 0.897%]，P95同为49 ticks；wall P50分别为615.97/622.54 ms，但enabled一次6.306 s非CPU长尾把P95推至777.56 ms，对disabled的698.06 ms回归11.39%，配对wall区间上界95.12%。因此1%组合门禁明确失败，不删除长尾、不把CPU通过冒充总体通过。
 
-原始证据见[阶段指标消融报告](performance-reports/2026-09-13-paged-fulltext-build-metrics-ablation.json)，SHA-256为`c058e66bbf1624c722d2916b9b1e40d72571e14770c3167a709fbd514517bd5d`。下一轮先让报告保留每个enabled样本的六阶段分布，再在独占runner/指定物理介质用相同门槛复测；当前结果不声明计量wall开销达标，也不据此启用压缩、自定义SIMD、Direct I/O或`io_uring`，原生x86-64/ARM64验证仍需分别完成。
+原始证据见阶段指标消融报告（本地留存），SHA-256为`c058e66bbf1624c722d2916b9b1e40d72571e14770c3167a709fbd514517bd5d`。下一轮先让报告保留每个enabled样本的六阶段分布，再在独占runner/指定物理介质用相同门槛复测；当前结果不声明计量wall开销达标，也不据此启用压缩、自定义SIMD、Direct I/O或`io_uring`，原生x86-64/ARM64验证仍需分别完成。
 
-第二轮逐样本阶段报告绑定`786a03d`。CPU均值回归0.153%、95%区间[-0.553%, 0.850%]且P95同为49 ticks，再次通过CPU单项；wall P50 enabled/disabled为613.90/617.82 ms，但P95为721.60/651.57 ms（+10.75%），配对区间上界4.28%，组合门禁仍失败。最大806.30 ms样本中Provider total为765.26 ms，`final_emit_verify_retire`为366.54 ms；721.60 ms样本中Provider total仅602.18 ms，分别定位到final耐久写区间和Provider外Store/Manifest发布区间，CPU没有相应增长。原始证据见[逐阶段指标消融报告](performance-reports/2026-09-13-paged-fulltext-build-metrics-stage-ablation.json)，SHA-256为`2d085177b6e669781473baec9f4fd60fed50da29dff4203285e3c305f2ebc344`。
+第二轮逐样本阶段报告绑定`786a03d`。CPU均值回归0.153%、95%区间[-0.553%, 0.850%]且P95同为49 ticks，再次通过CPU单项；wall P50 enabled/disabled为613.90/617.82 ms，但P95为721.60/651.57 ms（+10.75%），配对区间上界4.28%，组合门禁仍失败。最大806.30 ms样本中Provider total为765.26 ms，`final_emit_verify_retire`为366.54 ms；721.60 ms样本中Provider total仅602.18 ms，分别定位到final耐久写区间和Provider外Store/Manifest发布区间，CPU没有相应增长。原始证据见逐阶段指标消融报告（本地留存），SHA-256为`2d085177b6e669781473baec9f4fd60fed50da29dff4203285e3c305f2ebc344`。
 
 两轮都不得删除I/O长尾或放宽1%阈值。当前裁决是保留阶段指标用于诊断，wall开销在该非独占虚拟盘上未获认证；下一次有效复测必须使用独占runner及指定物理介质，仍采用相同30对、相同durability和完整制品/I/O身份门禁。
 
@@ -742,7 +742,7 @@ Provider现公开总构建及plan复核、source spill、source merge、目录�
 
 CPU区间上界0.654%通过，但100 Hz经验P95从47变为48 ticks（+2.13%），粗粒度CPU组合项失败。wall P50 enabled/disabled为606.74/577.73 ms，P95为655.48/654.18 ms（+0.20%）通过，但配对区间上界5.05%失败。enabled device-service P50/P95为158.40/212.73 ms，disabled为140.37/213.29 ms；最大enabled wall 658.84 ms样本的service为212.73 ms。本轮没有极端I/O长尾，说明共享虚拟盘多轮尾部分布不稳定，不能挑选某一轮替计量实现背书。
 
-原始证据见[耐久I/O归因报告](performance-reports/2026-09-13-paged-fulltext-build-io-attribution.json)，SHA-256为`0d99f6ca8b43fa41a02bbba8961a9891239c7254ecf192ed1898a5aca726ce8b`。虚拟盘不能解释设备/宿主抖动，故不据此调整codec、添加SIMD、Direct I/O或`io_uring`；CPU复测应改用安全schedstat纳秒，wall则必须在独占runner的指定物理HDD/NVMe分别执行相同门禁，并保持同步fallback与双原生架构格式一致。
+原始证据见耐久I/O归因报告（本地留存），SHA-256为`0d99f6ca8b43fa41a02bbba8961a9891239c7254ecf192ed1898a5aca726ce8b`。虚拟盘不能解释设备/宿主抖动，故不据此调整codec、添加SIMD、Direct I/O或`io_uring`；CPU复测应改用安全schedstat纳秒，wall则必须在独占runner的指定物理HDD/NVMe分别执行相同门禁，并保持同步fallback与双原生架构格式一致。
 
 ### Linux构建线程CPU纳秒复测（ADR-0102）
 
@@ -750,13 +750,13 @@ v2基准用`/proc/thread-self/schedstat` execution纳秒替代100 Hz进程ticks�
 
 wall P50 enabled/disabled为619.09/605.71 ms，P95为841.13/702.42 ms（+19.75%），区间上界45.49%。最大3.564 s enabled样本的device service为3.125 s、final为3.132 s；同期schedstat execution为476.29 ms、run delay仅4.30 ms且governor wait为0。所有制品、receipt、workspace及1,941 data/35 metadata/105,558,123 bytes I/O身份仍逐次相同，故该长尾属于permit内耐久I/O service，不是CPU执行或排队等待。
 
-原始证据见[schedstat阶段指标消融报告](performance-reports/2026-09-13-paged-fulltext-build-metrics-schedstat-ablation.json)，SHA-256为`39fc0d77255a7f1f19a29a6f0f3e133acabeeb3e6ff3bcdcd3e364466fb082bc`。当前共享虚拟盘既未通过CPU也未通过wall 1%门禁；不筛除样本、不放宽阈值，后续只在独占指定物理介质和固定电源/频率策略下复测。
+原始证据见schedstat阶段指标消融报告（本地留存），SHA-256为`39fc0d77255a7f1f19a29a6f0f3e133acabeeb3e6ff3bcdcd3e364466fb082bc`。当前共享虚拟盘既未通过CPU也未通过wall 1%门禁；不筛除样本、不放宽阈值，后续只在独占指定物理介质和固定电源/频率策略下复测。
 
 ### 连续复制Raw本地spool持久盘烟测（ADR-0210）
 
-日期：2026-09-16。原始报告：[replication-local-raw-spool.json](performance-reports/2026-09-16-replication-local-raw-spool.json)，
+日期：2026-09-16。原始报告：replication-local-raw-spool.json（本地留存），
 SHA-256 `90a0ece4fcb0ceea043662176cdae57252354879eb837e9bbc5565a0972cd9c6`，绑定实现提交
-`ace9c652325b5b4bbfc928000569e49564fa744d`。production profile在持久`/dev/sdd1` ext4执行3个64 MiB包，
+`ace9c652325b5b4bbfc928000569e49564fa744d`。production profile在持久`${TEST_BLOCK_DEVICE}` ext4执行3个64 MiB包，
 每包1,024×64 KiB页。耐久发布样本为667.42/584.14/570.82 ms，中位109.56 MiB/s；紧接的完整校验为
 19.06/18.99/18.68 ms，中位3,371.05 MiB/s。
 
@@ -767,7 +767,7 @@ rename和父目录sync。校验读取发生在刚写后的warm cache；设备是
 
 ## Format 1.3 六文件规模门禁 smoke
 
-日期：2026-09-28。原始报告：[format-1.3 scale smoke](performance-reports/2026-09-28-format-1-3-scale-smoke.json)，
+日期：2026-09-28。原始报告：format-1.3 scale smoke（本地留存），
 SHA-256 `4e76d1972f5b1da314ef270daad92bbd550900073ee161d421da860e0a6b1cfe`，绑定clean-tree提交`473911d`。
 2,000×64、4 partitions、256训练样本、2 iterations的构建耗时2.466 s，生成815,053 B六文件；build/query独立
 子进程RSS增长分别为2.43/2.44 MiB，FullArtifact打开36.59 ms，5次自命中查询P50/P95为18.91/18.98 ms。
@@ -779,10 +779,10 @@ Virtual Disk、cache未控制、物理读sector为0、主机非独占，且规�
 
 ## MCP production进程 RSS 与 stdio曲线
 
-日期：2026-09-30。原始报告：[mcp-process-rss-stdio.json](performance-reports/2026-09-30-mcp-process-rss-stdio.json)，
+日期：2026-09-30。原始报告：mcp-process-rss-stdio.json（本地留存），
 SHA-256 `5240bb0ec7555faec04bca07f13725b1e73e4005d653c8af757d42741bb731bc`，绑定干净实现提交
 `2dc853dcba3ffa638ad245bd89d42ac16e8aae2d`。production profile分别启动30个全新进程；每次负载前采样独立idle
-`VmRSS/VmHWM`，运行中轮询RSS、fault、CPU tick和process I/O，stdout/stderr写入持久`/dev/sdd1` ext4后完整解析。
+`VmRSS/VmHWM`，运行中轮询RSS、fault、CPU tick和process I/O，stdout/stderr写入持久`${TEST_BLOCK_DEVICE}` ext4后完整解析。
 
 | 场景 | 每进程请求 | 输入 | wall P50/P95 | 中位吞吐 | RSS增长P50/P95/Max | 最大VmHWM |
 |---|---:|---:|---:|---:|---:|---:|
@@ -800,9 +800,9 @@ fuzz和原生ARM64仍单列为发布门禁。
 ## 长稳Authority双槽加速消融
 
 日期：2026-10-01。原始报告：
-[soak authority accelerator](performance-reports/2026-10-01-soak-authority-accelerator-x86-64-persistent-ext4.json)，
+soak authority accelerator（本地留存），
 SHA-256 `9d2808898a9c39acfbf8c058373cbf0723d979d58d8d9ea5b8064131998e3ffd`，绑定实现提交`dfc56c4`。
-production profile在`/dev-data`持久ext4创建128个13,312字节event并执行30对交替样本；每次加速与全扫输出完全相同。
+production profile在`${PERSISTENT_DIR}`持久ext4创建128个13,312字节event并执行30对交替样本；每次加速与全扫输出完全相同。
 
 快速重开P50/P95为65.2/112.0 µs，完整inspect为3.534/6.042 ms；运行期aggregate为1.4/1.8 µs，完整扫描
 oracle为3.489/3.536 ms。P50分别加速约54.2×和2,492×，中位read syscall分别从266降至16、从260降至4。

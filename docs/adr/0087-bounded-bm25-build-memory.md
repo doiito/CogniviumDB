@@ -79,7 +79,7 @@ min(input_bytes, configured_max_tokens)
 
 100k Memory短文本在默认`index_provider_memory_hard_bytes=2 GiB`和默认4 GiB父池中完成persistent BM25 build/publish/open；报告保留声明peak/retained、实际used/peak、artifact bytes、process I/O和30对查询样本。相对ADR-0086的32 GiB准入报告，artifact digest与查询oracle必须一致，构建时间不回退超过10%，选择性查询继续满足P95至少5倍且authority复核不超过20%。
 
-测试根与报告必须在`/dev-data`等非tmpfs持久文件系统。查询仍是resident路径；physical read为零不得称为HDD cold-read收益。物理HDD需另测cold/warm build/open、并发query、checkpoint/backup干扰。x86-64与原生ARM64运行相同format、Clippy、全量测试、production build、CRC策略、SDK/ABI和E2E；cross compile不关闭原生门禁。
+测试根与报告必须在`${PERSISTENT_DIR}`等非tmpfs持久文件系统。查询仍是resident路径；physical read为零不得称为HDD cold-read收益。物理HDD需另测cold/warm build/open、并发query、checkpoint/backup干扰。x86-64与原生ARM64运行相同format、Clippy、全量测试、production build、CRC策略、SDK/ABI和E2E；cross compile不关闭原生门禁。
 
 不为本改动启用手写SIMD、`io_uring`、Direct I/O或新压缩。它们不解决堆对象同时存活问题，且没有相同字节、故障和双架构目标介质证据。
 

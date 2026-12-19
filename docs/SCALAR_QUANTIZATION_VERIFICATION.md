@@ -28,7 +28,7 @@ FP16/BF16 使用明确的小端位模式和 round-to-nearest-ties-to-even；FP16
 
 ## 本机 production profile
 
-原始报告：[2026-09-25-scalar-quantizers.json](performance-reports/2026-09-25-scalar-quantizers.json)
+原始报告：2026-09-25-scalar-quantizers.json（本地留存）
 SHA-256：`f3462782d2d1f3d2a501dcd630d84a8ef753b7597360e0d86b2dc74f1c64cdfb`
 
 配置为 x86-64 production profile、4,096 个 128 维确定性合成向量、30 样本、8 个查询的 Recall@10。原始 FP32 payload 为 2,097,152 bytes：

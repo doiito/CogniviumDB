@@ -244,7 +244,7 @@ PLAN/SOURCE相加；所有加法、乘法和usize转换都checked并有精确少
 4. 最终完整验证、语义验证端口和不可变发布；
 5. 严格HTTP Manifest/sidecar/range路由与客户端，覆盖短/超body、重复头、redirect、timeout和代际漂移；
 6. 真实服务E2E覆盖0/1/10/100%差异、重启、旧代lease、readiness、backup/restore；
-7. `/dev-data`持久卷功能验证；独占物理HDD执行1/4/16 MiB leaf、cold/warm和前台干扰至少30对；
+7. `${PERSISTENT_DIR}`持久卷功能验证；独占物理HDD执行1/4/16 MiB leaf、cold/warm和前台干扰至少30对；
 8. 原生x86-64与ARM64分别生产、消费、修复并逐字节比较合同、ledger、Manifest和结果。
 
 任一步只要缺少CURRENT不变、父资源归零、CURRENT旧或完整新二选一、跨架构规范字节或最终语义证明，就

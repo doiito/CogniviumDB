@@ -148,6 +148,6 @@ fail closed、对齐缓冲计入预算，并在相同物理介质与缓存条件
 CRC、digest、next offset、fence、codec bomb 与所有 checked arithmetic。集成门禁覆盖规划/写入两遍来源漂移、final
 readback 损坏、失败不发布和 restart。
 
-非功能测试只能在持久 `/dev-data` 或明确记录的真实 HDD 上运行；`/tmp`、tmpfs 和热缓存结果不得标为 HDD 证据。报告同时
+非功能测试只能在持久 `${PERSISTENT_DIR}` 或明确记录的真实 HDD 上运行；`/tmp`、tmpfs 和热缓存结果不得标为 HDD 证据。报告同时
 记录 backend read 次数、页数、extent 数/字节、压缩率、CRC/codec backend、wall/CPU/RSS 和尾延迟。x86_64、ARM64
 原生 runner 都必须执行 portable/auto CRC、三 codec golden、全文件 scrub 和范围读取。

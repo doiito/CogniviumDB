@@ -126,7 +126,7 @@ engine/authority/
 - migration：record-only Base、Run、WAL tail、pack+tail、epoch-1 库、多 run/fan-in、重复相等、冲突、截断、损坏、ENOSPC、panic 与每个发布退出点；
 - query：清空对应 Engine 集合后 point、历史、Evidence join、EvidenceBundle、Cypher/GraphRAG/index candidate 结果与迁移前 oracle 一致；tenant/snapshot/双时态/状态/ACL 失败关闭；
 - memory：数据量超过 process retained limit 仍可 open/migrate/query；每项 allocation 少 1 byte 时前置拒绝，drop 后父子 used 归零；
-- 非功能：`/dev-data` 持久盘先做功能与 warm 回归；指定物理 HDD 做 cold/warm、30 对、查询+摄取+compaction/backup 干扰、P50/P95/P99、physical bytes、queue wait/service、CPU、RSS/cgroup peak 和恢复 RTO；
+- 非功能：`${PERSISTENT_DIR}` 持久盘先做功能与 warm 回归；指定物理 HDD 做 cold/warm、30 对、查询+摄取+compaction/backup 干扰、P50/P95/P99、physical bytes、queue wait/service、CPU、RSS/cgroup peak 和恢复 RTO；
 - x86-64 与 ARM64 在同一提交执行 correctness、portable/auto CRC、Raw/Zstandard/LZ4、故障、HTTP E2E、迁移与双向 backup/restore。任一原生架构缺席均不得认证完成。
 
 ## 不采用的方案

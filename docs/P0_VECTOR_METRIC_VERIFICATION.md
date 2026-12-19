@@ -33,9 +33,9 @@ metric tag 与 external-run v1.2 header 绑定新语义。未知 tag、非单位
 
 ## 持久盘 production smoke
 
-最终原始报告：[2026-09-25-p0-vector-metrics-optimized.json](performance-reports/2026-09-25-p0-vector-metrics-optimized.json)，
+最终原始报告：2026-09-25-p0-vector-metrics-optimized.json（本地留存），
 SHA-256 `049c6b2107337e60a873fa221b5b1952c0f335d4a96ac0a84799e7ea3142a687`。production profile，3,000 个
-128 维向量，每个 metric 30 次完整 tenant warm scan；数据和报告都位于 `/dev-data` 的持久 ext 文件系统，未使用
+128 维向量，每个 metric 30 次完整 tenant warm scan；数据和报告都位于 `${PERSISTENT_DIR}` 的持久 ext 文件系统，未使用
 `/tmp`、tmpfs 或 ramfs。每次扫描读取约 1.624 MiB verified range，read amplification 约 1.00004。
 
 | metric | normalization | P50 | P95 |
@@ -49,7 +49,7 @@ SHA-256 `049c6b2107337e60a873fa221b5b1952c0f335d4a96ac0a84799e7ea3142a687`。pro
 | Lorentz | none | 1.753 ms | 2.747 ms |
 
 专用页扫描前的诊断报告
-[2026-09-25-p0-vector-metrics.json](performance-reports/2026-09-25-p0-vector-metrics.json)记录 L2-square/Inner Product
+2026-09-25-p0-vector-metrics.json（本地留存）记录 L2-square/Inner Product
 P50 为 1.381/1.512 ms；移除无关统计量后分别为 1.007/0.918 ms。两轮不是交错配对样本，只作为实现选择的诊断证据，
 不作为稳定收益承诺。
 

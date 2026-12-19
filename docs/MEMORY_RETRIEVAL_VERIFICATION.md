@@ -2,7 +2,7 @@
 
 - 日期：2026-09-12
 - 设计：[ADR-0086](adr/0086-versioned-memory-retrieval-indexes.md)
-- 本地平台：Linux x86-64；源码、构建、测试与 E2E 临时根均位于 `/dev-data`
+- 本地平台：Linux x86-64；源码、构建、测试与 E2E 临时根均位于 `${PERSISTENT_DIR}`
 - 状态：功能纵向切片完成；目标介质性能与本提交原生 ARM64 证据开放
 
 ## 已实现边界
@@ -23,7 +23,7 @@ Memory wire 兼容追加可选 `event_time`，并新增固定 snapshot/effective
 - Memory 定向测试 21 项，包含历史/TTL/text/time、联合索引、持久 BM25/Scalar generation、activate/rollback/restart、wrong-domain 与截断回退；
 - Rust/Go/Java SDK contract 与同一 production 服务 E2E；
 - C11/C++17 header、ABI manifest、symbol allowlist、shared/static link、ASan/UBSan；本地 ptrace 环境未运行 LSan，因此不宣称本地泄漏扫描通过；
-- 完整 HTTP E2E：current 联合索引、历史 authority scan、重启后持久 generation、离线 verify；`TMPDIR` 明确设在仓库 `/dev-data/.../target/e2e-tmp`，没有使用 `/tmp`/tmpfs；
+- 完整 HTTP E2E：current 联合索引、历史 authority scan、重启后持久 generation、离线 verify；`TMPDIR` 明确设在仓库 `${PERSISTENT_DIR}`，没有使用 `/tmp`/tmpfs；
 - architecture 与 formal-doc 门禁；`engine/indexes.rs`、`engine/indexes/memory.rs`、`engine/memory.rs` 分别低于 3,000 行。
 
 ## 架构与介质结论

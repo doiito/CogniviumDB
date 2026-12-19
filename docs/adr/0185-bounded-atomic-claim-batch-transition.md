@@ -98,4 +98,4 @@ x86-64 功能门禁覆盖 1/64/65 项、重复、后部 stale、storage/retentio
 零副作用、重开、HTTP 幂等、retention after-authority 对拍及 migration event 展开。16 Claim 的
 30 对交替顺序持久 ext4 A/B 中，batch 在 30/30 对更快，wall 配对比中位数 0.0543、P95
 0.2211；耐久提交从 16 降到 1，平均 WAL 增长从 14,893 B 降到 3,285 B。设备是 WSL2
-`/dev/sdd1` Virtual Disk，不是物理 HDD；CPU tick 粒度不足，不能据此给出 CPU 改善结论。
+`${TEST_BLOCK_DEVICE}` Virtual Disk，不是物理 HDD；CPU tick 粒度不足，不能据此给出 CPU 改善结论。

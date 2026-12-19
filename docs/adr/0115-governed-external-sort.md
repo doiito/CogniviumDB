@@ -94,7 +94,7 @@ crates/external-sort/src/
 - algorithm：空/单/多 run，多轮 fan-in 2/3/16/64，偏斜/重复/最大 key/value，与内存稳定 oracle 逐字节对拍；不同 run size/fan-in 最终输出相同；
 - resources：父子 memory/capacity 竞争、每项 allocation 前准入、drop/unwind/panic 归零；打开文件数和 heap peak 不随总记录数增长；
 - publication：每个 write/sync/open/remove/rename/exit 点均不产生调用方可见 marker，重启清理并可幂等重做；
-- 非功能：`/dev-data` 持久虚拟盘 30 对只作 warm 回归；指定物理 HDD 执行 cold/warm、不同 fan-in/buffer、摄取/查询/compaction/backup 干扰、P50/P95/P99、physical bytes、queue wait/service、CPU 与 RSS/cgroup peak；
+- 非功能：`${PERSISTENT_DIR}` 持久虚拟盘 30 对只作 warm 回归；指定物理 HDD 执行 cold/warm、不同 fan-in/buffer、摄取/查询/compaction/backup 干扰、P50/P95/P99、physical bytes、queue wait/service、CPU 与 RSS/cgroup peak；
 - 同一提交在原生 Linux x86-64/ARM64 执行完整 correctness、CRC、Raw/Zstandard/LZ4 上层集成、故障和 E2E。缺任一原生架构或物理 HDD 证据均不得认证完成。
 
 ## 不采用的方案

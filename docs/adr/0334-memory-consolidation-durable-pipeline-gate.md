@@ -50,7 +50,7 @@ ADR-0331与ADR-0333分别证明了最大64×256形状的resident在线计划和�
 
 ## 当前证据
 
-- [x86-64持久ext4完整管线报告](../performance-reports/2026-09-29-memory-consolidation-durable-pipeline-x86-64-persistent-ext4.json)
+- x86-64持久ext4完整管线报告（本地留存）
   使用正式API耐久写入32个Evidence、64个source Memory和16,384条Feedback，形成commit sequence 16,480；fixture
   用时334.675秒并观测到201,158,656 physical write bytes，未用直接State注入或deferred WAL；
 - 3次warmup后30个唯一最大合法巩固全部成功。每个WAL增量1,451,642～1,451,644 bytes，wall P50/P95/P99为
@@ -64,5 +64,5 @@ ADR-0331与ADR-0333分别证明了最大64×256形状的resident在线计划和�
 - 四个WAL不确定点覆盖partial header、payload written、before sync和installed。live State/Storage不提前发布；重开把
   完整frame收敛为一次提交、不完整frame收敛为零次提交，同key重试最终恰好一次；
 - 报告SHA-256为`f72ab0667ae83b5005d61402fad9aa8132fc814ba07882bf7a9ddc8c3a87c182`。设备由环境报告为
-  `/dev/sdd1` ext4 Virtual Disk；reopen physical read bytes为0且没有drop-caches，因此它关闭持久管线回归门禁，
+  `${TEST_BLOCK_DEVICE}` ext4 Virtual Disk；reopen physical read bytes为0且没有drop-caches，因此它关闭持久管线回归门禁，
   不关闭物理HDD cold-read门禁。

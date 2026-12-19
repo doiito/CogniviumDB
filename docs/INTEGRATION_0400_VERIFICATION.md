@@ -22,7 +22,7 @@ Clippy→完整workspace编译与默认并发测试（含主库、soak、660场C
 ARM64全目标/全特性交叉→production全workspace/全目标/全特性→五SDK/C ABI/MCP
 合同→SDK、八配置daemon、MCP E2E。错误即停止并保存原终态；未执行不提前标通过。
 
-Rust1.98.1、/usr/local/gcc-14.2.0、/base-devp/rust-builder-linux-musl-14.2.0、
+Rust1.98.1、/usr/local/gcc-14.2.0、${COGNIVIUM_RUST_BUILDER_ROOT}、
 独占target/build-main-0388.zybuLj、jobs2、CARGO_INCREMENTAL=0、ORT_DISABLE_TELEMETRY=1、
 8 GiB容量保护及持久ext4/TMPDIR不变。不删除数据/共享缓存/原失败，不使用tmpfs结果
 冒充持久盘或物理HDD。原阶段Cargo JSON/SHA和后续不同feature制品分别记录。

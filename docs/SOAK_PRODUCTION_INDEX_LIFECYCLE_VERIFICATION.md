@@ -66,7 +66,7 @@ Production Complete认证控制目录。这是正确的未完成状态，不把�
   `cognivium-soak` 23项通过，既有660场Core Durable故障矩阵无回归。
 - `cargo clippy --locked --offline --workspace --all-targets --all-features -- -D warnings`。
 - 使用Rust 1.98.1及`/usr/local/gcc-14.2.0`执行全workspace、all-target、all-feature production build。
-- `./scripts/check-arm64-cross.sh`使用`/base-devp/rust-builder-linux-musl-14.2.0`的GCC 14.2.0完成ARM64交叉检查。
+- `./scripts/check-arm64-cross.sh`使用`${COGNIVIUM_RUST_BUILDER_ROOT}`的GCC 14.2.0完成ARM64交叉检查。
 - `./scripts/check-architecture.sh`与`./scripts/check-formal-docs.sh`；正式源码和文档单文件不超过3,000行。
 - `./scripts/check-client-sdk.sh`完成Rust、Go、Java 8、Python和TypeScript合同、边界及可复现包门禁。
 - 在仓库持久工作目录设置`TMPDIR`后执行`./scripts/test-e2e.sh`，以及索引管理HTTP定向测试和四窗口集成测试。

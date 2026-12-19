@@ -12,7 +12,7 @@ Database 从进程 retained-memory 父池派生默认 128 MiB、最大 1 GiB 的
 
 - 设计提交：`6dca83a`。
 - 实现提交：`d06961b035f22ab590e2b6600656cb6fd2b200f9`。
-- 原始报告：[`performance-reports/2026-09-13-wal-recovery-memory-ab.json`](performance-reports/2026-09-13-wal-recovery-memory-ab.json)。
+- 原始报告：`performance-reports/2026-09-13-wal-recovery-memory-ab.json`（本地留存）。
 - 报告 SHA-256：`2b570ae25202919447c8fe1d1148a8895900ef5beecd929748b626e941e32161`。
 - 报告生成时除用户已有 `.gitignore` 外实现源码干净；该文件未进入实现或报告提交。
 
@@ -36,7 +36,7 @@ Database 从进程 retained-memory 父池派生默认 128 MiB、最大 1 GiB 的
 
 ## 持久路径 A/B
 
-报告在 `/dev-data` 的 `/dev/sdd1` ext4 上运行，不使用 `/tmp`、`/dev/shm`、tmpfs 或 ramfs。环境为 x86-64 WSL2 Virtual Disk。每个 case 实际创建并 `sync_all` WAL v2 文件，执行两次预热和 30 对交错样本；raw arm 是 test-only、未计内存的相同 decoder/CRC/`BufReader`/device governor，governed arm 增加父级 reader 与逐 frame ownership reservation。
+报告在 `${PERSISTENT_DIR}` 的 `${TEST_BLOCK_DEVICE}` ext4 上运行，不使用 `/tmp`、`/dev/shm`、tmpfs 或 ramfs。环境为 x86-64 WSL2 Virtual Disk。每个 case 实际创建并 `sync_all` WAL v2 文件，执行两次预热和 30 对交错样本；raw arm 是 test-only、未计内存的相同 decoder/CRC/`BufReader`/device governor，governed arm 增加父级 reader 与逐 frame ownership reservation。
 
 | payload / frames | raw P95 wall/CPU | governed P95 wall/CPU | governed/raw P95 wall/CPU | governed peak |
 | ---: | ---: | ---: | ---: | ---: |
@@ -54,9 +54,9 @@ Database 从进程 retained-memory 父池派生默认 128 MiB、最大 1 GiB 的
 复现必须使用新的空持久目录和不存在的报告路径：
 
 ```bash
-mkdir /dev-data/ai-test/project_report/td_agent/CogniviumDB-verify-tmp/wal-recovery-memory-0111-new
-COGNIVIUM_WAL_RECOVERY_MEMORY_ROOT=/dev-data/ai-test/project_report/td_agent/CogniviumDB-verify-tmp/wal-recovery-memory-0111-new \
-COGNIVIUM_WAL_RECOVERY_MEMORY_REPORT=/dev-data/ai-test/project_report/td_agent/CogniviumDB/docs/performance-reports/2026-09-13-wal-recovery-memory-ab-new.json \
+mkdir ${PERSISTENT_DIR}
+COGNIVIUM_WAL_RECOVERY_MEMORY_ROOT=${PERSISTENT_DIR} \
+COGNIVIUM_WAL_RECOVERY_MEMORY_REPORT=${PERSISTENT_DIR}/2026-09-13-wal-recovery-memory-ab-new.json \
 cargo test --release -p cognivium-wal \
   recovery_memory::bench::persistent_wal_recovery_memory_ab -- \
   --ignored --exact --nocapture

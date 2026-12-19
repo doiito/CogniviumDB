@@ -171,7 +171,7 @@ scrub cursor持久绑定generation digest、文件ordinal、tree root、next lea
 2. provider-neutral builder/reader：bounded memory、短读写、中断、deadline、容量、错误/unwind和独立进程exit矩阵；
 3. generation v1/v2兼容、范围proof、完整proof、backup/restore、在线切换、回收零payload读取和差异同步E2E；
 4. 原生x86-64与ARM64分别生成fixture，逐字节比较sidecar/Manifest并由对端执行范围与full scrub；
-5. `/dev-data`持久虚拟盘完成工具与语义smoke，但不认证物理HDD；
+5. `${PERSISTENT_DIR}`持久虚拟盘完成工具与语义smoke，但不认证物理HDD；
 6. 独占物理HDD对Flat与1/4/16 MiB候选执行至少30对交替cold/warm样本，覆盖大顺序文件、小文件、随机范围、渐进scrub、差异率0/1/10/100%、前台查询及checkpoint干扰；
 7. 同时报告wall、线程CPU、logical/backend/leaf-device读写与seek、树空间、scratch peak、父内存peak、P50/P95/P99和置信区间。
 

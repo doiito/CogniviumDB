@@ -107,7 +107,7 @@ prefix buffer 只在一个 group 解析期间存在。reservation 大小为精�
 
 ## 性能与发布裁决
 
-先保存 minor-0 baseline，再在同一 production binary 中以兼容 fixture 对 minor-0/minor-1 做交替配对。root 与报告必须位于 `/dev-data` 等持久、非 `/tmp`、非 tmpfs/ramfs 文件系统；每项至少30对样本，报告完整原始数组、P50/P95/P99、paired mean 95%区间和环境。
+先保存 minor-0 baseline，再在同一 production binary 中以兼容 fixture 对 minor-0/minor-1 做交替配对。root 与报告必须位于 `${PERSISTENT_DIR}` 等持久、非 `/tmp`、非 tmpfs/ramfs 文件系统；每项至少30对样本，报告完整原始数组、P50/P95/P99、paired mean 95%区间和环境。
 
 矩阵至少包含 Raw/LZ4/Zstandard × 1/16/128/1,024 groups，filter off/on，32/64 KiB page，短/长 authority metadata，并分别测：
 

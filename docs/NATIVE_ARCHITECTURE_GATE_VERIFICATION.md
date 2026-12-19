@@ -40,7 +40,7 @@ Finished production profile; exit 0
 `check-formal-docs.sh`、`check-architecture.sh`、shell syntax 与 `git diff --check` 同时通过。该本地结果只
 证明 x86-64 host 和通用构建合同，不证明 ARM64 原生执行。
 
-Graph V2 producer 已在仓库所在 `/dev-data` 持久文件系统通过；本地随后复制同一已校验 generation、仅把非权威 locator
+Graph V2 producer 已在仓库所在 `${PERSISTENT_DIR}` 持久文件系统通过；本地随后复制同一已校验 generation、仅把非权威 locator
 的 producer 标签改为 ARM64，用它验证 consumer 的digest比较、正式range-open、七类查询与FullArtifact scrub路径。这个
 模拟只验证门禁控制流，既不证明ARM64生成字节，也不是物理HDD性能证据；真正的架构确定性只能由远端两个原生producer
 生成的独立制品互认关闭。

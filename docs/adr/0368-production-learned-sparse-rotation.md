@@ -68,7 +68,7 @@ Provider 准入、外排、页读取、父子资源治理和 FullArtifact；soak
 - 固定 Rust/GCC 的格式、架构/正式文档、严格 Clippy、ARM64 交叉及相关回归；
   主线完整验收终结且本分支专项通过后才安排合并后的全 workspace、production、SDK/ABI/E2E。
 
-所有测试数据在持久 `/dev-data`，资产 test root 必须显式配置并拒绝 tmpfs。
+所有测试数据在持久 `${PERSISTENT_DIR}`，资产 test root 必须显式配置并拒绝 tmpfs。
 默认 ignored 不算验收通过；失败现场与日志保留，不能提高既有期限或吞掉错误让矩阵变绿。
 真实模型 production-profile、native RSS/吞吐/P99、取消、原生 x64/ARM64、物理 HDD、
 24h/7d/30d 和完整生产故障矩阵继续独立追踪，不因第八槽功能通过而关闭。

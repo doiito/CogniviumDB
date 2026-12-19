@@ -10,7 +10,7 @@ ADR-0107 已实现并通过本地生产门禁。内存文件集合、流式 prod
 
 - 设计提交：`0ffcf67219af4cda6f50abaa6a5fcf93e4fabeaa`。
 - 实现提交：`405b8c28644bafcf4206024e1770509ee987d000`。
-- 原始报告：[`performance-reports/2026-09-13-index-generation-capacity-admission-ab.json`](performance-reports/2026-09-13-index-generation-capacity-admission-ab.json)。
+- 原始报告：`performance-reports/2026-09-13-index-generation-capacity-admission-ab.json`（本地留存）。
 - 报告 SHA-256：`bbce3a19e860affc6c081985023cdbadbbfaab0c04fc1400d0977108aac5f122`。
 - 报告生成时除用户已有 `.gitignore` 外实现源码干净；该文件未进入实现或报告提交。
 
@@ -41,7 +41,7 @@ Store 快照和 Engine metrics 分别归因 buffered、streaming、external admi
 
 ## 持久路径 A/B
 
-报告在 `/dev-data` 的 `/dev/sdd1` ext4 上运行，不使用 `/tmp`、`/dev/shm`、tmpfs 或 ramfs。环境为 x86-64 WSL2 `Virtual Disk`，allocation unit 为 4,096 B。buffered、streaming、external 各覆盖 1/16/128/4,096 文件；每个 case 执行 30 对交替样本，每个 arm 每样本 128 次。raw arm执行相同文件系统观测与容量计划，governed arm增加 Maintenance metadata admission、共享 reservation、专项原子指标与 RAII 释放。
+报告在 `${PERSISTENT_DIR}` 的 `${TEST_BLOCK_DEVICE}` ext4 上运行，不使用 `/tmp`、`/dev/shm`、tmpfs 或 ramfs。环境为 x86-64 WSL2 `Virtual Disk`，allocation unit 为 4,096 B。buffered、streaming、external 各覆盖 1/16/128/4,096 文件；每个 case 执行 30 对交替样本，每个 arm 每样本 128 次。raw arm执行相同文件系统观测与容量计划，governed arm增加 Maintenance metadata admission、共享 reservation、专项原子指标与 RAII 释放。
 
 | 路径 | 文件数 | raw P95 wall/CPU | governed P95 wall/CPU | P95 wall/CPU 倍率 |
 | --- | ---: | ---: | ---: | ---: |

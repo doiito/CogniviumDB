@@ -45,9 +45,9 @@ workspace/all-targets/all-features strict Clippy、全workspace/all-targets/all-
 
 ## 持久盘性能烟测
 
-[原始报告](performance-reports/2026-09-16-replication-local-raw-spool.json)的SHA-256为
+原始报告（本地留存）的SHA-256为
 `90a0ece4fcb0ceea043662176cdae57252354879eb837e9bbc5565a0972cd9c6`，绑定上述实现提交。production profile在
-`/dev/sdd1` ext4执行3次64 MiB、1,024×64 KiB Raw包：耐久发布为667.42/584.14/570.82 ms，中位109.56 MiB/s；
+`${TEST_BLOCK_DEVICE}` ext4执行3次64 MiB、1,024×64 KiB Raw包：耐久发布为667.42/584.14/570.82 ms，中位109.56 MiB/s；
 紧接着的完整校验为19.06/18.99/18.68 ms，中位3,371.05 MiB/s。发布包含Raw frame生成、共通CRC、接收端复验、受治理顺序写、
 payload/manifest sync、no-replace rename和父目录sync；完整校验包含逐页CRC/record framing与整包BLAKE3。
 
@@ -56,7 +56,7 @@ payload/manifest sync、no-replace rename和父目录sync；完整校验包含�
 自定义SIMD、Direct I/O或`io_uring`，也不关闭ARM64与物理HDD门禁。
 
 ADR-0214实现提交`e092467`随后运行三codec筛选矩阵，原始报告为
-[2026-09-16-replication-codec-persistent-ab.json](performance-reports/2026-09-16-replication-codec-persistent-ab.json)，SHA-256为
+2026-09-16-replication-codec-persistent-ab.json（本地留存），SHA-256为
 `7b61e256af8e3a5e8ef1e1e32cae159bdd149cb2f42d2b02b16aec1b1904bee8`。每个case为3次64 MiB、1,024×64 KiB、单线程
 queue-depth 1，并完整执行自适应编码、受治理顺序写、payload/Manifest与目录sync以及重开强验证。低熵Raw/LZ4/Zstandard的实际encoded
 中值分别为64 MiB、299 KiB、48 KiB，publish中值为873.70/164.82/139.14 ms；混合分布分别为64/32.15/32.02 MiB和
@@ -98,8 +98,8 @@ append/sync、ledger encode/create/write/sync/replace、恢复重验、最终syn
 create-new报告、交替arm顺序，并保存总wall原始样本、线程schedstat、process I/O、leaf block-stat差值及聚合阶段P50/P95/P99；认证模式硬拒绝少于
 30对、每arm少于1 GiB、缺少完整页矩阵、dirty revision、非独占/非旋转/虚拟设备或未声明cache协议，单机报告仍明确要求外部双架构互换门禁。
 
-[Raw candidate报告](../performance-reports/2026-09-16-replication-resumable-hdd-candidate.json)的SHA-256为
-`fad87469d27696c0742deef2bb5ba273fb2970c50bd47e7778ee377f546b6a21`。它在`/dev/sdd1` ext4仅运行1个4 MiB样本：64 KiB页的
+Raw candidate报告（本地留存）的SHA-256为
+`fad87469d27696c0742deef2bb5ba273fb2970c50bd47e7778ee377f546b6a21`。它在`${TEST_BLOCK_DEVICE}` ext4仅运行1个4 MiB样本：64 KiB页的
 final-sync/resumable/resume-half分别为168.84/7208.15/5358.10 ms，1 MiB页为145.41/750.71/811.37 ms；64 KiB resumable的
 payload-sync/ledger-sync/stage-dir-sync P95分别为81.60/62.16/63.01 ms，1 MiB为64.41/62.92/81.28 ms。设备被解析为`ROTA=1 Virtual Disk`，
 非独占且cache未知，报告还明确记录1样本、4 MiB、页矩阵不全和dirty revision七项认证拒绝；block delta也受到共享设备其他I/O污染。因此这些数值只证明
@@ -107,14 +107,14 @@ payload-sync/ledger-sync/stage-dir-sync P95分别为81.60/62.16/63.01 ms，1 MiB
 
 第3实现步把工具schema升级为v2：每个页尺寸同时覆盖Raw、adaptive LZ4 fast、adaptive Zstandard level 1以及低熵、页内50%混合、高熵；manifest
 预生成后不在内存保留整个package，各arm以同一跨架构确定性recipe流式重建并逐页核对codec、长度和CRC声明。probe、raw encode、codec encode只保留
-count/sum/max/P50/P95/P99，报告实际compressed/raw页和encoded/decoded basis points；认证缺任一codec或熵类别都会新增拒绝。`/dev-data` production-profile
+count/sum/max/P50/P95/P99，报告实际compressed/raw页和encoded/decoded basis points；认证缺任一codec或熵类别都会新增拒绝。`${PERSISTENT_DIR}` production-profile
 1 MiB初始矩阵及256 KiB最终流式回归均完成9个case、每case3个arm：Raw三类均为10,000 bp；1 MiB矩阵中LZ4低熵/混合/高熵分别为
 45/5,043/10,000 bp，Zstandard分别为7/5,006/10,000 bp，两种adaptive codec的高熵页均16/16回退Raw。最终流式报告的
 SHA-256为`b33b2cd2a570447ffa3e1f632cd466803977d3e625e783199d18938d530b73eb`，记录CRC backend为`x86_pclmulqdq`，三个arm的页数、实际codec与
 编码字节完全一致。两次运行仍是1样本、虚拟共享设备、dirty revision，只验证矩阵、硬件身份记录和回退语义，不形成codec性能结论。
 
 第4实现步新增最大原子record case shape。它不把64 MiB payload误标为普通64 MiB页：报告固定`record_payload_bytes=67,108,864`、
-`page_bytes=67,108,880`，按配置逻辑工作量向上取整且至少两页；默认启用，关闭时认证新增拒绝。`/dev-data` production-profile Raw/high-entropy smoke
+`page_bytes=67,108,880`，按配置逻辑工作量向上取整且至少两页；默认启用，关闭时认证新增拒绝。`${PERSISTENT_DIR}` production-profile Raw/high-entropy smoke
 以两个完整最大record分别运行final-sync、resumable、resume-half，三个arm都守恒为134,217,760 decoded/encoded bytes和2个Raw页，报告SHA-256为
 `f742300b66fee6674d8968145a192f11de5fee17eb6f7e29fbeed20a556b1a00`。这仍只证明原子边界工具链，不是物理HDD吞吐证据。
 

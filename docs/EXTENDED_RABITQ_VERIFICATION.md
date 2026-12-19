@@ -31,7 +31,7 @@
 
 ## x86-64 合成 production profile
 
-原始报告为 [rabitq-extended-x86_64.json](performance-reports/rabitq-extended-x86_64.json)。它在仓库所在的持久 `/dev-data` 路径生成，使用 release 优化、256 个 128 维确定性 Cosine 向量、8 个查询和 30 轮；未使用 `/tmp`。结果如下：
+原始报告为 rabitq-extended-x86_64.json（本地留存）。它在仓库所在的持久 `${PERSISTENT_DIR}` 路径生成，使用 release 优化、256 个 128 维确定性 Cosine 向量、8 个查询和 30 轮；未使用 `/tmp`。结果如下：
 
 | provider | artifact/raw | resident bytes | build P50/P95 | scan P50/P95 | Recall@10 | 平均绝对距离误差 |
 |---|---:|---:|---:|---:|---:|---:|

@@ -53,13 +53,13 @@ cargo check --locked --offline --target aarch64-unknown-linux-gnu \
 
 ## x86-64持久ext4 profile
 
-原始报告：[2026-09-30-product-quantization-x86-64-persistent.json](performance-reports/2026-09-30-product-quantization-x86-64-persistent.json)
+原始报告：2026-09-30-product-quantization-x86-64-persistent.json（本地留存）
 
 源码提交：`c2f28f8a605302c0f47ed653cbead6281f7d550f`
 
 报告SHA-256：`a3db9bb5c109f277ac3fae9ccb518bcef701b54c43a4e38c4590420d9e00a5b5`
 
-配置为4,096个96维确定性合成向量、8个查询、Cosine、30轮扫描；报告位于`/dev/sdd1`的ext4，测试入口
+配置为4,096个96维确定性合成向量、8个查询、Cosine、30轮扫描；报告位于`${TEST_BLOCK_DEVICE}`的ext4，测试入口
 拒绝`/tmp`、`/dev/shm`、tmpfs和ramfs。FP32 authority payload为1,572,864 B：
 
 | provider | model+codes/raw | 加上FP32 authority | scan P50 | exact P50比值 | Recall@10 | 训练时间 |

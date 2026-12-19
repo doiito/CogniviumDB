@@ -65,7 +65,7 @@ Projection仍绑定Provider、规范化配置、source snapshot/count/bytes和�
 
 ## 测试与裁决
 
-先增加shape精确/回退边界、materialized token等价、内存拒绝零source读取和unwind归零测试；再覆盖分页全文公式、目录实际复核篡改与既有输出逐字节不变。通过全工作区测试、strict Clippy、production build、架构/正式文档和E2E后，在`/dev-data`重跑ADR-0096默认矩阵。
+先增加shape精确/回退边界、materialized token等价、内存拒绝零source读取和unwind归零测试；再覆盖分页全文公式、目录实际复核篡改与既有输出逐字节不变。通过全工作区测试、strict Clippy、production build、架构/正式文档和E2E后，在`${PERSISTENT_DIR}`重跑ADR-0096默认矩阵。
 
 必须保持四类artifact、run-chain和查询摘要与`b52be9a`报告一致；所有计划继续覆盖实际值。目标是将`multilingual_long`计划/实际workspace降到10倍以内；若安全上界仍超过10倍则记录原因并继续优化，不能删除证明字段或按观测比例放宽。该复测不是物理HDD延迟或SIMD/`io_uring`启用依据。
 
@@ -74,5 +74,5 @@ Projection仍绑定Provider、规范化配置、source snapshot/count/bytes和�
 - `AnalyzerOutputShape`已增加distinct计数/字节上界和完整一致性校验；Unicode materialized与shape路径改由同一scanner驱动。4,096-term/256 KiB exact set越界后整组回退token上界，并有精确值、回退边界和内存合同测试。
 - `ExternalBuildProfiler`新增临时内存合同。`index-runtime`在Engine权威source shape pass前从共享父池预留，暴露profile admission/rejection；容量拒绝不执行闭包，错误和unwind均归零。标准配置声明峰值为2,105,344 B、retained为0。
 - 分页全文主run和目录run公式已改用逐文档distinct上界；`DirectorySpiller`增加checked的实际record/payload计数，builder在发布前同时复核主与目录输出。测试覆盖目录Projection低报时零可见generation。
-- `/dev-data`的20k×四类、双10k dirty-tree预检通过。相对`b52be9a`报告，hot workspace计划由5,743,352,736降至2,967,132,736 B（-48.34%），multilingual由14,456,072,736降至681,372,736 B（-95.29%）且计划/实际降至6.68倍；unique与Delete/Noop不变。四类artifact、run-chain、查询摘要及并发receipt逐项相同，并发重叠容量由5,758,034,080降至2,981,814,080 B。
+- `${PERSISTENT_DIR}`的20k×四类、双10k dirty-tree预检通过。相对`b52be9a`报告，hot workspace计划由5,743,352,736降至2,967,132,736 B（-48.34%），multilingual由14,456,072,736降至681,372,736 B（-95.29%）且计划/实际降至6.68倍；unique与Delete/Noop不变。四类artifact、run-chain、查询摘要及并发receipt逐项相同，并发重叠容量由5,758,034,080降至2,981,814,080 B。
 - clean-tree提交`96fa778`复测保持上述计划值，并保持四类artifact、run-chain、查询摘要及并发receipt与`b52be9a`逐项相同；所有计划覆盖实际workspace、查询零拒绝、scratch写删和全部资源归零。原始报告为`docs/performance-reports/2026-09-13-paged-fulltext-distinct-projection-adversarial.json`，SHA-256 `0170a2c723973be3d40ed5fa5a1b18a4349281645d47de7cd8fcf8dc7f8cd623`。

@@ -107,7 +107,7 @@ typed pack 缺失当成无目标行的证明。本次保留保守预 admission�
 `TypedSourceFilter` 为 projection-unavailable 文件提供可复用的流式头筛选。单 segment、
 Local Base/Run/delta、Engine trace 和 JSON 向后解析均已覆盖；磁盘格式未变。
 
-同规模 `/dev-data` production smoke 的 1,260 次测量全部通过 oracle。mixed-current
+同规模 `${PERSISTENT_DIR}` production smoke 的 1,260 次测量全部通过 oracle。mixed-current
 compressible 的 physical/fallback/unique 候选由 671/655/667 降至 55/39/51，
 point-batch ID 由 524 降至 12，Raw authority source bytes 降低 72.1%；三 codec 的 typed
 P95 相对修改前降低 44.3%～64.7%。报告同时证明 warm 小数据 typed P95 仍为内存

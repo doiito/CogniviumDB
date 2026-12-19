@@ -113,7 +113,7 @@ metrics/status 至少暴露 `index_provider_memory {used,peak,limit}`、build/op
 
 ### 性能与双架构
 
-production benchmark 在 `/dev-data` 持久文件系统运行，禁止用 `/tmp`、tmpfs 或 ramfs形成 HDD 结论。每个 Provider 至少做 30 个轮换样本，分开测 estimator-only、reservation-only、build、warm/cold open 和 apply；报告数据规模、声明 peak/retained、实际 charge、父/子 peak、P50/P95/P99、95% 配对区间、CPU、RSS、fault、artifact bytes 与物理 I/O。治理后的同 workload 不得改变候选、score、watermark、artifact digest 或 read/write bytes。
+production benchmark 在 `${PERSISTENT_DIR}` 持久文件系统运行，禁止用 `/tmp`、tmpfs 或 ramfs形成 HDD 结论。每个 Provider 至少做 30 个轮换样本，分开测 estimator-only、reservation-only、build、warm/cold open 和 apply；报告数据规模、声明 peak/retained、实际 charge、父/子 peak、P50/P95/P99、95% 配对区间、CPU、RSS、fault、artifact bytes 与物理 I/O。治理后的同 workload 不得改变候选、score、watermark、artifact digest 或 read/write bytes。
 
 本地 estimator + 父子 reservation 固定成本目标 P95 不高于 250 ns/操作；apply 端到端 P95 回退不高于 3%，build/open P95 回退不高于 5%，且 95% 区间不支持更大回退。复杂 Provider estimator 允许线性扫描输入/header，但不得执行 tokenizer、distance、排序或构建二级结构；报告需单列扫描成本。
 

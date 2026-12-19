@@ -77,7 +77,7 @@ scalar evaluate 首版以 portable iterator 为 authority。只有在固定宽�
 
 实现按模块落在 `typed/statistics.rs`、`typed/predicate.rs` 和 `typed/scan.rs`，组合层只注册 optional column 并做跨制品核对。统计编解码覆盖全部 scalar kind、空字符串、超长 bound 省略、schema generation 冲突和 golden；`may_match` 的确定性伪随机 oracle 验证任一实际匹配存在时不得剪枝；三组集成用例验证被剪枝组的 value read 为零、候选上限失败原子且 reservation 归零。
 
-[持久 typed statistics pruning A/B](../performance-reports/2026-09-14-typed-statistics-pruning-persistent-x86_64.json) 在 `/dev/sdd1` ext4 上以 release profile 完成 30 对、每臂 128 次交替 warm 样本。64 个 row group 中 62 个被统计剪枝，单次扫描只测试并返回 128 行；相对读取全部组选定列，source bytes 减少 69.51%，source calls 减少 63.54%，wall mean relative change 为 -82.92%（95% bootstrap CI -83.27%～-82.39%）。CRC 运行时选择 x86 PCLMULQDQ。
+持久 typed statistics pruning A/B（本地留存） 在 `${TEST_BLOCK_DEVICE}` ext4 上以 release profile 完成 30 对、每臂 128 次交替 warm 样本。64 个 row group 中 62 个被统计剪枝，单次扫描只测试并返回 128 行；相对读取全部组选定列，source bytes 减少 69.51%，source calls 减少 63.54%，wall mean relative change 为 -82.92%（95% bootstrap CI -83.27%～-82.39%）。CRC 运行时选择 x86 PCLMULQDQ。
 
 该环境是 WSL2 virtual disk，warm page cache 下 leaf physical read bytes 为零且 host 非独占，因此证据只关闭持久虚拟盘软件消融门禁，不关闭独占物理 HDD cold/warm、QD 矩阵或原生 ARM64 门禁。
 

@@ -24,11 +24,11 @@ frame v1/Manifest v1 不变，IEEE CRC 共通 auto/portable/hardware、列式 Ra
 
 ## 30 样本实测
 
-原始报告：[WAL durable I/O cost](performance-reports/2026-09-10-wal-durable-io-cost.json)，SHA-256 `ba8854f8241ecbf695fdad88b1471a8dcd8ab02381f82f1bab830dda6a0f12b7`。测试源码为上述干净提交；在全部本地磁盘测试结束后独立运行 83.54 秒，使用默认 feature 的实际库、production 优化，CRC auto 实际选择 `x86_pclmulqdq`。命令：
+原始报告：WAL durable I/O cost（本地留存），SHA-256 `ba8854f8241ecbf695fdad88b1471a8dcd8ab02381f82f1bab830dda6a0f12b7`。测试源码为上述干净提交；在全部本地磁盘测试结束后独立运行 83.54 秒，使用默认 feature 的实际库、production 优化，CRC auto 实际选择 `x86_pclmulqdq`。命令：
 
 ```sh
-TMPDIR=/dev-data/ai-test/project_report/td_agent/CogniviumDB-verify-tmp \
-COGNIVIUM_WAL_BENCH_REPORT=/dev-data/ai-test/project_report/td_agent/CogniviumDB-verify-tmp/wal-durable-io-cost-r1.json \
+TMPDIR=${PERSISTENT_DIR} \
+COGNIVIUM_WAL_BENCH_REPORT=${PERSISTENT_DIR}/wal-durable-io-cost-r1.json \
 cargo test --locked --offline --profile production -p cognivium-wal --test performance wal_durable_io_cost -- --ignored --nocapture
 ```
 
@@ -50,7 +50,7 @@ cargo test --locked --offline --profile production -p cognivium-wal --test perfo
 
 轮转样本受共享虚拟介质波动影响，不能把较大段的较小 P50 解释为规模增长反而更快。open 与 verifier 耐久契约不同，不能拿二者相减声称恢复算法收益；默认 64 MiB 段、多个大 sealed 段、冷缓存和维护并发仍需专门测量。
 
-介质为 `/dev/sdd1` ext4、Virtual Disk/ROTA=1。30 样本每组的 `/proc/self/io` read/write 合计（bytes）：128 B 追加旧/新均 0/1966080；4 KiB 旧 20480/3932160、新 4096/3932160；64 KiB 旧/新均 0/33423360。64 KiB 轮转 167936/368640，1 MiB 轮转 0/368640；两组 open/verify 均为 0/0。这是进程存储计数，非目标文件独占读量或设备级物理放大。OS 缓存由创建与验证预热，不能声称 HDD 冷读认证。
+介质为 `${TEST_BLOCK_DEVICE}` ext4、Virtual Disk/ROTA=1。30 样本每组的 `/proc/self/io` read/write 合计（bytes）：128 B 追加旧/新均 0/1966080；4 KiB 旧 20480/3932160、新 4096/3932160；64 KiB 旧/新均 0/33423360。64 KiB 轮转 167936/368640，1 MiB 轮转 0/368640；两组 open/verify 均为 0/0。这是进程存储计数，非目标文件独占读量或设备级物理放大。OS 缓存由创建与验证预热，不能声称 HDD 冷读认证。
 
 ## 性能协议与未完成项
 

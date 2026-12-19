@@ -52,4 +52,4 @@ Prepared 只保留候选树、不可变元数据和 permit，不额外保留完�
 
 新增通用 permit、storage 候选生命周期、六类 Engine 提交入口及真实 HTTP 反压测试。低预算测试先在旧实现复现 WAL 已追加后才失败的问题，再验证修复后 WAL 文件逐字节不变、head/幂等不变、ready 正常；长期 reader 释放后同一 key 可提交，WAL 锁异常也不泄漏候选。实际占满剩余 pool 后仍能发布且使用同一 payload 地址，证明不是瞬时 free-byte 检查。
 
-[prepared-publication 原始报告](../performance-reports/2026-09-09-prepared-publication.json) 保存 1k/10k × 128 B/4 KiB、每项 30 样本的 prepare/publish/cancel 分项和可见性 oracle。仅测 CPU、无 WAL/fsync/自动文件维护，不构成 HDD 吞吐或 ARM64 性能认证；也不表示 ADR-0046 的 AVL 写入分配成本已解决。全进程、WAL 空间和同步索引最坏容量的真实预留仍需后续独立设计。
+prepared-publication 原始报告（本地留存） 保存 1k/10k × 128 B/4 KiB、每项 30 样本的 prepare/publish/cancel 分项和可见性 oracle。仅测 CPU、无 WAL/fsync/自动文件维护，不构成 HDD 吞吐或 ARM64 性能认证；也不表示 ADR-0046 的 AVL 写入分配成本已解决。全进程、WAL 空间和同步索引最坏容量的真实预留仍需后续独立设计。

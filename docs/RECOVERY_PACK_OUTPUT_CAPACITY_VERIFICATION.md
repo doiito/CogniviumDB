@@ -10,7 +10,7 @@ ADR-0108 已实现并通过本地生产门禁。恢复包在任何目录创建�
 
 - 设计提交：`82f8076`。
 - 实现提交：`4da4e97652f3df0f8424604de649dc7babf99a90`。
-- 原始报告：[`performance-reports/2026-09-13-recovery-pack-output-capacity-admission-ab.json`](performance-reports/2026-09-13-recovery-pack-output-capacity-admission-ab.json)。
+- 原始报告：`performance-reports/2026-09-13-recovery-pack-output-capacity-admission-ab.json`（本地留存）。
 - 报告SHA-256：`c9be847e6762cdf3908dbaf10f1dab4f5ae79a94a17b0b0906eb626e8d3d09e5`。
 - 报告生成时除用户已有`.gitignore`外实现源码干净；该文件未进入实现或报告提交。
 
@@ -40,7 +40,7 @@ required_free = shared_reserved + request + emergency_reserve
 
 ## 持久路径A/B
 
-报告在`/dev-data`的`/dev/sdd1` ext4上运行，不使用`/tmp`、`/dev/shm`、tmpfs或ramfs。环境为x86-64 WSL2 Virtual Disk，allocation unit 4,096 B。三个case都模拟一次namespace guard加1,024次顺序增长；每个case30对交替样本，每个arm每样本128次。raw arm执行相同plan与新鲜filesystem观测，governed arm另执行Maintenance metadata admission、共享reservation、专项计数与RAII释放。
+报告在`${PERSISTENT_DIR}`的`${TEST_BLOCK_DEVICE}` ext4上运行，不使用`/tmp`、`/dev/shm`、tmpfs或ramfs。环境为x86-64 WSL2 Virtual Disk，allocation unit 4,096 B。三个case都模拟一次namespace guard加1,024次顺序增长；每个case30对交替样本，每个arm每样本128次。raw arm执行相同plan与新鲜filesystem观测，governed arm另执行Maintenance metadata admission、共享reservation、专项计数与RAII释放。
 
 | 逻辑形态 | raw P95 wall/CPU | governed P95 wall/CPU | P95 wall/CPU倍率 |
 | --- | ---: | ---: | ---: |
@@ -53,9 +53,9 @@ required_free = shared_reserved + request + emergency_reserve
 复现命令：
 
 ```bash
-mkdir -p /dev-data/ai-test/project_report/td_agent/CogniviumDB-verify-tmp/recovery-pack-capacity
-COGNIVIUM_RECOVERY_PACK_CAPACITY_ROOT=/dev-data/ai-test/project_report/td_agent/CogniviumDB-verify-tmp/recovery-pack-capacity \
-COGNIVIUM_RECOVERY_PACK_CAPACITY_REPORT=/dev-data/ai-test/project_report/td_agent/CogniviumDB/docs/performance-reports/2026-09-13-recovery-pack-output-capacity-admission-ab.json \
+mkdir -p ${PERSISTENT_DIR}
+COGNIVIUM_RECOVERY_PACK_CAPACITY_ROOT=${PERSISTENT_DIR} \
+COGNIVIUM_RECOVERY_PACK_CAPACITY_REPORT=${PERSISTENT_DIR}/2026-09-13-recovery-pack-output-capacity-admission-ab.json \
 cargo test --release -p cognivium-recovery-pack-local \
   capacity::bench::persistent_recovery_pack_output_capacity_admission_ab -- \
   --ignored --exact --nocapture

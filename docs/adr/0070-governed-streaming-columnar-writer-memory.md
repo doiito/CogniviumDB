@@ -57,7 +57,7 @@ scratch 必须在首次 dictionary/column/page allocation 和 sink write 前按�
 
 `SegmentEncodeStats` 增加 maximum buffered/scratch admitted bytes；LocalStorage/Engine metrics 聚合 writer 域 used/peak/limit/rejections。正常返回、错误、panic、staged abandon 和最后 writer drop 后 used 必须归零。
 
-性能报告使用 production profile 和 `/dev-data` 等持久路径，保存相同输入的旧完整-block oracle与新分片 writer 交替样本、P50/P95/P99、逻辑/实际写入、seek/write/sync 次数、文件摘要、父子 peak、codec/CRC 工作量。热 OS cache 或 Virtual Disk 只能证明 CPU/复制与持久文件行为；不得称为物理 HDD 吞吐认证。
+性能报告使用 production profile 和 `${PERSISTENT_DIR}` 等持久路径，保存相同输入的旧完整-block oracle与新分片 writer 交替样本、P50/P95/P99、逻辑/实际写入、seek/write/sync 次数、文件摘要、父子 peak、codec/CRC 工作量。热 OS cache 或 Virtual Disk 只能证明 CPU/复制与持久文件行为；不得称为物理 HDD 吞吐认证。
 
 ## 模块边界
 

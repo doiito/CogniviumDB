@@ -158,7 +158,7 @@ Engine 不依赖 axum/header/token parser；authorization 模块不依赖 storag
 
 ## 性能门禁
 
-授权 benchmark 与服务 E2E 根目录必须位于 `/dev-data` 等持久非 tmpfs 文件系统；纯 CPU microbenchmark 可以不依赖介质，但不得冒充 HDD 结论。使用 1/64/1,024/配置上限 entries，legacy 与扩展约束，命中首/中/末和 miss，至少 30 组交替样本，报告吞吐、P50/P95/P99、CPU、分配和完整原始数组。
+授权 benchmark 与服务 E2E 根目录必须位于 `${PERSISTENT_DIR}` 等持久非 tmpfs 文件系统；纯 CPU microbenchmark 可以不依赖介质，但不得冒充 HDD 结论。使用 1/64/1,024/配置上限 entries，legacy 与扩展约束，命中首/中/末和 miss，至少 30 组交替样本，报告吞吐、P50/P95/P99、CPU、分配和完整原始数组。
 
 功能硬门槛是请求路径无磁盘/网络 I/O、无 token 明文常驻、无 body-before-auth、无高基数 metric。首个静态 provider 发布门槛：64-entry 命中/拒绝 P99 不高于 250 微秒，单次认证固定分配不随 body 大小增长；1,024 entries 只作为容量与退化证据。若线性扫描不能满足目标，只能改为固定时间摘要索引加等价泄漏分析，不能直接用 secret 字符串 map 或降低比较正确性。
 

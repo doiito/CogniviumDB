@@ -35,9 +35,9 @@
 
 ## 100k算法性能门禁
 
-原始报告：[`performance-reports/2026-09-13-memory-ttl-selection-ab.json`](performance-reports/2026-09-13-memory-ttl-selection-ab.json)，SHA-256 `6c9dd7bc351c938db66d50b3ea11571efb5ab734df661e3069fac8c9dd95245a`。报告绑定clean code revision `e093b3a52eb39274ea11c195cb12b9d61acf9359`；用户未提交的`.gitignore`被明确排除，其他源码差异为false。
+原始报告：`performance-reports/2026-09-13-memory-ttl-selection-ab.json`（本地留存），SHA-256 `6c9dd7bc351c938db66d50b3ea11571efb5ab734df661e3069fac8c9dd95245a`。报告绑定clean code revision `e093b3a52eb39274ea11c195cb12b9d61acf9359`；用户未提交的`.gitignore`被明确排除，其他源码差异为false。
 
-环境为x86-64、Linux 6.18.33.2 WSL2、`/dev/sdd1` ext4。`lsblk`报告`ROTA=1`但MODEL为`Virtual Disk`。fixture含100,000个current Working Memory，其中10,000个在七个timestamp到期；每种batch执行30对交替顺序样本。每个warm-up和timed结果均与全`HashMap`过滤、排序、截断完全一致。
+环境为x86-64、Linux kernel WSL2、`${TEST_BLOCK_DEVICE}` ext4。`lsblk`报告`ROTA=1`但MODEL为`Virtual Disk`。fixture含100,000个current Working Memory，其中10,000个在七个timestamp到期；每种batch执行30对交替顺序样本。每个warm-up和timed结果均与全`HashMap`过滤、排序、截断完全一致。
 
 | batch | 全扫描wall P95 | 目录wall P95 | wall比例 | 全扫描CPU P95 | 目录CPU P95 | CPU比例 |
 |---:|---:|---:|---:|---:|---:|---:|

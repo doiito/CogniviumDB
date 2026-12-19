@@ -112,7 +112,7 @@ x86-64和ARM64必须执行相同格式、公式、故障、E2E及原生性能门
 2. 实现共通文件系统shape和纯备份容量计划，完成单元/溢出测试。
 3. 将permit接入publisher第一项namespace mutation之前，补齐错误分类、fault/unwind与跨设备测试。
 4. 接入DatabaseConfig、CLI、metrics断言及真实服务E2E。
-5. 全门禁通过后在clean revision上生成`/dev-data`持久报告，记录不能关闭的物理HDD/ARM64项目，再更新正式文档。
+5. 全门禁通过后在clean revision上生成`${PERSISTENT_DIR}`持久报告，记录不能关闭的物理HDD/ARM64项目，再更新正式文档。
 
 ## 实施记录
 

@@ -19,7 +19,7 @@
 - cached：decoded cache 64 MiB、256 groups，足以容纳活动集合；按相同查询序列预热，不是强制将全部行加载到两臂缓存。过滤可避免某些组加载，因此两臂的驻留集合不一定相同，不能把该结果解释为“所有组都精确 cache-hit”的纯 CPU 对照。该路径优先精确缓存另有独立单元测试。
 - bypass：decoded cache 1 byte，过滤 cache 0；写入带过滤文件，但查询因预算不足回到权威读取。两项 cache 限额分别声明并相加规划；Off 臂保留同样配置但不用过滤预算，不声称实际驻留量相同。
 
-文件位于 `/dev-data` 的 ext4、`/dev/sdd1` Virtual Disk（ROTA=1），非 tmpfs。所有点查测量窗口 `/proc/self/io.read_bytes` 增量为 0；主机非独占，无硬件计数器。这些微秒结果是暖 OS cache 的文件访问/CPU 组件结果，不是 HDD seek、冷设备吞吐或服务 SLO。报告包含全部环境信息和原始样本，未删除不利结果。
+文件位于 `${PERSISTENT_DIR}` 的 ext4、`${TEST_BLOCK_DEVICE}` Virtual Disk（ROTA=1），非 tmpfs。所有点查测量窗口 `/proc/self/io.read_bytes` 增量为 0；主机非独占，无硬件计数器。这些微秒结果是暖 OS cache 的文件访问/CPU 组件结果，不是 HDD seek、冷设备吞吐或服务 SLO。报告包含全部环境信息和原始样本，未删除不利结果。
 
 ## 主要结果及不利结果
 
@@ -53,16 +53,16 @@ Raw build 配对均值 +2.59%，区间 [-5.97%, +10.75%]，不足以认定收益
 
 ```bash
 cargo test --offline --profile production -p cognivium-storage-local persistent_partition_filter --no-run
-TMPDIR=/dev-data/ai-test/project_report/td_agent/CogniviumDB-verify-tmp \
-COGNIVIUM_FILTER_BENCH_ROOT=/dev-data/ai-test/project_report/td_agent/CogniviumDB-verify-tmp \
-COGNIVIUM_FILTER_BENCH_REPORT=/dev-data/ai-test/project_report/td_agent/CogniviumDB-verify-tmp/new-filter-report.json \
+TMPDIR=${PERSISTENT_DIR} \
+COGNIVIUM_FILTER_BENCH_ROOT=${PERSISTENT_DIR} \
+COGNIVIUM_FILTER_BENCH_REPORT=${PERSISTENT_DIR}/new-filter-report.json \
 COGNIVIUM_FILTER_BENCH_COMPRESSION=raw COGNIVIUM_FILTER_BENCH_RUNS=16 \
 COGNIVIUM_FILTER_BENCH_COLD=0 COGNIVIUM_FILTER_BENCH_ROW_CACHE=1 COGNIVIUM_FILTER_BENCH_CACHE=16777216 \
 cargo test --offline --profile production -p cognivium-storage-local \
   read_view::filter_bench::persistent_partition_filter_ab -- --exact --ignored --nocapture
 ```
 
-每份点查 JSON 为 819 行，构建 JSON 为 208 行。文件名统一为 `performance-reports/2026-09-09-filter-{raw|adaptive}-{warm-r1|warm-r4|warm-r16|cold-r16|cached-r16|bypass-r16}.json`，构建报告为 `2026-09-09-filter-build-{raw|adaptive}.json`。重点原始数据：[Raw warm](performance-reports/2026-09-09-filter-raw-warm-r16.json)、[Raw cold](performance-reports/2026-09-09-filter-raw-cold-r16.json)、[adaptive warm](performance-reports/2026-09-09-filter-adaptive-warm-r16.json)、[预算 bypass](performance-reports/2026-09-09-filter-raw-bypass-r16.json)、[Raw build](performance-reports/2026-09-09-filter-build-raw.json)、[adaptive build](performance-reports/2026-09-09-filter-build-adaptive.json)。
+每份点查 JSON 为 819 行，构建 JSON 为 208 行。文件名统一为 `performance-reports/2026-09-09-filter-{raw|adaptive}-{warm-r1|warm-r4|warm-r16|cold-r16|cached-r16|bypass-r16}.json`，构建报告为 `2026-09-09-filter-build-{raw|adaptive}.json`。重点原始数据：Raw warm（本地留存）、Raw cold（本地留存）、adaptive warm（本地留存）、预算 bypass（本地留存）、Raw build（本地留存）、adaptive build（本地留存）。
 
 ## 决策与剩余门禁
 

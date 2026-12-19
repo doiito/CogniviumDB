@@ -47,7 +47,7 @@ reader 提供只读 `cache_usage()`：cached groups、estimated bytes、eviction
 - corruption：损坏 group 永不进入 cache；失败 decode 不能驱逐已验证 entry；
 - snapshot：pinned old Base/run 保持逻辑可读，但其每 reader cache 仍受限；
 - cross-architecture：x86-64/ARM64 运行相同测试，cache 不进入任何持久 digest；
-- performance：在同一 `/dev-data` persistent workload 重跑 production 100k/1m。1m `VmHWM` 必须相对 1,803,624 KiB 基线显著下降，checkpoint/scan P95 不得超过 ADR-0031 的回归阈值；若小 cache 引发 scan thrash，调整默认值必须同时报告 RSS/latency 曲线，不能只优化一侧。
+- performance：在同一 `${PERSISTENT_DIR}` persistent workload 重跑 production 100k/1m。1m `VmHWM` 必须相对 1,803,624 KiB 基线显著下降，checkpoint/scan P95 不得超过 ADR-0031 的回归阈值；若小 cache 引发 scan thrash，调整默认值必须同时报告 RSS/latency 曲线，不能只优化一侧。
 
 ## 补充决策
 

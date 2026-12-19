@@ -7,7 +7,7 @@
 ## 问题与基线
 
 ADR-0188 的首个正确性实现对每个到期候选分别执行一次 authority 捕获、WAL append、storage
-prepare/publish 和 state/index/retention 同步。2026-09-15 在 `/dev-data` ext4 持久文件系统上的 3,000 条、
+prepare/publish 和 state/index/retention 同步。2026-09-15 在 `${PERSISTENT_DIR}` ext4 持久文件系统上的 3,000 条、
 30 页、每页 100 条基线全部正确回收，但摄取耗时 48,832 ms，页 P50/P95/P99 分别为
 1,675,441/3,783,931/4,958,055 us，进程写入 31,551,488 bytes。采样没有观察到物理读取，设备是
 `ROTA=1` 的 Virtual Disk，因此该结果只能证明 warm 持久提交路径，不能冒充物理 HDD 认证。

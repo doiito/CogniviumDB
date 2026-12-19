@@ -24,7 +24,7 @@ Engine 故障矩阵对 14 个 pack 点和 14 个 WAL anchor 点分别执行 Erro
 
 ## 持久介质性能方法与结果
 
-生产 profile 基准在 `/dev/sdd1` 的 ext4 `/dev-data` 路径运行，不使用 `/tmp`。设备报告 `ROTA=1`，但型号是 `Virtual Disk`，主机为 WSL2/hypervisor、非独占、OS warm cache，故只用于回归和设计选择。x64 `auto` CRC 实际选择 `x86_pclmulqdq`；portable 持久格式兼容由常规矩阵验证，但本轮没有 ARM64 延迟结果。
+生产 profile 基准在 `${TEST_BLOCK_DEVICE}` 的 ext4 `${PERSISTENT_DIR}` 路径运行，不使用 `/tmp`。设备报告 `ROTA=1`，但型号是 `Virtual Disk`，主机为 WSL2/hypervisor、非独占、OS warm cache，故只用于回归和设计选择。x64 `auto` CRC 实际选择 `x86_pclmulqdq`；portable 持久格式兼容由常规矩阵验证，但本轮没有 ARM64 延迟结果。
 
 每个 case 使用相同 256 条、每条 4 KiB 高度可压缩业务数据，先建立相同完整 storage checkpoint，再复制出两个物理根：一个保留完整 WAL，另一个转换为 recovery pack；随后同时追加 0/1/64 条相同 tail。两侧使用相同有界两遍证明和 State 重建，交错 30 对采样并保存 bootstrap 95% CI；另测 30 次 pack 完整 Engine open/verify。storage Raw/adaptive 与 pack Raw/adaptive 组成 12 个 case。
 
@@ -36,7 +36,7 @@ r1 使用了“旧的一遍 payload 保留”基线，测到内存换 I/O而不�
 - r2 `7d62b49a2d49fa682c6f784738373f5b61b977c10039e5de6217d33b67daf5b8`
 - r3 `f70df139ad17020d5aafea96272238bc9c4fd04112d568415ae0b3983dc64c90`
 
-[归档目录](performance-reports/2026-09-10-recovery-pack/r3-index.json)按 header 和每 case 拆分，所有文件低于 3,000 行；归档工具对重组后的规范 JSON 做逐值一致比较。三轮运行时仅存在用户工作区 `.gitignore` 两行未提交变更，构建源码对应报告内 `source_commit`，该状态如实记录为 `source_dirty=true`。
+归档目录（本地留存）按 header 和每 case 拆分，所有文件低于 3,000 行；归档工具对重组后的规范 JSON 做逐值一致比较。三轮运行时仅存在用户工作区 `.gitignore` 两行未提交变更，构建源码对应报告内 `source_commit`，该状态如实记录为 `source_dirty=true`。
 
 ## 决策与未完成硬门禁
 

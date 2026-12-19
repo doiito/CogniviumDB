@@ -12,7 +12,7 @@ reconcile 采用“先完整验证、后执行变更”的两遍协议。第一�
 
 - 设计提交：`922bc7f`。
 - 实现提交：`8a986acf1e5eeaf4ec4d46e4a5d9e99df753921f`。
-- 原始报告：[`performance-reports/2026-09-13-wal-namespace-streaming-ab.json`](performance-reports/2026-09-13-wal-namespace-streaming-ab.json)。
+- 原始报告：`performance-reports/2026-09-13-wal-namespace-streaming-ab.json`（本地留存）。
 - 报告 SHA-256：`a04d675925de17e50b4f48142a7545904f0fceb69ab23012203133f587cd4967`。
 - 报告生成时除用户已有 `.gitignore` 外实现源码干净；该文件未进入实现或报告提交。
 
@@ -43,7 +43,7 @@ scan_quantum = at most 64 directory entries per metadata permit
 
 ## 持久路径 A/B
 
-报告在 `/dev-data` 的 `/dev/sdd1` ext4 上运行，不使用 `/tmp`、`/dev/shm`、tmpfs 或 ramfs。环境为 x86-64 WSL2 Virtual Disk。测试实际创建 64、4,096、65,536 个规范空 segment；每个 case 预热后执行 30 对交错样本，比较旧 `BTreeSet` inventory 与新 O(1) fold/64-entry metadata 量子。
+报告在 `${PERSISTENT_DIR}` 的 `${TEST_BLOCK_DEVICE}` ext4 上运行，不使用 `/tmp`、`/dev/shm`、tmpfs 或 ramfs。环境为 x86-64 WSL2 Virtual Disk。测试实际创建 64、4,096、65,536 个规范空 segment；每个 case 预热后执行 30 对交错样本，比较旧 `BTreeSet` inventory 与新 O(1) fold/64-entry metadata 量子。
 
 | 目录项 | raw P95 wall/CPU | governed P95 wall/CPU | governed/raw P95 wall/CPU | 算法状态模型降低 |
 | ---: | ---: | ---: | ---: | ---: |
@@ -58,9 +58,9 @@ scan_quantum = at most 64 directory entries per metadata permit
 复现必须使用新的空持久目录和不存在的报告路径：
 
 ```bash
-mkdir /dev-data/ai-test/project_report/td_agent/CogniviumDB-verify-tmp/wal-namespace-0110-new
-COGNIVIUM_WAL_NAMESPACE_ROOT=/dev-data/ai-test/project_report/td_agent/CogniviumDB-verify-tmp/wal-namespace-0110-new \
-COGNIVIUM_WAL_NAMESPACE_REPORT=/dev-data/ai-test/project_report/td_agent/CogniviumDB/docs/performance-reports/2026-09-13-wal-namespace-streaming-ab-new.json \
+mkdir ${PERSISTENT_DIR}
+COGNIVIUM_WAL_NAMESPACE_ROOT=${PERSISTENT_DIR} \
+COGNIVIUM_WAL_NAMESPACE_REPORT=${PERSISTENT_DIR}/2026-09-13-wal-namespace-streaming-ab-new.json \
 cargo test --release -p cognivium-wal \
   namespace::bench::persistent_wal_namespace_streaming_ab -- \
   --ignored --exact --nocapture

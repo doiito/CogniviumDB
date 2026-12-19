@@ -47,7 +47,7 @@ adaptive zstd、lz4、portable CRC、blocked Bloom等8组配置下均验证了�
 
 ## 持久盘因果 A/B
 
-原始30对数据：[raw.json](performance-reports/2026-09-15-claim-batch-transition/raw.json)
+原始30对数据：raw.json（本地留存）
 
 基准由`cognivium-claim-batch-bench`和`scripts/bench-claim-batch-hdd.sh`执行。脚本与二进制都拒绝
 `/tmp`；每对各建立独立数据库，先完成相同16个Claim摄取（不计时），再交替先后执行16次单项
@@ -66,7 +66,7 @@ CPU算法加速结论。
 
 ## 设备与未关闭门禁
 
-测试根位于`/dev/sdd1`上的ext4，挂载为`rw,noatime,nodiratime`；内核报告设备`ROTA=1`但型号为
+测试根位于`${TEST_BLOCK_DEVICE}`上的ext4，挂载为`rw,noatime,nodiratime`；内核报告设备`ROTA=1`但型号为
 `Virtual Disk`，宿主是WSL2。因此这是真实持久文件系统结果，不是tmpfs，却不能认证物理CMR/SMR
 HDD、独占cache状态或断电稳定性。
 

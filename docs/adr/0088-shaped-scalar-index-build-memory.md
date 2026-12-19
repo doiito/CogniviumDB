@@ -75,4 +75,4 @@ Scalar是非持久fallback，本改动不改变artifact格式。Resource与Memor
 
 Scalar Builder现直接持有未发布候选并复用事务性batch apply；内存准入逐项覆盖document、exact、ordered、temporal、caller input与prepared interval。单元测试验证构建和apply的实际驻留量不超过retained声明；100k联合生产门禁记录Scalar实际驻留331,967,856 bytes，Provider总peak 1,666,429,632 bytes，低于默认2 GiB限制，且零合同违反和零拒绝。
 
-报告中的BM25制品字节数与旧报告相同，结果摘要相同，选择性查询P95加速43.95倍。测试目录位于`/dev/sdd1` ext4，不位于`/tmp`或tmpfs；该设备在环境中属于持久虚拟存储，不能替代指定物理HDD cold/warm认证。
+报告中的BM25制品字节数与旧报告相同，结果摘要相同，选择性查询P95加速43.95倍。测试目录位于`${TEST_BLOCK_DEVICE}` ext4，不位于`/tmp`或tmpfs；该设备在环境中属于持久虚拟存储，不能替代指定物理HDD cold/warm认证。

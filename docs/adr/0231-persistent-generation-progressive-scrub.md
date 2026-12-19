@@ -147,7 +147,7 @@ Engine不得把“耐久CURRENT已变化”直接当作取消依据；只有服�
 8. 扩展算法、算法缺失和跨架构固定fixture；
 9. 完成周期只在每个成员连续覆盖后出现，显式full verify仍独立发现任何遗漏。
 
-性能测试只在`/dev-data`持久文件系统做功能与production-profile账本验证；物理HDD认证必须使用独占设备、冷/暖交替至少30对。比较一次性full scrub、保持session的渐进scrub和故意每批重开sidecar三臂，报告payload/sidecar logical、backend与leaf-device bytes、seek、wall、线程CPU、P50/P95/P99、前台查询尾延迟、内存峰值和cursor写放大。
+性能测试只在`${PERSISTENT_DIR}`持久文件系统做功能与production-profile账本验证；物理HDD认证必须使用独占设备、冷/暖交替至少30对。比较一次性full scrub、保持session的渐进scrub和故意每批重开sidecar三臂，报告payload/sidecar logical、backend与leaf-device bytes、seek、wall、线程CPU、P50/P95/P99、前台查询尾延迟、内存峰值和cursor写放大。
 
 daemon进程E2E必须使用真实`cogniviumd`、HTTP readiness和持久测试目录：以受支持的64 KiB最小叶和单叶批次先观察V2 Merkle cursor跨多个批次推进，强制结束并重启服务后要求revision继续；再预发布一个已完整验证但尚未被活动路由切换的新CURRENT，破坏旧活动代尚未覆盖的Merkle payload，要求scrub把readiness降为503；最后由正常refresh切换新代、恢复200，并在后续批次把cursor绑定到新generation digest。测试不得以内存内调度器调用、伪造ready变量或`/tmp`目录替代该进程证据。
 

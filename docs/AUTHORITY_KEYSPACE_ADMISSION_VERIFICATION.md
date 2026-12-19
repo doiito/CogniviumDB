@@ -40,9 +40,9 @@ cargo build --profile production --workspace --all-targets --all-features
 
 ## 持久介质复测
 
-[原始报告](performance-reports/2026-09-15-engine-authority-keyspace-admission-persistent-x86_64.json)
+原始报告（本地留存）
 绑定 clean revision `c57863dbb931a081d51780666dad8b8a25d1f268`，SHA-256 为
-`f98294655c9984cdc78c01041131b3f5000a427d8da200f07bb3833df1ac328f`。测试数据位于 `/dev/sdd1`
+`f98294655c9984cdc78c01041131b3f5000a427d8da200f07bb3833df1ac328f`。测试数据位于 `${TEST_BLOCK_DEVICE}`
 ext4，而非 `/tmp`/tmpfs；配置为 4,096 个资源、8 个租户、4 KiB payload、128-row group，覆盖
 Raw、LZ4 fast、Zstandard level 1 和七类 workload，每个 authority/typed 臂各 30 个交替样本。
 

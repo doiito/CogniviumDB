@@ -8,7 +8,7 @@
 
 本记录只证明受外部authority授权的人工晋升内核。它不证明CLI能够关闭远端旧主，不证明自动故障检测、自动选主、quorum、共识、同步复制或零RPO。
 
-验证环境为`x86_64-unknown-linux-gnu`、Rust 1.94.1，工作树位于`/dev/sdd1`上的持久ext4。测试fixture通过`tempdir_in(current_dir)`创建在`/dev-data`，没有用`/tmp`或tmpfs作为存储性能证据。该宿主未完成独占、设备型号、cache protocol和另一原生架构声明，因此本记录不能认证物理HDD性能或双架构发布门禁。
+验证环境为`x86_64-unknown-linux-gnu`、Rust 1.94.1，工作树位于`${TEST_BLOCK_DEVICE}`上的持久ext4。测试fixture通过`tempdir_in(current_dir)`创建在`${PERSISTENT_DIR}`，没有用`/tmp`或tmpfs作为存储性能证据。该宿主未完成独占、设备型号、cache protocol和另一原生架构声明，因此本记录不能认证物理HDD性能或双架构发布门禁。
 
 ## 协议与模块证据
 

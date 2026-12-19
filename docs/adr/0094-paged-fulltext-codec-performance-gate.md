@@ -37,13 +37,13 @@
 
 1. 扩展现有分页全文性能入口，复用相同source、配置、oracle、路径拒绝和报告工具。
 2. 先用10k×1 smoke验证六case、顺序旋转、摘要与账本。
-3. clean-tree提交后在`/dev-data`执行100k×30并归档原始JSON；若介质仍是Virtual Disk，只关闭持久虚拟盘回归。
+3. clean-tree提交后在`${PERSISTENT_DIR}`执行100k×30并归档原始JSON；若介质仍是Virtual Disk，只关闭持久虚拟盘回归。
 4. 在指定物理HDD与原生ARM64重复相同矩阵，再决定默认codec及是否需要硬件专用优化。
 
 ## 实施记录
 
 - 2026-09-12：实现同一分页全文performance target内的独立codec门禁。六case按样本轮换codec顺序并交替分布起点；每次使用新Provider、Runtime、Store、device governor和持久namespace。报告包含原始样本、配对95%区间、artifact/workspace ratio、完整plan/receipt/workspace、Provider页/CRC指标和process I/O。
-- `/dev/sdd1`持久ext4上的10k×1 smoke通过：两种分布内三codec的Any/All/Phrase/missing候选与score bits摘要完全相同，压缩页被真实读取并校验，所有scratch删除且Runtime/query/capacity used归零。该运行源码非clean-tree、每case仅1样本且physical read为零，只验证harness，不归档为性能证据。
-- clean-tree提交`5cd5242`的[100k×30原始报告](../performance-reports/2026-09-12-paged-fulltext-codec-100k.json)完成180次独立构建。两种分布内三codec的结果摘要完全相同，CRC与资源账本均通过；process storage read合计仅0～28 KiB，因此open/query仍是cache路径，不是物理HDD证据。
+- `${TEST_BLOCK_DEVICE}`持久ext4上的10k×1 smoke通过：两种分布内三codec的Any/All/Phrase/missing候选与score bits摘要完全相同，压缩页被真实读取并校验，所有scratch删除且Runtime/query/capacity used归零。该运行源码非clean-tree、每case仅1样本且physical read为零，只验证harness，不归档为性能证据。
+- clean-tree提交`5cd5242`的100k×30原始报告（本地留存）完成180次独立构建。两种分布内三codec的结果摘要完全相同，CRC与资源账本均通过；process storage read合计仅0～28 KiB，因此open/query仍是cache路径，不是物理HDD证据。
 - 重复分布中LZ4/Zstandard制品分别为Raw的71.32%/67.70%，build配对均值变化为-4.39%/-0.63%；但query分别回退18.14%/11.81%，95%区间为`[+6.09%, +33.53%]`/`[+0.13%, +28.07%]`，超过5%门槛。
 - 多样分布中LZ4/Zstandard制品只减少16.77%/19.02%，均未达到20%；Zstandard build均值回退11.15%，95%区间`[+4.56%, +21.01%]`，也超过10%门槛。虽然两候选open均因文件更小而改善，且多样分布query约改善7%，仍不能抵消全分布硬门槛失败。Raw默认保持不变。

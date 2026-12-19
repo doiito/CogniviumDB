@@ -158,7 +158,7 @@ V1读写在整个迁移期间保持可用。V2到V1仍禁止隐式降级。
 
 正确性至少覆盖：Flat/Merkle阈值两侧、空文件、mixed generation、expected digest缺失/匹配/错误、文件换位/增长/截断、sidecar每个持久边界、容量和内存精确少1、扩展算法、receipt伪造/错staging、v1/v2链及全部集成流程。
 
-性能在`/dev-data`先做持久虚拟盘工具验证，不声称物理HDD。最终在独占物理HDD对Flat与1/4/16 MiB叶执行至少30对交替cold/warm样本，报告：
+性能在`${PERSISTENT_DIR}`先做持久虚拟盘工具验证，不声称物理HDD。最终在独占物理HDD对Flat与1/4/16 MiB叶执行至少30对交替cold/warm样本，报告：
 
 - builder payload/backend/leaf-device读写与seek；
 - 文件扫描次数和总扫描字节；

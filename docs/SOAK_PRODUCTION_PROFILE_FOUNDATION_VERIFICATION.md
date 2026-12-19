@@ -71,7 +71,7 @@ ARM64 TOOLCHAIN PASS: aarch64-linux-musl GCC 14.2.0
 全 workspace 回归包含 ADR-0349 的 13 组、660 场真实 supervisor/worker 故障恢复矩阵，本轮为 `13 passed`，耗时
 `1192.57 s`。因此 Core Durable 的 Error、panic、独立 exit、TERM、KILL 恢复语义没有因注册表或 head 账本重构回退。
 
-工具链为 Rust 1.98.1；ARM64 门禁使用 `/base-devp/rust-builder-linux-musl-14.2.0` 和 GCC 14.2.0，未误用
+工具链为 Rust 1.98.1；ARM64 门禁使用 `${COGNIVIUM_RUST_BUILDER_ROOT}` 和 GCC 14.2.0，未误用
 `/usr/local/gcc-14.2.0/bin/gcc` 作为 ARM64 编译器。所有新增生产 Rust 文件均小于 600 行，继续满足 3,000 行硬门禁。
 
 ## 尚未关闭

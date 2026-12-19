@@ -96,5 +96,5 @@ Leiden 先执行与 Louvain 相同的层级 partition，随后回到原始 `Grap
 - 人工构造 Louvain 社区内断开的图，证明 Leiden 拆分且每个输出社区连通。
 - run/page/root/CRC/digest/codec/continuation 每层损坏注入，以及聚合发布前各边界 Error/Panic 故障。
 - scratch、run、fan-in、passes、decoded bytes/records、I/O 和 iterations 的精确上界少 1 都在结果流打开前失败。
-- `/dev-data` 持久介质上的多层 cold/warm 报告；虚拟 `ROTA=1` 只做回归，物理 HDD 认证独立保持。
+- `${PERSISTENT_DIR}` 持久介质上的多层 cold/warm 报告；虚拟 `ROTA=1` 只做回归，物理 HDD 认证独立保持。
 - x86_64/ARM64 portable/auto CRC、Raw/LZ4/Zstandard、格式交换、oracle 与 E2E 为发布硬门禁。

@@ -10,7 +10,7 @@
 候选为 `common::positioned_io::read_exact_at`，基线为本次收口前等价的 inline
 `FileExt::read_at` 完整读取循环。两臂共享同一个已打开文件、相同 offset 序列、相同输出缓冲和
 校验和；候选另外生成 backend call/bytes/interrupt/short-progress 收据。测试文件和报告均位于
-`/dev-data` 持久 ext4，不使用 `/tmp` 或 tmpfs。
+`${PERSISTENT_DIR}` 持久 ext4，不使用 `/tmp` 或 tmpfs。
 
 测试在显式完整预热后，分别以 32 KiB 和 1 MiB 读取粒度，每个样本读取 32 MiB，每组执行 30 对，
 样本内基线/候选顺序交替。报告保存原始 wall、当前线程 schedstat、进程 I/O、环境与全部候选收据。
@@ -46,7 +46,7 @@
 共通内核在本次 warm 软件消融中没有观察到明确回归，且消除了两份错误处理循环并补齐可归因收据；
 因此保留实现。它没有改变生产 backend，也不证明 HDD 吞吐或尾延迟提升。
 
-当前介质由环境报告识别为 `/dev/sdd1` 上的 ext4、设备模型为 Virtual Disk，主机不独占，计时段
+当前介质由环境报告识别为 `${TEST_BLOCK_DEVICE}` 上的 ext4、设备模型为 Virtual Disk，主机不独占，计时段
 物理读取为零。因此该报告不能用于启用 `io_uring`、Direct I/O、改变 read-ahead 或声称物理 HDD
 认证。后端选择仍需在独占旋转盘上执行 cold/warm 点查、MultiGet、scan 和 query+maintenance，
 采集 leaf block delta，并在原生 x86-64/ARM64 上各完成 30 对与 P95/P99、资源和取消门禁。

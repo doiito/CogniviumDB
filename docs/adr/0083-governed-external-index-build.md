@@ -156,7 +156,7 @@ verification receipt记录source snapshot/watermark、逻辑输入/输出数、r
 
 - 100k、1m及大于build memory pool的数据；64/384/768/1536维；单大tenant、多tenant、Zipf；Raw/LZ4/Zstandard；run内存16/64/256 MiB；fan-in4/16/32；
 - 证明Builder新增heap峰值受配置常数限制，至少一个artifact大于build pool仍可完成；scratch bytes/entries不超过plan，fd不超过fan-in加固定余量；
-- `/dev-data`持久文件系统记录至少30次build/publish/open，报告P50/P95/P99、CPU、RSS、fault、source/device I/O、scratch放大、merge passes和最终查询oracle；禁止用`/tmp`、tmpfs或ramfs形成介质结论；
+- `${PERSISTENT_DIR}`持久文件系统记录至少30次build/publish/open，报告P50/P95/P99、CPU、RSS、fault、source/device I/O、scratch放大、merge passes和最终查询oracle；禁止用`/tmp`、tmpfs或ramfs形成介质结论；
 - 物理HDD分别测query-only与query+external-build，interactive P95/P99必须满足设备governor门槛；若归并干扰过高，调整chunk/fan-in/工作类权重，不启用无界并行；
 - x86-64和ARM64原生runner执行相同golden bytes、强制portable/auto CRC、三codec、fault、内存/容量拒绝和HTTP generation E2E。cross compile/QEMU仅作诊断。
 

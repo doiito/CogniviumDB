@@ -78,4 +78,4 @@ x86-64 与 ARM64 必须运行相同 frame 字节、CRC、预算边界、旧格�
 
 设计提交 `6dca83a`，实现提交 `d06961b035f22ab590e2b6600656cb6fd2b200f9`。实现增加 capability、配置、reservation-owned frame、payload 与 collection 的 fallible allocation、resources API、Engine 两遍恢复/verify/backup/checkpoint 接入、CLI、metrics 和资源竞争测试。
 
-clean revision 在 `/dev/sdd1` ext4 持久路径完成 128 B、4 KiB、64 KiB、1 MiB 四组各 30 对 release A/B，所有内存守恒和 wall/CPU P95 门槛通过；原始报告及限制见 [WAL 恢复内存验证](../WAL_RECOVERY_MEMORY_VERIFICATION.md)。物理 HDD、原生 ARM64、cold cache、上层 `State`/`DurableRecord` owner 与 cgroup/RSS 保持开放。
+clean revision 在 `${TEST_BLOCK_DEVICE}` ext4 持久路径完成 128 B、4 KiB、64 KiB、1 MiB 四组各 30 对 release A/B，所有内存守恒和 wall/CPU P95 门槛通过；原始报告及限制见 [WAL 恢复内存验证](../WAL_RECOVERY_MEMORY_VERIFICATION.md)。物理 HDD、原生 ARM64、cold cache、上层 `State`/`DurableRecord` owner 与 cgroup/RSS 保持开放。

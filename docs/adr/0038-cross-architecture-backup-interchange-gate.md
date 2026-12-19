@@ -40,7 +40,7 @@ producer artifact 仅服务同一 workflow run，保留 1 天；不发布 releas
 2. ARM64 使用本机 production binary 验证并读取 x86-64 backup；x86-64 对 ARM64 backup执行同样流程。
 3. consumer 断言 `commit_seq=56`，历史 Claim/Resource/Memory/semantic projection 均正确，并确认 scalar/BM25/ANN/CSR/CSC generation 水位与真实查询结果。
 4. consumer 不写数据库、不运行迁移、不从 WAL 重建并覆盖原制品；退出后再次 `verify`。
-5. 脚本可在 `/dev-data` 等持久路径本地复现；`/tmp` 只允许 CI runner 的短生命周期 transport staging，不作为性能证据。
+5. 脚本可在 `${PERSISTENT_DIR}` 等持久路径本地复现；`/tmp` 只允许 CI runner 的短生命周期 transport staging，不作为性能证据。
 
 ## 影响
 

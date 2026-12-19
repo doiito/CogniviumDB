@@ -53,7 +53,7 @@ entries 以 `(segment_digest, first_row)` 查找，recency 以 `(logical_clock, 
 4. 8 个以上并发线程对同一 miss 解码后只发布一份 entry，accounting、recency 和指标一致。
 5. 大 reader 全扫描不污染 pool；选择性点读保持 cache 零增长；小 reader 的第二轮 scan 产生 hits。
 6. Manifest v1/v2/v3/v4 恢复、checkpoint、run compaction、backup/reopen 和 physical reclaim oracle 全部通过。
-7. production profile 在 `/dev-data` 持久介质路径复跑 100k/1m；1m 峰值 RSS不得高于当前 1,053,812 KiB，point P95 不得回退超过 3%，checkpoint 不得回退超过 5%。scan 回归单独保留为 decoded-column gate。
+7. production profile 在 `${PERSISTENT_DIR}` 持久介质路径复跑 100k/1m；1m 峰值 RSS不得高于当前 1,053,812 KiB，point P95 不得回退超过 3%，checkpoint 不得回退超过 5%。scan 回归单独保留为 decoded-column gate。
 8. x86-64 与原生 ARM64 都执行严格 Clippy、全量测试、production build 和 E2E；cache key/golden digest、驱逐顺序和结果完全一致。
 
 ## 影响
@@ -62,4 +62,4 @@ entries 以 `(segment_digest, first_row)` 查找，recency 以 `(logical_clock, 
 
 首个实现 profile 曾允许“每个 reader 自身可放入”即参与全局 LRU：1m 峰值 RSS 降至 895,408 KiB，但两个约 43 MiB reader 在 64 MiB pool 中交替解码，使 Run point P95 从 94 µs 回退到 496 µs。该版本未通过门禁并被拒绝；活动集合整体准入是对该反例的设计修正。
 
-最终实现配合 ADR-0037 的有序目录 seek，在 1m `/dev-data` profile 中注册 495 groups/542,000,000 estimated bytes，超过全库预算后 resident/hit/miss/eviction 均为零；峰值 RSS 869,072 KiB，checkpoint 2,555,283 µs，Run/Base point P95 为 95/98 µs，分别通过内存、5% 与 3% 门限。100k profile 注册 51 groups/54,200,000 bytes并整体准入，checkpoint 后单一 Base resident 25 groups/27,100,000 bytes，累计 1,100 hits、25 misses、25 inserts、零 eviction。该证据仍是 warm/OS-cache-unknown 单样本，不替代发布级并发、30 样本和目标介质认证。
+最终实现配合 ADR-0037 的有序目录 seek，在 1m `${PERSISTENT_DIR}` profile 中注册 495 groups/542,000,000 estimated bytes，超过全库预算后 resident/hit/miss/eviction 均为零；峰值 RSS 869,072 KiB，checkpoint 2,555,283 µs，Run/Base point P95 为 95/98 µs，分别通过内存、5% 与 3% 门限。100k profile 注册 51 groups/54,200,000 bytes并整体准入，checkpoint 后单一 Base resident 25 groups/27,100,000 bytes，累计 1,100 hits、25 misses、25 inserts、零 eviction。该证据仍是 warm/OS-cache-unknown 单样本，不替代发布级并发、30 样本和目标介质认证。

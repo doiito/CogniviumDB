@@ -108,7 +108,7 @@ MemoryTtlReapResponse {
 
 每项删除复用 strict WAL 顺序 append/sync、Storage publication 和 index delta；因此批量吞吐首先受 HDD durable sync 限制。首实现不合并多个对象为一个未经验证的新 WAL batch，也不启用 `io_uring`、Direct I/O、新压缩或自有 SIMD。CRC 继续使用共通 CRC-32/IEEE runtime：x86-64/ARM64 capability 与 self-test 通过时可选现有硬件 backend，portable slicing-by-8 保持相同磁盘字节与 oracle。WAL payload 不新增压缩；小 tombstone 的压缩通常会增加 CPU/格式复杂度，只有目标介质、双架构、故障和恢复 A/B 通过独立 ADR 后才能改变。
 
-性能报告必须把候选选择 CPU、WAL data/metadata logical I/O、device service、governor wait、wall/CPU latency、reaped/s 和写放大分开。`/dev-data` 持久虚拟 ext4 只能证明真实文件路径和相对算法成本；只有记录块设备链、ROTA/model/scheduler、cache 状态并在指定物理 HDD 上执行的结果才能关闭 HDD 门禁。
+性能报告必须把候选选择 CPU、WAL data/metadata logical I/O、device service、governor wait、wall/CPU latency、reaped/s 和写放大分开。`${PERSISTENT_DIR}` 持久虚拟 ext4 只能证明真实文件路径和相对算法成本；只有记录块设备链、ROTA/model/scheduler、cache 状态并在指定物理 HDD 上执行的结果才能关闭 HDD 门禁。
 
 ### 7. 模块边界
 
@@ -143,7 +143,7 @@ src/engine/memory_ttl_tests.rs       状态机、恢复、并发、限额与 ind
 2. 实现 wire validation、`memory.manage` 和独立 `memory_ttl` 模块；先用纯状态机测试目录投影与候选边界。
 3. 接入 apply/recovery、逐项 strict commit、audit/Outbox、metrics 和 index 同步；增加故障、并发、checkpoint/backup/restart测试。
 4. 同步 OpenAPI、SDK、C ABI适用范围、运维/测试/需求矩阵和 HTTP E2E；执行完整生产门禁。
-5. 在 clean production revision 上生成 `/dev-data` 算法报告；物理 HDD、原生双架构和长期干扰未执行则相应需求继续保持 `Partial`。
+5. 在 clean production revision 上生成 `${PERSISTENT_DIR}` 算法报告；物理 HDD、原生双架构和长期干扰未执行则相应需求继续保持 `Partial`。
 
 ## 不采用的方案
 
@@ -161,4 +161,4 @@ src/engine/memory_ttl_tests.rs       状态机、恢复、并发、限额与 ind
 
 绑定`e093b3a`的x86-64 release报告在100k current、10%到期和batch 1/16/128/1000上完成30对交替样本。expiry目录相对全扫描的P95 wall比例依次为0.0020%、0.0093%、0.1024%、1.0795%，线程CPU比例为0.0021%、0.0097%、0.1088%、1.0946%，四组均通过至少5倍门禁；逐样本结果与全扫描oracle相同。计时区间physical read/write为0，因此这是resident算法证据。
 
-报告位于`/dev/sdd1` ext4，但设备型号是Virtual Disk；它不是物理HDD认证。1m、0/1/90%到期、1000 tenant、cold/warm逐项fsync、前台search/ingest/checkpoint/backup干扰、法规擦除/hold，以及原生ARM64仍保持开放。该结果不授权新压缩、手写SIMD、Direct I/O或`io_uring`；现有共通CRC在本机选择`x86_pclmulqdq`且不改变磁盘字节。
+报告位于`${TEST_BLOCK_DEVICE}` ext4，但设备型号是Virtual Disk；它不是物理HDD认证。1m、0/1/90%到期、1000 tenant、cold/warm逐项fsync、前台search/ingest/checkpoint/backup干扰、法规擦除/hold，以及原生ARM64仍保持开放。该结果不授权新压缩、手写SIMD、Direct I/O或`io_uring`；现有共通CRC在本机选择`x86_pclmulqdq`且不改变磁盘字节。

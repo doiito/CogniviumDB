@@ -24,7 +24,7 @@ cargo test -p cognivium-index-bm25-paged --offline
 cargo clippy -p cognivium-index-bm25-paged --all-targets --offline -- -D warnings
 ```
 
-组件测试覆盖空generation、三种codec、Any/All/Phrase、多tenant、eager/paged候选顺序和score bits、stream publish/range reopen、30,000项分级目录、目录top CRC、有效Manifest下data页损坏、页fence、跨页排序、单次合并source read、Provider/调用方预算、query memory、Runtime build/open/apply所有权，以及overlay新增/替换/删除/Noop/回退。外部路径另覆盖run/目录spill与归并、三文件逐字节oracle、空receipt、重复投影、单记录shape、冻结计划篡改、Projection绑定前置拒绝、构建期source摘要变化失败关闭，以及Projection证明大于旧启发式时仍选择安全证明。Engine测试覆盖Claim build/activate/base+overlay/restart/backup/restore、Memory build/activate/base+overlay/restart、External与I/O指标、错误logical index组合和启动前内存配置拒绝。测试工作目录由仓库所在持久`/dev-data`目录创建；这些是功能证据，不作为HDD延迟数据。
+组件测试覆盖空generation、三种codec、Any/All/Phrase、多tenant、eager/paged候选顺序和score bits、stream publish/range reopen、30,000项分级目录、目录top CRC、有效Manifest下data页损坏、页fence、跨页排序、单次合并source read、Provider/调用方预算、query memory、Runtime build/open/apply所有权，以及overlay新增/替换/删除/Noop/回退。外部路径另覆盖run/目录spill与归并、三文件逐字节oracle、空receipt、重复投影、单记录shape、冻结计划篡改、Projection绑定前置拒绝、构建期source摘要变化失败关闭，以及Projection证明大于旧启发式时仍选择安全证明。Engine测试覆盖Claim build/activate/base+overlay/restart/backup/restore、Memory build/activate/base+overlay/restart、External与I/O指标、错误logical index组合和启动前内存配置拒绝。测试工作目录由仓库所在持久`${PERSISTENT_DIR}`目录创建；这些是功能证据，不作为HDD延迟数据。
 
 ## 尚未关闭
 
@@ -37,4 +37,4 @@ cargo clippy -p cognivium-index-bm25-paged --all-targets --offline -- -D warning
 - ADR-0102以严格Linux thread schedstat纳秒修复CPU分辨率，非忽略测试覆盖解析、倒退和单调增长。clean-tree 30对精确CPU区间上界1.347%、P95回归2.942%，仍未通过；wall一次3.564 s长尾对应3.125 s device service和3.132 s final，而CPU仅476.29 ms、governor wait为0。该共享虚拟盘不能关闭1%开销门禁，需独占物理介质/固定电源频率复测。
 - x86-64持久虚拟盘的两分布×三codec×30组交替样本已完成并拒绝切换Raw默认；尚无指定物理HDD的cold/warm、干扰、队列深度样本，也无当前格式的原生ARM64生产测试，现有证据不授权默认启用压缩、`io_uring`或Direct I/O。
 
-1m基线与Projection复测原始证据分别见[旧规模报告](performance-reports/2026-09-12-paged-fulltext-1m-scale.json)和[输出形状报告](performance-reports/2026-09-13-paged-fulltext-output-shape-1m.json)；偏斜/并发证据、distinct优化及run内存整形复测分别见[对抗性容量报告](performance-reports/2026-09-13-paged-fulltext-projection-adversarial.json)、[distinct容量报告](performance-reports/2026-09-13-paged-fulltext-distinct-projection-adversarial.json)与[run内存报告](performance-reports/2026-09-13-paged-fulltext-run-memory-adversarial.json)。clean报告分别绑定`9596aba`、`b52be9a`、`96fa778`与`259d712`。路径仍为持久虚拟ext4，未执行受控cold cache，故只关闭容量/资源合同，不关闭HDD延迟或codec裁决。
+1m基线与Projection复测原始证据分别见旧规模报告（本地留存）和输出形状报告（本地留存）；偏斜/并发证据、distinct优化及run内存整形复测分别见对抗性容量报告（本地留存）、distinct容量报告（本地留存）与run内存报告（本地留存）。clean报告分别绑定`9596aba`、`b52be9a`、`96fa778`与`259d712`。路径仍为持久虚拟ext4，未执行受控cold cache，故只关闭容量/资源合同，不关闭HDD延迟或codec裁决。

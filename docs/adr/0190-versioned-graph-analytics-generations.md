@@ -120,7 +120,7 @@ provider 注册、algorithm ID/version 与 config 均进入摘要。重复/未�
 关系过滤、空图、幂律高度数、确定性、seed 差异、无收敛、预算中止和错误注入。集成门禁覆盖 build/activate/query、
 写入后 stale、维护重建、并发 CAS、回滚、restart、backup/restore、artifact corruption、权限和“零自动 Claim 晋升”。
 
-非功能门禁在 `/dev-data` 持久文件系统执行，不在 tmpfs 冒充磁盘；保存构建 wall/CPU、峰值受治理内存/RSS、输入/输出/
+非功能门禁在 `${PERSISTENT_DIR}` 持久文件系统执行，不在 tmpfs 冒充磁盘；保存构建 wall/CPU、峰值受治理内存/RSS、输入/输出/
 scratch bytes、压缩比、CRC/codec 工作量、页/extent/source、P50/P95/P99、stale lag 和 write amplification。物理 HDD
 必须记录型号、转速/CMR-SMR、文件系统、队列和 cold/warm 条件；虚拟 `ROTA=1` 只能作为持久软件门禁。
 

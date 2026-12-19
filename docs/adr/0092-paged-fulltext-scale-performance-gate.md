@@ -37,7 +37,7 @@
 ## 实施顺序
 
 1. 实现生成器、报告schema、解析式查询oracle和持久路径拒绝。
-2. 先运行小规模smoke，验证失败与账本；再在`/dev-data`执行1m Raw scale。
+2. 先运行小规模smoke，验证失败与账本；再在`${PERSISTENT_DIR}`执行1m Raw scale。
 3. 根据报告定位run/merge/final/query瓶颈，先优化算法与I/O形状，再决定是否需要codec/SIMD/I/O后端实验。
 4. 补30样本codec与双原生物理HDD报告；只有全部硬门禁满足才更新默认策略。
 
@@ -45,6 +45,6 @@
 
 - 2026-09-12：实现独立ignored production-profile门禁。游标source两遍确定性生成、四维shape、External receipt/workspace/capacity/父内存守恒、无staging、VerifiedRange open及Any/All/Phrase/missing解析式oracle已在10k smoke通过。
 - harness拒绝`/tmp`、`/dev/shm`、tmpfs与ramfs，报告路径必须预先不存在；报告记录源码状态、文件系统、CRC kernel、构建/open/query、逻辑I/O、process I/O、峰值内存和已知限制。10k仅验证工具本身，未保留为规模证据；后续clean-tree 1m报告已执行并归档如下。
-- clean-tree提交`c11f36b`的[1m Raw报告](../performance-reports/2026-09-12-paged-fulltext-1m-scale.json)在`/dev/sdd1`持久ext4完成：37.161 s构建并耐久发布，83个初始run、3个归并轮次，三文件562.41 MiB；Runtime声明峰值65.03 MiB/2 GiB，query峰值29.77 MiB/256 MiB，结束used均为零。scratch峰值972.02 MiB，累计写1.64 GiB、读5.62 GiB，所有103个scratch均删除；Any/All/Phrase为1.18/1.92/2.04 ms，missing为0.20 ms，25次source read共1.41 MiB，零CRC/读取错误。
+- clean-tree提交`c11f36b`的1m Raw报告（本地留存）在`${TEST_BLOCK_DEVICE}`持久ext4完成：37.161 s构建并耐久发布，83个初始run、3个归并轮次，三文件562.41 MiB；Runtime声明峰值65.03 MiB/2 GiB，query峰值29.77 MiB/256 MiB，结束used均为零。scratch峰值972.02 MiB，累计写1.64 GiB、读5.62 GiB，所有103个scratch均删除；Any/All/Phrase为1.18/1.92/2.04 ms，missing为0.20 ms，25次source read共1.41 MiB，零CRC/读取错误。
 - 该单样本关闭1m默认Provider配额与资源守恒，不关闭延迟分布或物理HDD。OS计数仅28 KiB storage read，表明查询主要命中cache。容量准入保守预留46.62 GiB，而实际process storage write约2.19 GiB；它没有导致本次拒绝，但属于需要以可信Analyzer输出shape继续收紧的容量放大项，不能据此放宽Store失败关闭规则。
 - ADR-0094随后完成x86-64持久虚拟盘100k×30 codec分布；两候选均因至少一类分布违反query/build/artifact硬门槛而被拒绝成为默认。物理HDD与原生ARM64的相同矩阵仍开放。

@@ -71,7 +71,7 @@ src/bin/cogniviumd.rs                        环境配置与启动可观测性
 - 所有六类 Engine 提交入口以及 TTL reaper 走同一 append 路径；大 Outbox/Unicode/最大合法正文的 payload 字节进入计划，不能用逻辑对象大小代替 serialized bytes。
 - metrics、启动日志、环境变量、运维文档、需求矩阵、architecture/formal-doc、strict Clippy、workspace all-target、production build、进程 E2E 和 publication fault suite 全部通过。
 - x86-64 与 ARM64 使用同一显式整数公式和磁盘字节；交叉编译只是静态门禁，原生双架构故障/格式互换才关闭架构认证。
-- `/dev-data` 持久盘执行至少 30 对 normal/rotation append 容量门禁开关基准，分别报告 plan/observation/reservation CPU、wall、device wait、fsync 和 process I/O；Virtual Disk 不算物理 HDD。
+- `${PERSISTENT_DIR}` 持久盘执行至少 30 对 normal/rotation append 容量门禁开关基准，分别报告 plan/observation/reservation CPU、wall、device wait、fsync 和 process I/O；Virtual Disk 不算物理 HDD。
 - 指定物理 HDD 上再执行 cold/warm、接近 emergency boundary、前台提交与 External build/checkpoint/backup 干扰的 P95/P99 和吞吐测试。没有该证据不改变压缩、Direct I/O、`io_uring` 或 CRC backend 策略。
 
 ## 实施顺序
@@ -80,7 +80,7 @@ src/bin/cogniviumd.rs                        环境配置与启动可观测性
 2. 实现共通文件系统观测、WAL 计划/RAII、配置与指标；让索引 Store 复用共通实现。
 3. 增加 WAL 单元/故障/共享账本测试，再验证所有 Engine 提交入口、恢复和 HTTP 映射。
 4. 同步 CLI、README、Operations、测试和需求矩阵，执行完整生产门禁。
-5. 在 clean production revision 上生成 `/dev-data` 30 对报告；物理 HDD 与原生 ARM64 无法在当前环境执行时保持硬门禁开放。
+5. 在 clean production revision 上生成 `${PERSISTENT_DIR}` 30 对报告；物理 HDD 与原生 ARM64 无法在当前环境执行时保持硬门禁开放。
 6. 后续独立 ADR 把 checkpoint/compaction、备份和 pinned generation 峰值纳入同一账本，并定义长期未 checkpoint WAL/Outbox 债务告警与限额。
 
 ## 不采用

@@ -64,4 +64,4 @@ recovery pack 将启动的历史重放变为一个 pack 与短 WAL tail 的大�
 
 逐 publication 点 Error/unwind/exit、旧/新 Manifest 分支、备份/reader pin、启动 orphan 隔离、删除失败债务和磁盘满必须通过。默认/full-feature/production、3000 行、六组 E2E、实际旧 writer、原生 x64/ARM64 与双向备份为硬门禁。
 
-在 `/dev-data` 持久介质保存 30 对：原完整 WAL 恢复与 pack+tail 的等价业务结果；checkpoint 创建/持锁时间、pack 编码/校验、恢复 open/verify、文件数/空间与进程 I/O。Raw/adaptive、尾部 0/1/大段、热/冷条件分开。Virtual Disk/ROTA=1 不算真实 HDD；最终还需记录物理 HDD 型号/CMR-SMR/转速/RAID/文件系统/缓存设置，在超缓存规模、1/2/4 GiB cgroup、并发摄取/查询/维护、24h/7d/30d 下验证债务和 P99。没有证据就不启用新 SIMD、io_uring、Direct I/O 或默认压缩。
+在 `${PERSISTENT_DIR}` 持久介质保存 30 对：原完整 WAL 恢复与 pack+tail 的等价业务结果；checkpoint 创建/持锁时间、pack 编码/校验、恢复 open/verify、文件数/空间与进程 I/O。Raw/adaptive、尾部 0/1/大段、热/冷条件分开。Virtual Disk/ROTA=1 不算真实 HDD；最终还需记录物理 HDD 型号/CMR-SMR/转速/RAID/文件系统/缓存设置，在超缓存规模、1/2/4 GiB cgroup、并发摄取/查询/维护、24h/7d/30d 下验证债务和 P99。没有证据就不启用新 SIMD、io_uring、Direct I/O 或默认压缩。

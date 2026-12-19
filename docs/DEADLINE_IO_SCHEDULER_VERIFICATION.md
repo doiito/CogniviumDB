@@ -25,7 +25,7 @@ resource-governor 29 个非 ignored 测试全部通过。workspace all-target/al
 
 ## 三轮 production CPU 消融
 
-三个报告均使用 production profile、固定 4,096 waiter、每样本 128 次选择、每 case 30 对交替次序。所有 waiter deadline 相同，因此两臂输出相同；计时状态常驻内存，不执行文件 I/O。报告与构建产物位于 `/dev/sdd1` 的 `/dev-data` 持久 ext4，不使用 `/tmp` 或 tmpfs。
+三个报告均使用 production profile、固定 4,096 waiter、每样本 128 次选择、每 case 30 对交替次序。所有 waiter deadline 相同，因此两臂输出相同；计时状态常驻内存，不执行文件 I/O。报告与构建产物位于 `${TEST_BLOCK_DEVICE}` 的 `${PERSISTENT_DIR}` 持久 ext4，不使用 `/tmp` 或 tmpfs。
 
 | 实现 | workload | 基线 P95 | 候选 P95 | 配对均值变化 | 95% 区间 | 裁决 |
 |---|---:|---:|---:|---:|---:|---|

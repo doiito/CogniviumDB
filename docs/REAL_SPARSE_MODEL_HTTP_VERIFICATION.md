@@ -19,7 +19,7 @@ HTTP辅助复用现有版本的dev-only客户端依赖；生产库及服务代�
 ## 已执行证据
 
 日志目录为本分支`target/verification/adr-0367/`，数据根为其`tmp/`，不使用tmpfs或云服务器。
-使用Rust 1.98.1、原生GCC `/usr/local/gcc-14.2.0`；ARM64诊断固定使用`/base-devp/rust-builder-linux-musl-14.2.0`。
+使用Rust 1.98.1、原生GCC `/usr/local/gcc-14.2.0`；ARM64诊断固定使用`${COGNIVIUM_RUST_BUILDER_ROOT}`。
 
 - `http-first.log`：首次退出101，真实daemon已启动、认证/写入/build/replay已执行，
   但测试错误假设首个generation为1，实际为2；原始现场`.tmpgisnfl`保留。

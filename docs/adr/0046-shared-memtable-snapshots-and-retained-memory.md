@@ -41,7 +41,7 @@ lazy delta cursor 返回共享行 locator，仅在 winner 被物化时复制 pay
 - delta：逐 ID/每 snapshot 与历史 oracle 对拍；冻结/删除后旧 snapshot 不变；快照和单点选择不 clone 全表或全部 payload；保留预算耗尽拒绝批次且 head/可见性不变，释放旧 reader 后恢复。
 - scan/maintenance：early stop、同 ID 跨 source 的覆盖/type-change/tombstone、重复 key fail-closed，验证 shared handle 生命周期；freeze/checkpoint/迁移仍受同一个 pool 管理，并通过文件 reopen/backup/lease 测试。
 - 性能：1k/10k（可扩展 100k）× 128 B/4 KiB，非空 memtable；快照、snapshot+point、持有 reader 时的写入、顺序 cursor/early stop、freeze/checkpoint 分项。与真实旧 BTree 深 clone 对照，至少 30 批次、完整结果 oracle、分位数/样本分布、retained bytes/peak、写入回归和快照随规模增长趋势。
-- 文件与 Engine 集成在 `/dev-data`；CPU/memory-only 对照明确不称 HDD I/O。补充 checkpoint 后再写入的 HTTP 当前/历史 GET，不能只在空 memtable 断言性能。
+- 文件与 Engine 集成在 `${PERSISTENT_DIR}`；CPU/memory-only 对照明确不称 HDD I/O。补充 checkpoint 后再写入的 HTTP 当前/历史 GET，不能只在空 memtable 断言性能。
 - fmt/clippy/full tests、3000 行/依赖方向/正式文档门禁、Raw/压缩 E2E、原生 x86-64/ARM64、双向备份互操作全部阻断。结果与未完成范围写入 PERFORMANCE 和需求矩阵。
 
 ## 实现边界与后续必做项

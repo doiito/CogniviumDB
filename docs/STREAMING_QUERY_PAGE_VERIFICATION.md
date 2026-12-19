@@ -3,7 +3,7 @@
 - 设计：[ADR-0274](adr/0274-logical-order-streaming-query-pages.md)、[ADR-0275](adr/0275-advisory-ordered-index-degradation.md)、[ADR-0276](adr/0276-pluggable-ordered-identity-provider-registry.md)
 - 日期：2026-09-24
 - 工具：`cognivium-query-page-bench`、`scripts/bench-query-page-hdd.sh`
-- 环境：原生x86-64进程，`/dev/sdd1`上的持久ext4；没有使用`/tmp`或tmpfs
+- 环境：原生x86-64进程，`${TEST_BLOCK_DEVICE}`上的持久ext4；没有使用`/tmp`或tmpfs
 
 ## 合同与实现边界
 
@@ -64,9 +64,9 @@ SHA-256为`6474e0abdcf8def894ed061ec726f4c891b32a5bd597d7ef6578a5d45af657e8`。
 | 流式authority工作 | 不适用 | 10,000 IDs / 40 batches | 每页1批 |
 
 原始报告分别位于
-[`2026-09-24-query-page-10k-x86-64-persistent-ext4.json`](performance-reports/2026-09-24-query-page-10k-x86-64-persistent-ext4.json)
+`2026-09-24-query-page-10k-x86-64-persistent-ext4.json`（本地留存）
 和
-[`2026-09-24-query-page-full-10k-x86-64-persistent-ext4.json`](performance-reports/2026-09-24-query-page-full-10k-x86-64-persistent-ext4.json)。
+`2026-09-24-query-page-full-10k-x86-64-persistent-ext4.json`（本地留存）。
 1,000行×10样本的生产smoke也独立保留，未覆盖上述正式矩阵。
 
 ## 性能技术裁决

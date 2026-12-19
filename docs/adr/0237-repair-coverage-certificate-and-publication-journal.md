@@ -220,7 +220,7 @@ ADR-0265将后继计划升级为v7并补入audit旧值/读回、独立写入及�
 4. journal每个create/write/sync/rename/delete边界的Error、panic和独立进程exit；
 5. 发布E2E：旧CURRENT或完整新CURRENT二选一、同目标幂等、名称冲突、旧代lease与在线reader切换；
 6. 重复Hash计数：同一无故障尝试每个最终文件只出现一次内容proof，rename后只读Manifest/metadata；
-7. `/dev-data`持久卷功能与故障测试，独占物理HDD 1/4/16 MiB leaf至少30对；
+7. `${PERSISTENT_DIR}`持久卷功能与故障测试，独占物理HDD 1/4/16 MiB leaf至少30对；
 8. 原生x86-64/ARM64分别生产、恢复、发布并交换Manifest/ledger/journal/receipt规范字节。
 
 ## 10. 当前实现边界
@@ -261,7 +261,7 @@ Manifest/精确namespace/OS文件身份，再执行一次Flat强摘要或Merkle 
 create/write/sync/rename、每次双槽推进、control删除、generation移动、碰撞候选清理和CURRENT前后原29个
 故障case已由ADR-0265扩展为包含audit/回收边界的41个case，均已分别通过Error、panic和独立进程`exit(86)`后的真实store重开与幂等恢复；共通CURRENT.next
 的内部边界沿用已认证的普通发布协议。相关测试位于独立`repair_publication_tests.rs`，源码文件仍低于
-3,000行。此证据是`/dev-data`持久虚拟盘的功能/故障证明，不能冒充物理HDD性能或原生ARM64认证。
+3,000行。此证据是`${PERSISTENT_DIR}`持久虚拟盘的功能/故障证明，不能冒充物理HDD性能或原生ARM64认证。
 
 ADR-0260已接入真实Engine语义适配并通过完整Flat repair发布E2E；ADR-0261进一步以真实socket
 组合远端Manifest/extent、语义收据和最终发布；ADR-0262又交付有界远端Merkle规划，ADR-0263交付

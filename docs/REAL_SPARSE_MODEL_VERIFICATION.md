@@ -41,7 +41,7 @@ ADR-0366使用现有Provider的强类型规范摘要准入，不比较原始序�
 
 ## 已执行结果
 
-固定Rust 1.98.1、原生GCC `/usr/local/gcc-14.2.0`，交叉使用`/base-devp/rust-builder-linux-musl-14.2.0`。
+固定Rust 1.98.1、原生GCC `/usr/local/gcc-14.2.0`，交叉使用`${COGNIVIUM_RUST_BUILDER_ROOT}`。
 日志保存在`target/verification/adr-0364/`，原始模型及许可证保存在工作区持久`third_party/model-assets/`。
 
 - `real-model-envelope-fix.log`：真实模型专项最终1项通过（47.01秒），包含下述完整功能流程。
@@ -63,6 +63,6 @@ padding、全量ordinal/weight对拍、期限/预算拒绝和session归还；数
 Engine专项覆盖真实build/activate、tenant隔离、增量/状态upsert/delete、替代generation/rollback、
 FullArtifact、重开追平、backup/verified seed/restore及缺少runtime拒绝；必须实际执行成功才能记录通过。
 
-本机资产和受测数据位于`/dev-data`，不把虚拟持久盘称为物理HDD。8 GiB父配额属于明确功能fixture政策，
+本机资产和受测数据位于`${PERSISTENT_DIR}`，不把虚拟持久盘称为物理HDD。8 GiB父配额属于明确功能fixture政策，
 不是实际native分配上限或RSS测量。原生ARM64、中文/领域金标、质量/吞吐/P99/RSS、长期故障/性能、
 原生调用取消、第八槽、完整production profile及合并后全workspace/production/SDK/E2E仍开放。

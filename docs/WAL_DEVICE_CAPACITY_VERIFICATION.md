@@ -24,7 +24,7 @@ WAL 与 External 索引构建复用由设备 identity 注册的同一个 `Device
 
 ## 性能门禁
 
-原始报告：[2026-09-13-wal-capacity-admission-ab.json](performance-reports/2026-09-13-wal-capacity-admission-ab.json)  
+原始报告：2026-09-13-wal-capacity-admission-ab.json（本地留存）
 SHA-256：`457f732e98efd11694bc1dc736e706a7544a4090be2f211df93bfc430ebc3647`
 
 报告在 clean `46c99da` 上由 production profile 生成，`source_dirty_excluding_user_gitignore=false`。测试执行 30 个交替配对，每个 arm 2,048 次；raw arm 只调用共通 `statvfs` 观测，governed arm再执行设备 metadata admission、4,096-byte 共享容量预留和立即 RAII 释放。所有结果是每次操作归一化纳秒：
@@ -38,14 +38,14 @@ governed/raw 的 P95 wall 比例为 0.962，P95 CPU 比例为 1.295；两者均�
 
 共完成 61,440 次 capacity admissions，拒绝 0，峰值/最后预留 4,096 bytes，结束 `reserved_bytes=0`。计时矩阵的 Linux process physical read/write bytes 都为 0，说明本报告测量 warm filesystem metadata 与锁/计数开销，不测 WAL data sync 或物理介质吞吐。
 
-运行环境为 x86-64、`/dev/sdd1` ext4；设备报告 `ROTA=1` 但型号为 `Virtual Disk`。因此该结果不是物理 HDD 认证，也不能替代 native ARM64。
+运行环境为 x86-64、`${TEST_BLOCK_DEVICE}` ext4；设备报告 `ROTA=1` 但型号为 `Virtual Disk`。因此该结果不是物理 HDD 认证，也不能替代 native ARM64。
 
 复现命令：
 
 ```bash
-mkdir -p /dev-data/.../wal-capacity
-COGNIVIUM_WAL_CAPACITY_ROOT=/dev-data/.../wal-capacity \
-COGNIVIUM_WAL_CAPACITY_REPORT=/dev-data/.../new-report.json \
+mkdir -p ${PERSISTENT_DIR}
+COGNIVIUM_WAL_CAPACITY_ROOT=${PERSISTENT_DIR} \
+COGNIVIUM_WAL_CAPACITY_REPORT=${PERSISTENT_DIR}/new-report.json \
 cargo test --locked --offline --profile production -p cognivium-wal \
   --test performance wal_capacity_admission_cost -- --ignored --nocapture
 ```

@@ -18,14 +18,14 @@
 - 错误 decoded length、截断流、encoded/decoded CRC、膨胀限制、未知 ID/version、descriptor/页 codec 错绑，错误后输出无 stale bytes；
 - LZ4 Columnar 固定摘要 `1ec1529cae5bc1a106d473b22e5338162b1756c1702610fc9df382d43b5df547`；LZ4 recovery pack 固定摘要 `7f9b812426bc8b282e39dcd760a60eed9e237f66ed792383a3674c52b9f4e196`；
 - 既有 recovery pack Raw/Zstandard 摘要分别固定为 `72a8007f02c8d6b53f59d4a54a20df484b526fa760e23434f42603898dc23d8e` 和 `39f34990208c0f6670c3dc0936f7238ac7bdec912a6f7a4f6658cfea44fea1e4`，Columnar Zstandard golden 也保持不变；
-- auto/portable CRC 生成文件逐 byte 相同；两种 CRC × LZ4 payload/recovery pack 的 production HTTP、range checkpoint、full checkpoint、backup、verify、停服重开和 source-pressure E2E 均在 `/dev-data` 持久测试根通过；
-- 完整 `scripts/verify.sh` 在持久 `/dev-data` 测试根以退出码 0 通过：workspace format/Clippy/tests、locked production build、Rust/Go/Java 8 SDK、C ABI 与 sanitizer、发布/WAL/备份/恢复故障注入、旧 writer 兼容，以及 Raw/Zstandard/LZ4 × auto/portable CRC 的八组服务 E2E。架构与正式文档门禁通过，所有新增源码文件少于 3000 行。
+- auto/portable CRC 生成文件逐 byte 相同；两种 CRC × LZ4 payload/recovery pack 的 production HTTP、range checkpoint、full checkpoint、backup、verify、停服重开和 source-pressure E2E 均在 `${PERSISTENT_DIR}` 持久测试根通过；
+- 完整 `scripts/verify.sh` 在持久 `${PERSISTENT_DIR}` 测试根以退出码 0 通过：workspace format/Clippy/tests、locked production build、Rust/Go/Java 8 SDK、C ABI 与 sanitizer、发布/WAL/备份/恢复故障注入、旧 writer 兼容，以及 Raw/Zstandard/LZ4 × auto/portable CRC 的八组服务 E2E。架构与正式文档门禁通过，所有新增源码文件少于 3000 行。
 
 原生 ARM64 job 和跨架构 backup consumer 已进入 CI 阻断矩阵，但当前尚无本提交的远端成功记录，因此本节不能宣称双原生门禁完成。本机 `aarch64-unknown-linux-musl` 诊断检查也因没有目标 C 编译器而停在依赖的 NEON 头文件编译前置阶段，尚未进入项目 crate 编译；该环境问题不能记作产品通过或产品失败。固定 digest 与 cross compile 只能提前发现问题，不能替代原生执行。
 
 ## CPU-resident 三算法对照
 
-原始报告：[lz4-codec-cpu.json](performance-reports/2026-09-11-lz4-codec-cpu.json)，SHA-256 `b767fbdea3795ffc0697d706923fac6b6da34b9fb114a87c9cfa798e6a4a3342`。production profile；16/32/64 KiB × repeated/periodic251/random；每算法 30 个轮换顺序样本，每样本 64 次；计时包含有界输出分配、session contract 检查和生产 CRC 语义，不含 I/O。
+原始报告：lz4-codec-cpu.json（本地留存），SHA-256 `b767fbdea3795ffc0697d706923fac6b6da34b9fb114a87c9cfa798e6a4a3342`。production profile；16/32/64 KiB × repeated/periodic251/random；每算法 30 个轮换顺序样本，每样本 64 次；计时包含有界输出分配、session contract 检查和生产 CRC 语义，不含 I/O。
 
 32 KiB repeated 页的 Raw/LZ4/Zstandard encoded bytes 为 32,768/204/84；encode P50 为 59.2/130.4/147.7 µs，decode P50 为 51.1/108.9/85.2 µs（均为 64 次）。LZ4 encode 比 Zstandard 快约 11.7%，但 decode 慢约 27.8%，且 Zstandard 文件更小。16 KiB 方向相似；64 KiB repeated 上 LZ4 encode 和 decode 都未胜过 Zstandard。直接压缩 random 会使 LZ4/Zstandard 分别约膨胀 0.4%/0.03%，生产 adaptive prescreen 不会写这些结果。
 
@@ -33,9 +33,9 @@
 
 ## 持久文件 30 对 A/B
 
-主报告：[lz4-persistent-codec-ab.json](performance-reports/2026-09-11-lz4-persistent-codec-ab.json)，SHA-256 `4b2b0615a496fa865a7581eef790419749477ef01c6f09a884aca32a1a907202`。辅助 writer 发射报告：[lz4-writer-persistent.json](performance-reports/2026-09-11-lz4-writer-persistent.json)，SHA-256 `4e2ec5ac2c0f8f98a573e2b282c0c8e7e6e3b8f4ce2611e83b96340ac825cb0e`。
+主报告：lz4-persistent-codec-ab.json（本地留存），SHA-256 `4b2b0615a496fa865a7581eef790419749477ef01c6f09a884aca32a1a907202`。辅助 writer 发射报告：lz4-writer-persistent.json（本地留存），SHA-256 `4e2ec5ac2c0f8f98a573e2b282c0c8e7e6e3b8f4ce2611e83b96340ac825cb0e`。
 
-环境为 x86-64、Linux 6.18.33.2 WSL2、`/dev/sdd1` ext4、`ROTA=1 Virtual Disk`。主报告对 16/32/64 KiB 页、repeated/mixed/random、Raw/LZ4/Zstandard 各采 30 个按样本轮换顺序的 fresh-file 样本。每文件 512×4 KiB payload；写计时包含 authority/payload encode、全部页/列/group CRC、bounded vectored write 和 `sync_all`；随后立即重开、读取和权威解码。未 drop cache，主机不独占。
+环境为 x86-64、Linux kernel WSL2、`${TEST_BLOCK_DEVICE}` ext4、`ROTA=1 Virtual Disk`。主报告对 16/32/64 KiB 页、repeated/mixed/random、Raw/LZ4/Zstandard 各采 30 个按样本轮换顺序的 fresh-file 样本。每文件 512×4 KiB payload；写计时包含 authority/payload encode、全部页/列/group CRC、bounded vectored write 和 `sync_all`；随后立即重开、读取和权威解码。未 drop cache，主机不独占。
 
 | 页 | 策略 | repeated 文件 | encode/write/sync vs Raw，均值与 95% CI | warm reopen/decode vs Raw，均值与 95% CI |
 |---:|---|---:|---:|---:|
@@ -62,12 +62,12 @@ io_uring、Direct I/O、自定义 SIMD、字典和整数编码仍是独立设计
 ## 复现
 
 ```bash
-mkdir -p /dev-data/cognivium-bench
+mkdir -p ${PERSISTENT_DIR}
 COGNIVIUM_LZ4_CPU_REPORT=$PWD/docs/performance-reports/lz4-cpu.json \
   cargo test --profile production -p cognivium-page-codec --test performance \
   raw_lz4_zstd_cpu_ab --locked --offline -- --ignored --exact --nocapture
 
-COGNIVIUM_LZ4_HDD_ROOT=/dev-data/cognivium-bench \
+COGNIVIUM_LZ4_HDD_ROOT=${PERSISTENT_DIR} \
 COGNIVIUM_LZ4_HDD_REPORT=$PWD/docs/performance-reports/lz4-persistent.json \
   cargo test --profile production -p cognivium-storage-columnar \
   format_v3::hdd_codec_bench::persistent_codec_ab --locked --offline \

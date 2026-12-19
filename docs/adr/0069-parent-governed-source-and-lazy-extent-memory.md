@@ -75,7 +75,7 @@ embedded 隔离构造器建立 checked 本地根，至少覆盖 memtable、resid
 2. 实现 governed source owner，接入 v2/v3 open、verify、full-group、metadata 与 payload extent；保留原 public 非治理 helper 的兼容语义。
 3. 接入 lazy metadata、decoded extent 和 page output scratch，补齐替换、错误、panic、pin/drop 与额度恢复测试。
 4. 将 usage 映射到 LocalStorage、Engine 和 `/metrics`，增加创建目录前配置负路径。
-5. 运行格式、架构、全特性 clippy、全量/故障/进程/E2E 门禁；在 `/dev-data` production profile 复测选择性 point/lazy 读取，报告父子 peak 与 source calls/bytes。无法控制物理冷读时必须明确标为持久工作盘热缓存未知。
+5. 运行格式、架构、全特性 clippy、全量/故障/进程/E2E 门禁；在 `${PERSISTENT_DIR}` production profile 复测选择性 point/lazy 读取，报告父子 peak 与 source calls/bytes。无法控制物理冷读时必须明确标为持久工作盘热缓存未知。
 
 ## 验收门禁
 

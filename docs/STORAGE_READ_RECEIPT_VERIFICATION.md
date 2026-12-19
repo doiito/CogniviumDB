@@ -38,7 +38,7 @@ interrupt和short progress。Memory/resident与Delta路径报告backend已知零
 
 本批没有改变持久格式、CRC/压缩算法、extent规划或默认I/O backend，也没有运行新的性能A/B。`backend.bytes`
 是进程positioned-read完成量，页缓存命中时leaf device可以没有物理读取，因此字段不命名为physical bytes。
-`/dev-data`虽为持久ext4，当前leaf仍报告Virtual Disk；不能把它写成物理HDD认证，也不使用`/tmp`/tmpfs结果裁决
+`${PERSISTENT_DIR}`虽为持久ext4，当前leaf仍报告Virtual Disk；不能把它写成物理HDD认证，也不使用`/tmp`/tmpfs结果裁决
 存储性能。
 
 发布前仍需在目标x86-64和ARM64原生机器完成格式/收据语义互换，并在指定物理HDD记录设备身份、cold/warm、

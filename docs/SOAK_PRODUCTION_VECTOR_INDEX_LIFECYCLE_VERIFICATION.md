@@ -50,9 +50,9 @@ Production Complete索引轮转仍为`Partial`。
 - `./scripts/check-architecture.sh`与`./scripts/check-formal-docs.sh`：通过；架构检查覆盖72个受保护HTTP handler、
   Rust 1.98.1、73个manifest及CI/Docker工具链钉住。
 - `./scripts/check-client-sdk.sh`：Rust、Go、Java 8、Python和TypeScript合同、边界、可复现制品及offline smoke通过。
-- `./scripts/check-arm64-cross.sh`：使用`/base-devp/rust-builder-linux-musl-14.2.0`中的
+- `./scripts/check-arm64-cross.sh`：使用`${COGNIVIUM_RUST_BUILDER_ROOT}`中的
   `aarch64-linux-musl` GCC 14.2.0完成全workspace/target/feature检查。
-- `TMPDIR`指向仓库所在`/dev/sdd1` ext4持久目录后执行`./scripts/test-e2e.sh`：真实production daemon完整E2E通过，
+- `TMPDIR`指向仓库所在`${TEST_BLOCK_DEVICE}` ext4持久目录后执行`./scripts/test-e2e.sh`：真实production daemon完整E2E通过，
   包括分页全文、分页向量、图索引生命周期、持久delta、量化计数、backup和restart恢复。
 
 ## 未关闭硬门禁

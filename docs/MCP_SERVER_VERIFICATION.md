@@ -39,7 +39,7 @@
 P50/P95为376.52/447.61 ms，中位10,662.4 responses/s；122,880个响应中1,328个成功、121,552个为可重试
 `SERVER_BUSY`，每个样本的进程外HTTP oracle peak均精确为8且calls等于成功数。RSS增量最大12.64 MiB，最大
 `VmHWM`为19.00 MiB；全部样本无重复/缺失ID、其他错误、secret泄漏、major fault或physical read。原始报告为
-[2026-09-30-mcp-process-rss-stdio.json](performance-reports/2026-09-30-mcp-process-rss-stdio.json)，SHA-256
+2026-09-30-mcp-process-rss-stdio.json（本地留存），SHA-256
 `5240bb0ec7555faec04bca07f13725b1e73e4005d653c8af757d42741bb731bc`。
 
 `./scripts/test-mcp-server-fuzz.sh`在干净实现提交`6081a1a`上使用`cargo-fuzz 0.13.2`、
@@ -48,7 +48,7 @@ framing达到97 edges/462 features，JSON validation达到985 edges/4,198 featur
 零failure artifact。包含编译和campaign子进程的10 ms轮询进程树峰值分别为496,864/617,088 KiB，
 不解释为纯runtime RSS。当前WSL2沙箱不允许LSan所需ptrace，因此报告显式记录`leak_detection=false`；
 ASan与coverage instrumentation未关闭。原始报告为
-[2026-09-30-mcp-coverage-guided-fuzz-x86-64.json](performance-reports/2026-09-30-mcp-coverage-guided-fuzz-x86-64.json)，
+2026-09-30-mcp-coverage-guided-fuzz-x86-64.json（本地留存），
 SHA-256 `c0fdd3444d64a56c856c4c8ccd0a2e95dcde6bb85fa0718705ea65cd36601034`。
 双原生每周workflow默认开启LSan并每target执行10,000,000次，但在实际远程成功前不记为ARM64或长期通过。
 2026-09-30手动触发的GitHub Actions run `36643374798`已正确展开为`mcp-fuzz-x86-64`与

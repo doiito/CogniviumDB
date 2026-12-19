@@ -61,7 +61,7 @@ all passed; ARM64 toolchain: aarch64-linux-musl GCC 14.2.0
 
 ## 性能证据
 
-测试均在`/dev/sdd1[/ai-test/project_report/td_agent]`的持久ext4执行，没有使用`/tmp`、tmpfs或ramfs。设备报告`ROTA=1`且model为
+测试均在`${TEST_BLOCK_DEVICE}`的持久ext4执行，没有使用`/tmp`、tmpfs或ramfs。设备报告`ROTA=1`且model为
 `Virtual Disk`，所以结果只关闭软件成本门禁，不冒充独占物理HDD。
 
 ### 每操作采样成本
@@ -69,7 +69,7 @@ all passed; ARM64 toolchain: aarch64-linux-musl GCC 14.2.0
 production profile、x86-64、30个交替样本，每个样本100,000次空逻辑操作。计时器和O(1)记桶的instrumented P95为36 ns/op，扣除
 空基线后的P95仍为36 ns/op，低于5,000 ns/op门槛。空基线按整数ns/op显示为0，报告同时保留每臂总纳秒，避免丢失亚纳秒均值事实。
 
-- 报告：[2026-09-30-soak-latency-recorder-x86-64.json](performance-reports/2026-09-30-soak-latency-recorder-x86-64.json)
+- 报告：2026-09-30-soak-latency-recorder-x86-64.json（本地留存）
 - SHA-256：`577804ed5fd20d981f656c0b5cdf88e83dc46d008b6bcc28a2cacd38c86b56aa`
 
 ### 13 KiB event耐久发布
@@ -77,7 +77,7 @@ production profile、x86-64、30个交替样本，每个样本100,000次空逻�
 production profile、x86-64、30次连续真实`SoakStore::append`；每次包括13,312字节event编码/验证、create-new pending、write、file sync、
 hard-link no-replace、目录sync及pending清理。P50/P95/P99分别为50.425901/75.626203/117.263203 ms，P95低于250 ms软件门槛。
 
-- 报告：[2026-09-30-soak-latency-event-publication-x86-64.json](performance-reports/2026-09-30-soak-latency-event-publication-x86-64.json)
+- 报告：2026-09-30-soak-latency-event-publication-x86-64.json（本地留存）
 - SHA-256：`0eccdc6139158312cf7e92826c8155cf181b80e40a783a569c291bcd732a93fe`
 
 该延迟包含虚拟持久盘sync，不能推导目标物理HDD/NVMe SLA；它证明固定直方图没有绕过现有耐久发布协议，且在当前软件门槛内。

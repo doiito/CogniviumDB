@@ -55,7 +55,7 @@
 2. 投影：跨租户、跨 domain、特殊/长 ID 的键稳定与身份校验；Put→更新→Delete、Claim 状态转换、每个 snapshot 的历史结束边界与独立 oracle 相同。
 3. 迁移：旧 record-only Base/Run 加 WAL tail，首次迁移、幂等 reopen、覆盖标记异常和已存在冲突；不能只测新库。
 4. 服务：清空测试中的内存历史后仍能通过已接入 API 返回正确文件对象；注入 storage 落后/对象损坏必须失败。HTTP restart E2E 断言实际 storage point 计数增长，不能只检查响应文本。
-5. 在 `/dev-data` 持久路径执行集成和生产构建的端到端性能诊断；记录读取量、延迟、额外字节及缓存边界。未有真实 HDD cold 数据不能称 HDD SLA。
+5. 在 `${PERSISTENT_DIR}` 持久路径执行集成和生产构建的端到端性能诊断；记录读取量、延迟、额外字节及缓存边界。未有真实 HDD cold 数据不能称 HDD SLA。
 6. 全工作区 fmt/clippy/tests、正式文档/3000 行门禁、Raw/压缩 E2E、原生 x86-64/ARM64、双向备份互操作。
 
 ## 首批实现与验证记录

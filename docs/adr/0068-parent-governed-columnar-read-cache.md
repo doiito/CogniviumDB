@@ -92,7 +92,7 @@ filter cache 的 `CacheUsage.used_bytes/peak_bytes/limit_bytes` 来自父预算�
 
 模型测试覆盖两个 cache 子池竞争、八线程 duplicate loader、oversized/transient、父预算拒绝后重试、loader error、panic/unwind、pinned eviction、segment unregister 与最后 owner 释放。真实 `CountingSource` 测试证明额度拒绝前 source read calls/bytes 不变；Engine checkpoint/reopen 权威读证明 resident child peak 被 process peak 覆盖。不相容 row/filter limit 在数据库目录创建前失败。
 
-[持久盘原始报告](../performance-reports/2026-09-11-parent-governed-read-cache.json)在 x86-64 `/dev/sdd1` ext4 路径以 production profile 完成 20 个配置，每个 30 个交替批次×128 point；1-byte cache case 另逐一完成 1,024 行 transient cursor oracle。可容纳 resident peak 最大 17,289,216 bytes；128 B/4 KiB 单 group transient peak 为 32,384/540,288 bytes，cursor drop 后 used 均归零。16-source 4 KiB planned P95 为 40.0～48.5 µs，原有选择性计划仍生效。该设备是 WSL2 Virtual Disk，计时窗口 physical read 增量为 0，不能称为物理 HDD 冷读认证。完整口径见[验证记录](../PARENT_GOVERNED_READ_CACHE_VERIFICATION.md)。
+持久盘原始报告（本地留存）在 x86-64 `${TEST_BLOCK_DEVICE}` ext4 路径以 production profile 完成 20 个配置，每个 30 个交替批次×128 point；1-byte cache case 另逐一完成 1,024 行 transient cursor oracle。可容纳 resident peak 最大 17,289,216 bytes；128 B/4 KiB 单 group transient peak 为 32,384/540,288 bytes，cursor drop 后 used 均归零。16-source 4 KiB planned P95 为 40.0～48.5 µs，原有选择性计划仍生效。该设备是 WSL2 Virtual Disk，计时窗口 physical read 增量为 0，不能称为物理 HDD 冷读认证。完整口径见[验证记录](../PARENT_GOVERNED_READ_CACHE_VERIFICATION.md)。
 
 ## 验收门禁
 
@@ -103,6 +103,6 @@ filter cache 的 `CacheUsage.used_bytes/peak_bytes/limit_bytes` 来自父预算�
 - loader error 与 unwind 后 used 归零且 cache 锁可继续使用；
 - v2/v3、Raw/adaptive、point/filter/lazy/cursor、checkpoint/reopen 行为和持久字节不变；
 - x86-64 与 ARM64 运行相同并发和错误门禁；单架构结果不得标记双原生完成；
-- 性能必须在 production profile、`/dev-data` 持久文件系统上做至少 30 对交替样本，报告 point hot/cold、cache bypass、P50/P95/P99、source read calls/bytes 与父子 peak；该环境不是可证明物理 HDD 时必须明确标注，不能替代目标 HDD 认证。
+- 性能必须在 production profile、`${PERSISTENT_DIR}` 持久文件系统上做至少 30 对交替样本，报告 point hot/cold、cache bypass、P50/P95/P99、source read calls/bytes 与父子 peak；该环境不是可证明物理 HDD 时必须明确标注，不能替代目标 HDD 认证。
 
 本 ADR 不改变默认压缩、CRC 多项式、持久格式或 I/O backend。SIMD 仍由经过 portable oracle 的 CRC/codec 内核运行时分派；io_uring、Direct I/O 只有在独立基准证明目标 HDD 的队列深度与尾延迟收益且故障语义完成后才可启用。

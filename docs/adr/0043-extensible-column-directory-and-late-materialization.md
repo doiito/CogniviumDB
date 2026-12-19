@@ -106,7 +106,7 @@ v3 lazy scan 首版不向现有 decoded-row cache插入半成品，避免同一 
 2. 每个 authority column、descriptor、page directory/page CRC、unknown required/optional、range overflow/overlap/gap、truncation、bit flip及恶意count均有fail-closed测试，并证明限制在allocation前执行。
 3. randomized history在每个snapshot与完整物化 oracle 对拍，覆盖同ID跨group/segment、Put→Delete、类型A→B→A、未来版本、同commit冲突和visitor早停。
 4. instrumentation证明非命中大payload不触发page read，authority metadata 每 group 只形成一个连续 source read，单个跨页payload形成有界相邻extent而不是逐页seek，同一extent的连续行复用source bytes；返回payload逐字节等于full cursor，source错误不返回部分batch。
-5. `/dev-data` production 100k/1m按16/32/64 KiB page、256/512 KiB/1 MiB extent、小/大payload、1%/50%/100%类型选择率报告open、metadata/payload/source bytes与extents、scan P50/P95/P99、RSS、CPU、吞吐、物理/读/写放大和oracle digest；1%选择率source bytes至少下降50%，P95至少改善20%，100%选择率P95回退不超过5%。持久虚拟盘数据只能作为架构裁决；发布 HDD 声明必须来自记录型号、文件系统、scheduler、cache状态和实际物理读取量的专用设备。
+5. `${PERSISTENT_DIR}` production 100k/1m按16/32/64 KiB page、256/512 KiB/1 MiB extent、小/大payload、1%/50%/100%类型选择率报告open、metadata/payload/source bytes与extents、scan P50/P95/P99、RSS、CPU、吞吐、物理/读/写放大和oracle digest；1%选择率source bytes至少下降50%，P95至少改善20%，100%选择率P95回退不超过5%。持久虚拟盘数据只能作为架构裁决；发布 HDD 声明必须来自记录型号、文件系统、scheduler、cache状态和实际物理读取量的专用设备。
 6. x86-64与ARM64原生quality、audit、HTTP E2E以及两个方向的v3 backup消费全部成功；格式和scalar结果完全一致。CRC/hash scalar 与 runtime-dispatched backend须通过固定向量、随机差分、损坏定位和 throughput component gate；无至少10%端到端收益不新增自有SIMD代码。
 7. `scripts/check-architecture.sh`继续阻断单文件超过3,000行、平台相关持久布局、无依据的SIMD/异步I/O默认和正式文档中的参考工程标识。
 
@@ -114,7 +114,7 @@ v3 lazy scan 首版不向现有 decoded-row cache插入半成品，避免同一 
 
 已实现 v3 writer、v2 reader兼容、稳定descriptor、object-safe codec registry、未知optional跳过/required拒绝、32 KiB paged payload、1 MiB有界合并extent、同extent复用、双CRC、MVCC安全延迟物化、批量物化、选择性point和可证明的全解码快路。实现拆为`codec.rs`、`format_v3.rs`、`column_codec.rs`、`lazy.rs`、`reader.rs`与`source.rs`，最大文件低于3,000行。
 
-`/dev-data`的1m、128-byte、2,048-row group单变量结果在16/32/64 KiB中选择32 KiB：Base point P95分别为70/65/125 µs，Base scan P95为358.7/355.6/356.9 ms；32 KiB相对既有v2基线Base scan回退约3.1%，point更快。100k、4 KiB、1%类型选择率把Base scan P95从全选择率461.102 ms降至23.401 ms，累计source bytes从2,617,659,609降至730,893,791，分别改善约94.9%与72.1%。这些运行位于ROTA=1虚拟持久工作盘且OS cache未知，只用于架构裁决，不是裸HDD SLA。
+`${PERSISTENT_DIR}`的1m、128-byte、2,048-row group单变量结果在16/32/64 KiB中选择32 KiB：Base point P95分别为70/65/125 µs，Base scan P95为358.7/355.6/356.9 ms；32 KiB相对既有v2基线Base scan回退约3.1%，point更快。100k、4 KiB、1%类型选择率把Base scan P95从全选择率461.102 ms降至23.401 ms，累计source bytes从2,617,659,609降至730,893,791，分别改善约94.9%与72.1%。这些运行位于ROTA=1虚拟持久工作盘且OS cache未知，只用于架构裁决，不是裸HDD SLA。
 
 adaptive Zstandard level 1 的单样本A/B显示：100k×4 KiB可压缩、1%选择率下，Base文件从约414.93 MB降至6.14 MB，checkpoint从4.330 s降至0.738 s，查询payload source bytes从196.608 MB降至0.389 MB；100k×128 B全扫描文件从17.55 MB降至4.89 MB且scan P95基本持平。确定性随机4 KiB页全部回退raw；256-byte预筛选版本相对raw的publish样本回退约2.5%，文件大小相同。收益方向明确，但尚未达到30样本置信区间、指定HDD/NVMe和原生ARM64性能门禁，因此功能可显式启用、默认保持raw。`io_uring`同样保持关闭，因为本机实际physical read接近零，不能据此证明HDD端到端收益。
 

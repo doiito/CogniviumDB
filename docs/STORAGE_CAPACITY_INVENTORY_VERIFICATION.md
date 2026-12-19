@@ -22,10 +22,10 @@ GitHub Actions [run 34552444684](https://github.com/doiito/CogniviumDB/actions/r
 
 ## 持久 ext4 production A/B
 
-- 原始报告：[2026-09-11-storage-operation-capacity-inventory-ab.json](performance-reports/2026-09-11-storage-operation-capacity-inventory-ab.json)。
+- 原始报告：2026-09-11-storage-operation-capacity-inventory-ab.json（本地留存）。
 - SHA-256：`eaad5e023dc9d16cd0ddbd68a3932ef663c6293337aea846f6c57e2089c60232`。
 - 实现 revision：`8c84028892c18ee7ffae0675d998546f3334e290`。
-- x86-64 production profile；数据和报告位于 `/dev/sdd1` 映射的 ext4 持久工作盘，设备报告为 Virtual Disk/ROTA=1，宿主不独占。
+- x86-64 production profile；数据和报告位于 `${TEST_BLOCK_DEVICE}` 映射的 ext4 持久工作盘，设备报告为 Virtual Disk/ROTA=1，宿主不独占。
 - 0/64/4,096 个初始零字节受管文件，1/16/128 次 admission，每 case 30 对交替样本。两臂创建相同输出并核对最终 entry 数；setup、cleanup、正确性枚举和目录 sync 排除在计时外。
 
 | 初始条目 | 准入 | repeated / inventory P50 | 配对均值变化 | 95% 区间 | repeated / inventory metadata operations |
