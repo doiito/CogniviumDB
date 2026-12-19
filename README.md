@@ -170,6 +170,12 @@ CogniviumDB 的回答是：**把知识建模为带证据的 Claim，把变化记
 - 开发仓库规模：workspace 共 **96 个成员**（95 个 crates 目录 + 根包）；`src/` 与 `crates/` 下 **3,259 个 `.rs` 文件、约 102 万行 Rust**；`docs/adr/` 下 **1,058 篇 ADR**；`docs/` 下 **1,565 个 Markdown 文档**（以上为当日静态统计；公开仓库为部分导出）。
 - CI 工作流定义了 x86-64 与原生 ARM64 的 quality jobs，以及跨架构备份/图/scrub 制品的互换验证；各领域在真实 ARM64、性能与介质上的认证仍按需求矩阵逐项跟踪。
 
+### 性能与测试证据归档
+
+- 完整性能报告与测试证据（`docs/performance-reports/` 与 `docs/evidence/`）已打包为 [`docs/performance-reports-and-evidence.tar.gz`](docs/performance-reports-and-evidence.tar.gz)（约 9.5 MB，570 个文件）。
+- 在仓库根目录解压即可恢复原始目录：`tar -xzf docs/performance-reports-and-evidence.tar.gz`。
+- 归档包含截至打包日期的开发仓库原始性能采样、失败/恢复记录与专项验证证据；其中的数字和环境说明应结合具体报告阅读，不代表当前所有能力均已通过生产认证。
+
 ### 尚未关闭的主要门禁
 
 - 目标**物理 HDD** 的冷/热读、写入、维护与混合负载 30 样本认证（现有大量性能数据来自持久虚拟盘或共享宿主，不能外推）。
@@ -186,7 +192,7 @@ CogniviumDB 的回答是：**把知识建模为带证据的 Claim，把变化记
 - 当前不提供分布式分片、共识、自动 failover 或跨节点多写（静态单进程多库最多 32 个私有 catalog，且每个库独立监听器/配置）。
 - 内存治理覆盖许多关键 owner，但**不等于完整进程 RSS 硬上限**；部分临时集合、socket/TLS 与客户端缓冲仍可能位于父池之外。
 - 默认保守配置：Raw 页编码、精确向量 oracle、点查过滤默认关闭、高级持久索引需显式 build/activate、学习稀疏离线模型默认关闭。
-- 物理介质、真实模型质量/尾延迟、性能 SLA 与长期稳定性仍需独立验证；详见 [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md) 与 [`performance-reports/`](performance-reports/)。
+- 物理介质、真实模型质量/尾延迟、性能 SLA 与长期稳定性仍需独立验证；详见 [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md)、上述[性能与测试证据归档](docs/performance-reports-and-evidence.tar.gz)与 [`performance-reports/`](performance-reports/)。
 
 ---
 
@@ -320,6 +326,7 @@ COGNIVIUM_API_KEYS='demo-key=tenant-a' docker compose up --build
 | [`docs/TESTING.md`](docs/TESTING.md) | 测试层级、门禁命令、交叉架构与性能/故障验证规则 |
 | [`docs/MCP_SERVER.md`](docs/MCP_SERVER.md) | MCP 工具、资源、TLS/mTLS 与私有审批 |
 | [`sdk/README.md`](sdk/README.md) | 五语言 SDK 指南、TLS 字段与协议契约 |
+| [`docs/performance-reports-and-evidence.tar.gz`](docs/performance-reports-and-evidence.tar.gz) | 性能报告与测试证据归档（gzip；解压后查看 `docs/performance-reports/` 与 `docs/evidence/`） |
 | [`docs/openapi.yaml`](docs/openapi.yaml) | HTTP/JSON v1 OpenAPI 描述 |
 | [`proto/cognivium/query/v1/query.proto`](proto/cognivium/query/v1/query.proto) | gRPC 流式查询契约 |
 | [`docs/adr/`](docs/adr/) | 架构决策记录与设计依据（开发仓库累计 1,058 篇，公开仓库保留部分） |

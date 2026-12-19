@@ -170,6 +170,12 @@ Working / Episodic / Procedural / Reflective メモリ、TTL、イベント時�
 - 開発リポジトリの規模：workspace メンバー **96**（95 の crates ディレクトリ + ルートパッケージ）、`src/` と `crates/` 配下に **3,259 の `.rs` ファイル、約 102 万行の Rust**、`docs/adr/` に **1,058 件の ADR**、`docs/` に **1,565 件の Markdown ドキュメント**（いずれも当日の静的集計。この公開リポジトリは部分エクスポートです）。
 - CI ワークフローは x86-64 とネイティブ ARM64 の quality ジョブ、およびバックアップ/グラフ/スクラブ成果物のクロスアーキテクチャ相互運用チェックを定義しています。ただし、領域ごとのネイティブ ARM64 実行・性能・メディア認証は要件マトリクスで項目別に追跡されています。
 
+### 性能・テスト証拠アーカイブ
+
+- 完全な性能レポートとテスト証拠（`docs/performance-reports/` と `docs/evidence/`）を [`docs/performance-reports-and-evidence.tar.gz`](docs/performance-reports-and-evidence.tar.gz) として同梱しています（約 9.5 MB、570 ファイル）。
+- リポジトリのルートで展開すると元のディレクトリが復元されます：`tar -xzf docs/performance-reports-and-evidence.tar.gz`。
+- アーカイブには開発リポジトリのパッケージ作成日時点の生の性能サンプル、失敗/復旧記録、専用検証証拠が含まれます。数値は各レポートの環境と範囲と合わせて読み、すべての機能が本番認証に到達したことを意味するものではありません。
+
 ### 主な未クローズゲート
 
 - **物理 HDD** でのコールド/ウォーム読み取り、書き込み、保守、混合負荷の 30 ペア認証（現在の多くの計測は永続仮想ディスクや共有ホスト由来で、外挿できません）。
@@ -186,7 +192,7 @@ Working / Episodic / Procedural / Reflective メモリ、TTL、イベント時�
 - 現在、分散シャーディング、合意形成、自動フェイルオーバー、マルチノード多書き込みはありません（静的単一プロセスマルチ DB は最大 32 のプライベートカタログをサポートし、各 DB に独立したリスナー/設定を持ちます）。
 - メモリガバナンスは多くの重要 owner をカバーしますが、**プロセス全体の RSS のハード上限ではありません**。一部の一時コレクション、socket/TLS バッファ、クライアントバッファは親プール外に残る可能性があります。
 - 保守的な既定値：Raw ページコーデック、正確なベクトル oracle、ポイントフィルタは既定オフ、高度な永続インデックスは明示的 build/activate が必要、オフライン学習スパースモデルは既定オフ。
-- 物理メディア、実モデル品質/テールレイテンシ、性能 SLA、長期安定性は独立した検証が必要です。[`docs/PERFORMANCE.md`](docs/PERFORMANCE.md) と [`performance-reports/`](performance-reports/) を参照してください。
+- 物理メディア、実モデル品質/テールレイテンシ、性能 SLA、長期安定性は独立した検証が必要です。[`docs/PERFORMANCE.md`](docs/PERFORMANCE.md)、上記の[性能・テスト証拠アーカイブ](docs/performance-reports-and-evidence.tar.gz)、[`performance-reports/`](performance-reports/) を参照してください。
 
 ---
 
@@ -320,6 +326,7 @@ COGNIVIUM_API_KEYS='demo-key=tenant-a' docker compose up --build
 | [`docs/TESTING.md`](docs/TESTING.md) | テスト階層、ゲートコマンド、クロスアーキテクチャ、性能/障害検証規則 |
 | [`docs/MCP_SERVER.md`](docs/MCP_SERVER.md) | MCP ツール、リソース、TLS/mTLS、プライベート承認 |
 | [`sdk/README.md`](sdk/README.md) | 5 言語 SDK ガイド、TLS フィールド、プロトコル契約 |
+| [`docs/performance-reports-and-evidence.tar.gz`](docs/performance-reports-and-evidence.tar.gz) | 性能レポートとテスト証拠のアーカイブ（gzip。展開して `docs/performance-reports/` と `docs/evidence/` を参照） |
 | [`docs/openapi.yaml`](docs/openapi.yaml) | HTTP/JSON v1 OpenAPI 記述 |
 | [`proto/cognivium/query/v1/query.proto`](proto/cognivium/query/v1/query.proto) | gRPC ストリーミングクエリ契約 |
 | [`docs/adr/`](docs/adr/) | アーキテクチャ決定記録と設計根拠（開発リポジトリに 1,058 件、公開リポジトリは一部を保持） |
