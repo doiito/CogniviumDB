@@ -53,17 +53,25 @@ jobs:
           distribution: temurin
           # Keep --release 8, -Xlint:all and -Werror together.
           java-version: '17'
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
+        id: java-jars
         with:
           path: target/client-sdk/java-deps
           key: java-httpcore-${{ hashFiles('sdk/java/dependency-lock.json', 'scripts/prepare-java-sdk-deps.py') }}
       - name: Verify locked Java jars before starting bounded gRPC clients
         run: |
+          python3 -B scripts/test-java-sdk-deps.py
           for delay in 0 15 45; do
             sleep "$delay"
             if python3 scripts/prepare-java-sdk-deps.py target/client-sdk/java-deps; then exit 0; fi
           done
           exit 1
+      - name: Cache verified jars independently of subsequent workspace tests
+        if: steps.java-jars.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: target/client-sdk/java-deps
+          key: ${{ steps.java-jars.outputs.cache-primary-key }}
       - uses: actions/setup-python@v5
         with:
           python-version: '3.10'

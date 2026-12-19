@@ -6,7 +6,7 @@ import json
 import os
 import sys
 import tempfile
-import urllib.parse
+import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Any
@@ -40,22 +40,45 @@ def validate(path: Path, artifact: dict[str, Any]) -> bool:
     )
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise SystemExit("Java dependency download redirected")
+
+
 def fetch(output: Path, artifact: dict[str, Any]) -> None:
-    url = artifact["url"]
-    parsed = urllib.parse.urlparse(url)
-    if parsed.scheme != "https" or parsed.netloc != "repo1.maven.org":
+    module = artifact["name"].removesuffix("-5.4.4.jar")
+    path = f"/maven2/org/apache/httpcomponents/core5/{module}/5.4.4/{artifact['name']}"
+    if module not in {"httpcore5", "httpcore5-h2"} or artifact["url"] != f"https://repo1.maven.org{path}":
         raise SystemExit("Java dependency origin is not canonical Maven Central")
     target = output / artifact["name"]
     if target.exists():
         if validate(target, artifact):
             return
         raise SystemExit(f"locked Java dependency is corrupt: {artifact['name']}")
+    # Shared CI egress can be rate-limited. Each origin serves the same
+    # locked path and must satisfy the original size and SHA-256.
+    hosts = ("repo1.maven.org", "maven-central.storage-download.googleapis.com", "repo.maven.apache.org")
+    for host in hosts:
+        try:
+            download(output, target, artifact, f"https://{host}{path}")
+            return
+        except urllib.error.HTTPError as exc:
+            exc.close()
+            if exc.code not in {408, 429, 500, 502, 503, 504} and not (exc.code == 404 and host == hosts[1]):
+                raise
+            print(f"Java SDK dependency HTTP {exc.code} at {host}", file=sys.stderr)
+        except (urllib.error.URLError, TimeoutError):
+            print(f"Java SDK dependency transport unavailable at {host}", file=sys.stderr)
+    raise SystemExit("All locked Java dependency sources are temporarily unavailable")
+
+
+def download(output: Path, target: Path, artifact: dict[str, Any], url: str) -> None:
     descriptor, temporary_name = tempfile.mkstemp(prefix=".java-dependency-", dir=str(output))
     temporary = Path(temporary_name)
     try:
         with os.fdopen(descriptor, "wb") as sink:
             request = urllib.request.Request(url, headers={"User-Agent": "cognivium-dependency-lock/1"})
-            with urllib.request.urlopen(request, timeout=30) as response:
+            with urllib.request.build_opener(NoRedirect()).open(request, timeout=30) as response:
                 if response.geturl() != url:
                     raise SystemExit("Java dependency download redirected")
                 remaining = artifact["size"] + 1
@@ -107,13 +130,17 @@ def main() -> None:
                 or not isinstance(artifact["sha256"], str)
                 or len(artifact["sha256"]) != 64):
             raise SystemExit("Java dependency artifact metadata is invalid")
+        if artifact["name"] not in expected_names:
+            raise SystemExit("Java dependency artifact name is not allowed")
         if artifact["name"] in names:
             raise SystemExit("Java dependency artifact name is duplicated")
         names.add(artifact["name"])
-        fetch(output, artifact)
     if names != expected_names:
         raise SystemExit("Java dependency allowlist is invalid")
-    actual = {path.name for path in output.iterdir() if path.is_file() and not path.name.startswith(".")}
+    for artifact in artifacts:
+        fetch(output, artifact)
+    actual = {path.name for path in output.iterdir()
+              if not path.name.startswith(".java-dependency-") or path.suffix.lower() == ".jar"}
     if actual != expected_names:
         raise SystemExit("Java dependency output contains unapproved files")
     print("JAVA DEPENDENCY PASS: Apache HttpCore 5.4.4 locked jars")
