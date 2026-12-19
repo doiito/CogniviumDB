@@ -27,7 +27,7 @@ zeroize = "1.9.0"
 axum = "0.8.9"
 rcgen = "0.13.2"
 tempfile = "3.27.0"
-tokio = { version = "1.53.1", features = ["macros", "rt-multi-thread", "net", "time"] }
+tokio = { version = "1.53.1", features = ["macros", "rt-multi-thread", "net", "time", "test-util"] }
 
 [lints]
 workspace = true

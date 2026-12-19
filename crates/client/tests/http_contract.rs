@@ -183,7 +183,7 @@ async fn response_limit_protocol_and_server_errors_fail_closed() {
     task.abort();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn request_timeout_is_classified_without_automatic_retry() {
     let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let observed = Arc::clone(&calls);
@@ -206,16 +206,35 @@ async fn request_timeout_is_classified_without_automatic_retry() {
             .unwrap(),
     )
     .unwrap();
-    let result = client
-        .execute(
-            &Endpoint::query(),
-            Some(&serde_json::json!({})),
-            RequestOptions {
-                timeout: Some(Duration::from_millis(10)),
-                ..RequestOptions::default()
-            },
-        )
-        .await;
+    // Keep the executor runnable until the real loopback handler has the
+    // request. Otherwise a paused runtime can jump to the request timer
+    // while the OS is still scheduling the TCP handshake.
+    let started = tokio::time::Instant::now();
+    let request = tokio::spawn(async move {
+        client
+            .execute(
+                &Endpoint::query(),
+                Some(&serde_json::json!({})),
+                RequestOptions {
+                    timeout: Some(Duration::from_millis(10)),
+                    ..RequestOptions::default()
+                },
+            )
+            .await
+    });
+    let watchdog = std::time::Instant::now();
+    while calls.load(std::sync::atomic::Ordering::Relaxed) == 0 {
+        assert!(!request.is_finished(), "request ended before handler entry");
+        assert!(
+            watchdog.elapsed() < Duration::from_secs(5),
+            "loopback did not connect"
+        );
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(started.elapsed(), Duration::ZERO);
+    tokio::time::advance(Duration::from_millis(11)).await;
+    let result = request.await.unwrap();
+    assert!(started.elapsed() < Duration::from_millis(100));
     assert!(matches!(
         result,
         Err(ClientError::Transport {
