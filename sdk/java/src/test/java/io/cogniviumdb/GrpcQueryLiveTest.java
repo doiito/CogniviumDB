@@ -81,14 +81,18 @@ public final class GrpcQueryLiveTest {
     }
 
     private static void cancel(Scenario scenario) throws Exception {
+        String phase = "CancelClient";
         try (GrpcQueryClient client = client(scenario, 1)) {
+            phase = "CancelOpen";
             GrpcPageStream first = client.streamPages(query(), streamOptions());
+            phase = "CancelFirstPage";
             Optional<QueryPage> firstPage = first.receive();
             if (!firstPage.isPresent()
                     || !pageIds(firstPage.get()).equals(
                             Collections.singletonList("resource-a"))) {
                 throw protocol("cancellation did not receive the first page");
             }
+            phase = "CancelConcurrency";
             try {
                 GrpcPageStream extra = client.streamPages(query(), streamOptions());
                 extra.close();
@@ -98,12 +102,18 @@ public final class GrpcQueryLiveTest {
                     throw expected;
                 }
             }
+            phase = "CancelAfterRead";
             first.close();
             requireIds(readIds(openAfterRelease(client)));
 
+            phase = "CancelOpenUnused";
             GrpcPageStream unused = client.streamPages(query(), streamOptions());
+            phase = "CancelBeforeReceive";
             unused.close();
             requireIds(readIds(openAfterRelease(client)));
+            phase = "CancelClose";
+        } catch (ClientException | GrpcServerException error) {
+            throw stage(phase, error);
         }
     }
 
@@ -356,7 +366,12 @@ public final class GrpcQueryLiveTest {
         } else {
             suffix = error.getClass().getSimpleName();
         }
-        return new LiveStageException(stage + ":" + suffix);
+        StringBuilder classification = new StringBuilder(stage).append(':').append(suffix);
+        Throwable cause = error.getCause();
+        for (int depth = 0; cause != null && depth < 4; depth++, cause = cause.getCause()) {
+            classification.append(':').append(cause.getClass().getSimpleName());
+        }
+        return new LiveStageException(classification.toString());
     }
 
     private static void closeQuietly(GrpcQueryClient client) {

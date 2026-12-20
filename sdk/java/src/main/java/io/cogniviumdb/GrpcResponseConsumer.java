@@ -34,6 +34,7 @@ final class GrpcResponseConsumer implements AsyncResponseConsumer<Void> {
     private Exception failure;
     private boolean initialReady;
     private boolean streamEnded;
+    private boolean locallyCancelled;
     private boolean completeSeen;
     private int pages;
     private int rows;
@@ -74,7 +75,8 @@ final class GrpcResponseConsumer implements AsyncResponseConsumer<Void> {
                         trailersOnly = protocol(
                                 "gRPC query stream ended without a complete page");
                     }
-                    failure = trailersOnly;
+                    if (failure == null) { failure = trailersOnly; }
+                    trailersOnly = failure;
                     streamEnded = true;
                 }
                 notifyAll();
@@ -107,6 +109,18 @@ final class GrpcResponseConsumer implements AsyncResponseConsumer<Void> {
     public synchronized void consume(ByteBuffer source) throws IOException {
         if (source == null) { throw new IOException("gRPC data source is unavailable"); }
         try {
+            if (locallyCancelled && !streamEnded) {
+                // The peer can have sent DATA within the last granted window
+                // before our HTTP/2 reset reaches it. Consume only that credit
+                // without decoding a message or allowing any more delivery.
+                int count = source.remaining();
+                if (count > outstandingCapacity) {
+                    throw protocol("gRPC transport exceeded the requested data capacity");
+                }
+                outstandingCapacity -= count;
+                source.position(source.limit());
+                return;
+            }
             while (source.hasRemaining()) {
                 if (failure != null || streamEnded || pending != null || completeSeen
                         || outstandingCapacity <= 0) {
@@ -218,7 +232,12 @@ final class GrpcResponseConsumer implements AsyncResponseConsumer<Void> {
     }
 
     synchronized void cancel(ClientException cause) {
-        if (failure == null && !streamEnded) { failure = cause; }
+        if (!streamEnded) {
+            locallyCancelled = true;
+            if (failure == null) { failure = cause; }
+            pending = null;
+            message = null;
+        }
         notifyAll();
     }
 

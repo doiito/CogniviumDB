@@ -20,9 +20,63 @@ public final class GrpcHttp2ConsumerContractTest {
 
     public static void main(String[] arguments) throws Exception {
         singlePageCapacityAndTerminalTrailersAreAuthenticated();
+        cancelledStreamsDiscardOnlyPreviouslyGrantedData();
         trailersOnlyFailuresCompleteWithoutData();
         metadataAndServerFailuresAreStrictAndLowCardinality();
         System.out.println("JAVA GRPC HTTP2 CONSUMER PASS");
+    }
+
+    private static void cancelledStreamsDiscardOnlyPreviouslyGrantedData() throws Exception {
+        byte[] first = frame("{\"rows\":[{\"value\":1}],\"continuation\":\"next\",\"complete\":false}");
+        ClientException cancelled = new ClientException(ClientException.Kind.CANCELLED,
+                "local cancellation");
+        for (boolean headerOnly : new boolean[] {false, true}) {
+            RecordingCapacity capacity = new RecordingCapacity();
+            RecordingCallback callback = new RecordingCallback();
+            GrpcResponseConsumer consumer = new GrpcResponseConsumer(4096, 8, 9, 8192);
+            consumer.consumeResponse(response(),
+                    new BasicEntityDetails(-1, ContentType.APPLICATION_OCTET_STREAM),
+                    null, callback);
+            consumer.updateCapacity(capacity);
+            consumer.consume(ByteBuffer.wrap(first, 0, 5));
+            ByteBuffer inFlight;
+            if (headerOnly) {
+                inFlight = ByteBuffer.wrap(first, 5, first.length - 5);
+            } else {
+                consumer.consume(ByteBuffer.wrap(first, 5, first.length - 5));
+                require(consumer.takePage(1000) != null, "first page received");
+                inFlight = ByteBuffer.wrap(first, 0, 5);
+            }
+            int grants = capacity.values.size();
+            consumer.cancel(cancelled);
+            consumer.consume(inFlight);
+            require(!inFlight.hasRemaining(), "discard in-flight data after cancel");
+            require(capacity.values.size() == grants, "cancel grants no more capacity");
+            try {
+                consumer.takePage(1000);
+                throw new AssertionError("cancelled stream delivered a page");
+            } catch (ClientException expected) {
+                require(expected == cancelled, "local cancellation cause preserved");
+            }
+            try {
+                consumer.consume(ByteBuffer.wrap(new byte[] {0}));
+                throw new AssertionError("cancel accepted excess data");
+            } catch (java.io.IOException expected) {
+                require(expected.getCause() instanceof ClientException
+                        && ((ClientException) expected.getCause()).getKind()
+                                == ClientException.Kind.PROTOCOL,
+                        "cancelled stream rejects data above its grant");
+            }
+            consumer.streamEnd(Collections.<Header>emptyList());
+            require(callback.completed == 0 && callback.failed == cancelled,
+                    "cancelled stream cannot succeed");
+        }
+        RecordingCallback callback = new RecordingCallback();
+        GrpcResponseConsumer consumer = new GrpcResponseConsumer(4096, 8, 9, 8192);
+        consumer.cancel(cancelled);
+        consumer.consumeResponse(response(new BasicHeader("grpc-status", "14")),
+                null, null, callback);
+        require(callback.failed == cancelled, "cancel wins before terminal metadata arrives");
     }
 
     private static void trailersOnlyFailuresCompleteWithoutData() throws Exception {
