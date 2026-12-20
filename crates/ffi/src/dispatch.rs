@@ -831,7 +831,10 @@ mod tests {
             compiler.is_absolute(),
             "{variable} must be an absolute path"
         );
+        // The test process preloads ASan for its instrumented consumer. Keep
+        // that preload out of the compiler process, including version probes.
         let version = std::process::Command::new(&compiler)
+            .env_remove("LD_PRELOAD")
             .arg("-dumpfullversion")
             .output()
             .expect("probe the configured native compiler");
@@ -842,6 +845,7 @@ mod tests {
         let include = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("include");
         let library = root.join(format!("arrow-consumer-{language}.so"));
         let mut command = std::process::Command::new(compiler);
+        command.env_remove("LD_PRELOAD");
         command.args(["-shared", "-fPIC", standard]);
         if std::env::var_os("COGNIVIUM_ARROW_CONSUMER_SANITIZE").is_some() {
             command.args(["-fsanitize=address,undefined", "-fno-omit-frame-pointer"]);
