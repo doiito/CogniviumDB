@@ -18,7 +18,6 @@
 
 ---
 
-> **Production Preview (not yet GA)**: The project is under active development. Some capabilities are complete and covered by dedicated verification, while others remain Partial or have open release gates. Do not treat this project as a GA-certified production system.  
 > **Repository note**: This public GitHub repository is a source delivery exported from development version `dd66054b` and contains the database, server, SDKs, protocols, and build dependencies. The full test suite, benchmark data, and design archives remain in the development repository. Repository-scale and test figures below come from the development repository; documentation, tests, and design archives in this public repository may correspond to their own historical versions.
 
 ---
@@ -167,7 +166,6 @@ The table summarizes the capabilities and limits of the public version.
 ### Verification and scale snapshot (2026-12-21)
 
 - Development batch verification (2026-12-21) recorded default workspace **7102 passed / 194 ignored**, all features **7432 passed / 209 ignored**, with zero failures in both. Physical-media, scale and long-running evidence have separate gates.
-- The public source includes 96 workspace members, 3314 Rust files and 1035185 lines under `src/` and `crates/`.
 - The CI workflow defines x86-64 and native ARM64 quality jobs plus cross-architecture interchange checks for backups, graph artifacts, and scrub artifacts. Per-domain native ARM64 runtime, performance, and media certification are still tracked item by item in the traceability matrix.
 
 ### Performance and test records
