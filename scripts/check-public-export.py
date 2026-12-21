@@ -17,6 +17,7 @@ BLOCKED = re.compile(
 )
 PATH = re.compile(
     rb"(?<![a-zA-Z0-9_])/(?:home|Users|root|mnt|media|[a-z0-9]+-(?:data|devp))/[a-zA-Z0-9_.-]"
+    rb"|(?<![a-zA-Z0-9_])/dev-(?:data|devp)(?![a-zA-Z0-9_-])"
     rb"|[A-Za-z]:[\\/]Users[\\/][^\\/]+[\\/]"
 )
 CREDENTIAL = re.compile(

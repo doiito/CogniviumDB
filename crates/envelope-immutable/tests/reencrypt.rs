@@ -193,6 +193,25 @@ fn absolute_deadline_rejects_before_provider_and_after_inflight_provider_work() 
     assert!(target.get_ref().is_empty());
     assert_eq!(memory.usage().used, 0);
 
+    // Force expiry during source inspection, before the key provider is called.
+    let (mut source, reads) = CountingSource::new(physical.clone());
+    let deadline = Deadline::after(Duration::from_millis(1));
+    source.expire_during_length = Some(deadline);
+    let error = reencrypt_immutable_until(
+        source,
+        &mut target,
+        &provider,
+        request(binding),
+        &memory,
+        deadline,
+    )
+    .unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::TimedOut);
+    assert_eq!(reads.load(Ordering::Relaxed), 0);
+    assert_eq!(provider.calls(), 0);
+    assert!(target.get_ref().is_empty());
+    assert_eq!(memory.usage().used, 0);
+
     // A one-millisecond deadline can expire during source preflight or the
     // provider call. Both paths must reject before creating a target key.
     let deadline = Deadline::after(Duration::from_millis(1));
@@ -272,6 +291,7 @@ fn request(binding: ImmutableBinding) -> ReencryptRequest<'static> {
 struct CountingSource {
     bytes: Arc<Vec<u8>>,
     reads: Arc<AtomicUsize>,
+    expire_during_length: Option<Deadline>,
 }
 
 impl CountingSource {
@@ -281,6 +301,7 @@ impl CountingSource {
             Self {
                 bytes: Arc::new(bytes),
                 reads: reads.clone(),
+                expire_during_length: None,
             },
             reads,
         )
@@ -289,6 +310,11 @@ impl CountingSource {
 
 impl PhysicalReadAt for CountingSource {
     fn physical_len(&self) -> io::Result<u64> {
+        if let Some(deadline) = self.expire_during_length {
+            while deadline.check().is_ok() {
+                std::thread::sleep(deadline.remaining());
+            }
+        }
         u64::try_from(self.bytes.len())
             .map_err(|_| io::Error::new(ErrorKind::InvalidData, "test source is too large"))
     }

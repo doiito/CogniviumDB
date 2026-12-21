@@ -38,11 +38,11 @@ def fixture(mode="smoke"):
     request["deadline_ms"] = 30_000
     environment = {key: "observed" for key in ["timestamp", "kernel", "cpu", "compiler",
                    "devices", "cache_state", "hardware_counters"]}
-    environment.update(architecture="x86_64", mount="/dev/sdd1 ext4 /dev-data",
+    environment.update(architecture="x86_64", mount="fixture-device ext4 /srv/cognivium-fixture",
                        host_exclusive=False)
     frames = [{"kind": "provenance", "schema": 1, "mode": mode, "pairs": count,
                "cases": acceptance.CASES, "parent_pid": 100, "environment": environment,
-               "topology": {"mount_major_minor": "8:49", "devices": [{"name": "sdd"}]},
+               "topology": {"mount_major_minor": "1:2", "devices": [{"name": "fixture-device"}]},
                "default_eligible": False, "opt_level": "3", "debug_assertions": False,
                "source_revision": "a" * 40, "source_dirty": "false", "request": request,
                "actor_timeout_seconds": 120, "pressure_limit_percent": 5.0,

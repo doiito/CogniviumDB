@@ -113,7 +113,7 @@ jobs:
       - name: Test all workspace targets on the native runner
         run: |
           df -h . "$RUNNER_TEMP"
-          cargo test --locked --workspace --all-targets --all-features
+          cargo test --locked --workspace --all-targets --all-features --no-fail-fast -- --test-threads=4
       - name: Reclaim the test profile before building production artifacts
         run: |
           cargo clean --locked --offline --profile test
