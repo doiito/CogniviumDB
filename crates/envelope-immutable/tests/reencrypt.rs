@@ -59,7 +59,8 @@ struct RotationProvider {
     decrypted_new: AtomicUsize,
     deny_old: AtomicBool,
     deny_new: AtomicBool,
-    delay_old: AtomicBool,
+    delay_old_until: Mutex<Option<Deadline>>,
+    old_entered_before_deadline: AtomicBool,
 }
 
 impl RotationProvider {
@@ -72,7 +73,8 @@ impl RotationProvider {
             decrypted_new: AtomicUsize::new(0),
             deny_old: AtomicBool::new(false),
             deny_new: AtomicBool::new(false),
-            delay_old: AtomicBool::new(false),
+            delay_old_until: Mutex::new(None),
+            old_entered_before_deadline: AtomicBool::new(false),
         }
     }
 
@@ -84,7 +86,9 @@ impl RotationProvider {
         self.decrypted_new.store(0, Ordering::Relaxed);
         self.deny_old.store(false, Ordering::Relaxed);
         self.deny_new.store(false, Ordering::Relaxed);
-        self.delay_old.store(false, Ordering::Relaxed);
+        *self.delay_old_until.lock().unwrap() = None;
+        self.old_entered_before_deadline
+            .store(false, Ordering::Relaxed);
     }
 
     fn calls(&self) -> usize {
@@ -140,8 +144,13 @@ impl KeyProvider for RotationProvider {
         {
             self.decrypted_old.fetch_add(1, Ordering::Relaxed);
             self.events.lock().unwrap().push(Event::DecryptOld);
-            if self.delay_old.load(Ordering::Relaxed) {
-                std::thread::sleep(Duration::from_millis(10));
+            let delay_until = *self.delay_old_until.lock().unwrap();
+            if let Some(deadline) = delay_until {
+                self.old_entered_before_deadline
+                    .store(deadline.check().is_ok(), Ordering::Relaxed);
+                while deadline.check().is_ok() {
+                    std::thread::sleep(deadline.remaining());
+                }
             }
             if self.deny_old.load(Ordering::Relaxed) {
                 return Err(KeyProviderError::AccessDenied);
@@ -184,7 +193,35 @@ fn absolute_deadline_rejects_before_provider_and_after_inflight_provider_work() 
     assert!(target.get_ref().is_empty());
     assert_eq!(memory.usage().used, 0);
 
-    provider.delay_old.store(true, Ordering::Relaxed);
+    // A one-millisecond deadline can expire during source preflight or the
+    // provider call. Both paths must reject before creating a target key.
+    let deadline = Deadline::after(Duration::from_millis(1));
+    *provider.delay_old_until.lock().unwrap() = Some(deadline);
+    let mut target = Cursor::new(Vec::new());
+    let error = reencrypt_immutable_until(
+        Cursor::new(physical.clone()),
+        &mut target,
+        &provider,
+        request(binding),
+        &memory,
+        deadline,
+    )
+    .unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::TimedOut);
+    assert!(matches!(
+        provider.events().as_slice(),
+        [] | [Event::DecryptOld]
+    ));
+    assert_eq!(provider.generated_new.load(Ordering::Relaxed), 0);
+    assert!(target.get_ref().is_empty());
+    assert_eq!(memory.usage().used, 0);
+
+    // Give preflight scheduling headroom and have the fixture wait for the
+    // same absolute deadline inside the provider. This exercises the exact
+    // post-provider boundary without a race against a fixed sleep duration.
+    provider.reset_observation();
+    let deadline = Deadline::after(Duration::from_secs(1));
+    *provider.delay_old_until.lock().unwrap() = Some(deadline);
     let mut target = Cursor::new(Vec::new());
     let error = reencrypt_immutable_until(
         Cursor::new(physical),
@@ -192,12 +229,14 @@ fn absolute_deadline_rejects_before_provider_and_after_inflight_provider_work() 
         &provider,
         request(binding),
         &memory,
-        Deadline::after(Duration::from_millis(1)),
+        deadline,
     )
     .unwrap_err();
     assert_eq!(error.kind(), ErrorKind::TimedOut);
     assert_eq!(provider.events(), vec![Event::DecryptOld]);
+    assert!(provider.old_entered_before_deadline.load(Ordering::Relaxed));
     assert_eq!(provider.generated_new.load(Ordering::Relaxed), 0);
+    assert!(target.get_ref().is_empty());
     assert_eq!(memory.usage().used, 0);
 }
 
