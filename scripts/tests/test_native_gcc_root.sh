@@ -182,7 +182,7 @@ test "$(sed -n '4p' scripts/test-gate-tools.sh)" = 'configure_native_gcc_14_2'
 test "$(rg -c '^configure_native_gcc_14_2$' scripts/check-client-abi.sh)" = 1
 test "$(rg -c '^configure_native_gcc_14_2$' scripts/check-client-sdk.sh)" = 1
 test "$(rg -c '^configure_native_gcc_14_2$' scripts/test-retention-control-clients.sh)" = 1
-test "$(rg -c '^      - uses: \./\.github/actions/setup-native-gcc$' .github/workflows/ci.yml)" = 3
+test "$(rg -c '^      - uses: \./\.github/actions/setup-native-gcc$' .github/workflows/ci.yml)" = 4
 for workflow in authorization-fuzz mcp-fuzz; do
   test "$(rg -c '^      - uses: \./\.github/actions/setup-native-gcc$' ".github/workflows/$workflow.yml")" = 1
 done

@@ -93,6 +93,7 @@ python3 ./scripts/tests/test_sparse_pair_acceptance.py
 ./scripts/tests/test_native_gcc_root.sh
 ./scripts/tests/test_musl_mimalloc_gate.sh
 ./scripts/tests/test_java_source_encoding.sh
+bash ./scripts/tests/test_java_tls_diagnostics.sh
 ./scripts/tests/test_pinned_source.sh
 ./scripts/tests/test_product_artifacts.sh
 ./scripts/tests/test_sealed_product_flow.sh

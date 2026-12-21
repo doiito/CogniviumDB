@@ -32,9 +32,9 @@ for manifest in "${manifests[@]}"; do
 done
 
 ci_toolchains="$(command rg '^\s+toolchain: ' .github/workflows/ci.yml || true)"
-if [[ "$(printf '%s\n' "${ci_toolchains}" | command rg -c "toolchain: ${expected}$" || true)" != 3 ]] \
-  || [[ "$(printf '%s\n' "${ci_toolchains}" | command rg -c 'toolchain:' || true)" != 3 ]]; then
-  echo "RUST TOOLCHAIN FAIL: all three native CI jobs must pin ${expected}" >&2
+if [[ "$(printf '%s\n' "${ci_toolchains}" | command rg -c "toolchain: ${expected}$" || true)" != 4 ]] \
+  || [[ "$(printf '%s\n' "${ci_toolchains}" | command rg -c 'toolchain:' || true)" != 4 ]]; then
+  echo "RUST TOOLCHAIN FAIL: all four native CI jobs must pin ${expected}" >&2
   exit 1
 fi
 if ! command rg -q "^FROM rust:${expected}-trixie AS builder$" Dockerfile; then
