@@ -185,12 +185,14 @@ jobs:
       - name: Produce native generation scrub artifact
         env:
           COGNIVIUM_GENERATION_SCRUB_INTERCHANGE_BUNDLE: ${{ runner.temp }}/generation-scrub-portable
-        run: ./scripts/run-generation-scrub-native-interchange.sh produce
+        run: |
+          ./scripts/run-generation-scrub-native-interchange.sh produce
+          tar -C "$COGNIVIUM_GENERATION_SCRUB_INTERCHANGE_BUNDLE" -czf "$RUNNER_TEMP/generation-scrub-portable.tar.gz" .
       - name: Upload native generation scrub artifact
         uses: actions/upload-artifact@v4
         with:
           name: generation-scrub-portable-${{ matrix.architecture }}
-          path: ${{ runner.temp }}/generation-scrub-portable
+          path: ${{ runner.temp }}/generation-scrub-portable.tar.gz
           if-no-files-found: error
           retention-days: 1
       - name: Produce deterministic graph v2 artifact
@@ -247,7 +249,7 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: generation-scrub-portable-${{ matrix.source }}
-          path: ${{ runner.temp }}/peer-generation-scrub
+          path: ${{ runner.temp }}/peer-generation-scrub-archive
       - name: Download local-architecture graph v2 artifact
         uses: actions/download-artifact@v4
         with:
@@ -260,7 +262,10 @@ jobs:
           COGNIVIUM_GENERATION_SCRUB_INTERCHANGE_BUNDLE: ${{ runner.temp }}/peer-generation-scrub
           COGNIVIUM_GENERATION_SCRUB_INTERCHANGE_SOURCE_ARCH: ${{ matrix.source }}
           COGNIVIUM_GENERATION_SCRUB_INTERCHANGE_RECEIPT: ${{ runner.temp }}/generation-scrub-${{ matrix.source }}-to-${{ matrix.target }}.json
-        run: ./scripts/run-generation-scrub-native-interchange.sh consume
+        run: |
+          mkdir "$COGNIVIUM_GENERATION_SCRUB_INTERCHANGE_BUNDLE"
+          tar --no-same-owner --no-same-permissions -xzf "$RUNNER_TEMP/peer-generation-scrub-archive/generation-scrub-portable.tar.gz" -C "$COGNIVIUM_GENERATION_SCRUB_INTERCHANGE_BUNDLE"
+          ./scripts/run-generation-scrub-native-interchange.sh consume
       - name: Upload generation scrub interchange receipt
         uses: actions/upload-artifact@v4
         with:
