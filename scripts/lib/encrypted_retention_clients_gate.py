@@ -2,7 +2,6 @@
 
 from pathlib import Path
 import gzip
-import hashlib
 import io
 import json
 import os
@@ -13,6 +12,8 @@ import sys
 import tarfile
 import time
 
+from file_sha256 import sha256_stream
+
 ROOT_TEST = (
     "engine::encrypted_database::retention::tests::http::clients::"
     "actual_existing_sdks_and_mcp_replay_encrypted_receipts_after_service_process_restart"
@@ -22,7 +23,7 @@ CHILD_TEST = "engine::encrypted_database::retention::tests::http::clients::servi
 
 def digest(path):
     with Path(os.fsdecode(path)).open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
+        return sha256_stream(stream).hexdigest()
 
 
 def main():
@@ -254,7 +255,7 @@ def main():
             ) as compressed:
                 shutil.copyfileobj(source, compressed)
         with gzip.open(evidence / "engine.gz", "rb") as restored:
-            assert hashlib.file_digest(restored, "sha256").hexdigest() == engine_sha
+            assert sha256_stream(restored).hexdigest() == engine_sha
         archive = git("archive", "--format=tar", head, "sdk")
         (evidence / "sdk-inputs.tar").write_bytes(archive)
         with tarfile.open(fileobj=io.BytesIO(archive)) as bundle:

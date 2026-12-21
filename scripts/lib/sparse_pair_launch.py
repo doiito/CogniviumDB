@@ -12,6 +12,7 @@ sys.dont_write_bytecode = True
 import capacity_guard
 import cargo_artifact
 import sparse_pair_acceptance
+from file_sha256 import sha256_stream
 
 ROOT = Path(__file__).resolve().parents[2]
 MINIMUM = 8 * 1024**3
@@ -149,7 +150,7 @@ def build(run_root):
     if selected["manifest_path"] != str(ROOT / "Cargo.toml") or selected["opt_level"] != "3" or selected["debug_assertions"] or not selected["overflow_checks"] or not selected["test"]:
         raise ValueError("production test profile differs from the admitted contract")
     with open(selected["executable"], "rb") as executable:
-        digest = hashlib.file_digest(executable, "sha256").hexdigest()
+        digest = sha256_stream(executable).hexdigest()
     private_json(run_root / "artifact.json", {
         "schema_version": 1, "requested_profile": "production", "selected": selected,
         "executable_sha256": digest,

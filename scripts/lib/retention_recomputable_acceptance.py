@@ -1,13 +1,14 @@
 """Strict offline validation for ADR-0481 recomputable-run Engine evidence."""
 import argparse
 import copy
-import hashlib
 import json
 from pathlib import Path
 import re
 
 import cargo_artifact
 import retention_pair_acceptance as common
+
+from file_sha256 import sha256_stream
 
 CASES = ["empty", "linked-resident", "linked-external"]
 ARMS = ["durable", "recomputable"]
@@ -317,7 +318,7 @@ def main():
             artifact = cargo_artifact.select(stream, "cogniviumdb", "lib-test", detailed=True)
         validate_artifact(artifact, args.executable)
         with open(args.executable, "rb") as stream:
-            result["executable_sha256"] = hashlib.file_digest(stream, "sha256").hexdigest()
+            result["executable_sha256"] = sha256_stream(stream).hexdigest()
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 2 if result["mode"] == "formal" and not result["numeric_candidate_pass"] else 0
 

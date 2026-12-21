@@ -1,7 +1,6 @@
 """Private-directory external run sync diagnosis; never performance certification."""
 import argparse
 from collections import defaultdict
-import hashlib
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -10,6 +9,8 @@ import re
 import cargo_artifact
 import retention_pair_acceptance as paired
 from retention_deadline_trace import bounded_text, classify, parse_sync
+
+from file_sha256 import sha256_stream
 
 RUN = re.compile(r"run-([0-9]{20})\.cgs")
 WORKSPACE = re.compile(r"\.cognivium-sort-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
@@ -117,7 +118,7 @@ def diagnose(frames, calls, root):
 
 def file_digest(path):
     with open(path, "rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
+        return sha256_stream(stream).hexdigest()
 
 
 def main():

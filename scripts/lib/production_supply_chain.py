@@ -13,10 +13,14 @@ import stat
 import subprocess
 import sys
 import tempfile
-import tomllib
 from pathlib import Path, PurePath
 from typing import Any
 from urllib.parse import quote
+
+try:
+    import tomllib
+except ModuleNotFoundError:
+    import tomli as tomllib
 
 from allocator_identity import IdentityError, validate_identity
 from cargo_artifact import select as select_cargo_artifact

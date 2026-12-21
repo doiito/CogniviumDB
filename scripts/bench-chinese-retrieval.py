@@ -3,7 +3,6 @@
 
 import argparse
 from collections import Counter
-import hashlib
 import json
 import math
 import os
@@ -13,6 +12,8 @@ import shutil
 import subprocess
 import sys
 import time
+
+from lib.file_sha256 import sha256_stream
 
 ROOT = Path(__file__).resolve().parents[1]
 GIB = 1 << 30
@@ -40,7 +41,7 @@ def require(value, why):
 
 def sha(path):
     with path.open("rb") as f:
-        return hashlib.file_digest(f, "sha256").hexdigest()
+        return sha256_stream(f).hexdigest()
 
 
 def capacity(tmp, reserve):

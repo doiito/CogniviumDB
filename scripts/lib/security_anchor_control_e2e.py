@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Actual daemon/CLI/HTTP/restart contracts; no performance certification."""
 import argparse
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -13,10 +12,12 @@ import time
 import urllib.error
 import urllib.request
 
+from file_sha256 import sha256_stream
+
 
 def sha(path):
     with Path(path).open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
+        return sha256_stream(stream).hexdigest()
 
 
 def private(path, value):

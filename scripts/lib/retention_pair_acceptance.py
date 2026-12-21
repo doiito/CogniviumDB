@@ -1,12 +1,13 @@
 """Bounded offline validation of real Engine Retention paired evidence."""
 import argparse
-import hashlib
 import json
 from pathlib import Path
 import re
 
 import cargo_artifact
 from paired_statistics import distribution, interval
+
+from file_sha256 import sha256_stream
 
 CASES = ["empty", "linked-resident", "linked-external"]
 REQUEST = {"deadline_ms", "maximum_workspace_bytes", "maximum_external_scratch_bytes",
@@ -201,7 +202,7 @@ def main():
             artifact = cargo_artifact.select(stream, "cogniviumdb", "lib-test", detailed=True)
         validate_artifact(artifact, args.executable)
         with open(args.executable, "rb") as stream:
-            result["executable_sha256"] = hashlib.file_digest(stream, "sha256").hexdigest()
+            result["executable_sha256"] = sha256_stream(stream).hexdigest()
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 2 if result["mode"] == "formal" and not result["numeric_wall_pass"] else 0
 

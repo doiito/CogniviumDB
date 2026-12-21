@@ -3,7 +3,6 @@
 
 import argparse
 import asyncio
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -13,6 +12,8 @@ import sys
 import tempfile
 import time
 import urllib.request
+
+from lib.file_sha256 import sha256_stream
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "sdk/python/src"))
@@ -353,7 +354,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     binary = args.binary.resolve(strict=True)
     with binary.open("rb") as program:
-        digest = hashlib.file_digest(program, "sha256").hexdigest()
+        digest = sha256_stream(program).hexdigest()
     with tempfile.TemporaryDirectory(
         dir=ROOT / "target", prefix="query-e2e-"
     ) as directory:

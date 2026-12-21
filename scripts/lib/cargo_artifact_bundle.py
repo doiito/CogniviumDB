@@ -11,6 +11,7 @@ sys.dont_write_bytecode = True
 
 from cargo_artifact import KINDS, absolute_path, select, unique_object
 from cargo_target_owner import read_claim, sidecar
+from file_sha256 import sha256_stream
 
 FORMAT = "cognivium.cargo-artifact-bundle.v2"
 MAX_CHILDREN = 64
@@ -51,7 +52,7 @@ def identity(info):
 
 def digest(path):
     with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
+        return sha256_stream(stream).hexdigest()
 
 
 def executable_digest(path):
@@ -62,7 +63,7 @@ def executable_digest(path):
         opened = os.fstat(stream.fileno())
         if identity(opened) != identity(initial):
             raise ValueError("artifact changed before hashing")
-        value = hashlib.file_digest(stream, "sha256").hexdigest()
+        value = sha256_stream(stream).hexdigest()
         if identity(os.fstat(stream.fileno())) != identity(opened):
             raise ValueError("artifact changed during hashing")
     if identity(path.lstat()) != identity(opened):

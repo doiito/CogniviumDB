@@ -2,10 +2,11 @@
 """Check the service-only dependency boundary and report stripped Linux ELF sizes."""
 
 import argparse
-import hashlib
 import json
 from pathlib import Path
 import subprocess
+
+from lib.file_sha256 import sha256_stream
 
 ROOT = Path(__file__).resolve().parents[1]
 CORE_FEATURES = {"sql", "recursive_protection", "sqlparser", "datafusion-sql"}
@@ -45,7 +46,7 @@ def boundary(default, sql):
 
 def binary(path):
     with path.open("rb") as src:
-        digest = hashlib.file_digest(src, "sha256").hexdigest()
+        digest = sha256_stream(src).hexdigest()
     sections = {}
     for line in subprocess.check_output(["size", "-A", "-d", str(path)], text=True).splitlines():
         fields = line.split()

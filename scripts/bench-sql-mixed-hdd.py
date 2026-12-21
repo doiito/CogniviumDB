@@ -19,6 +19,8 @@ from threading import Barrier
 import time
 import urllib.request
 
+from lib.file_sha256 import sha256_stream
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "sdk/python/src"))
 from cogniviumdb import Client, ClientConfig  # noqa: E402
@@ -256,7 +258,7 @@ def post_measure_checks(config, n, head):
 def compare(program, data, role, ids, head, samples):
     pressure_check(data)
     with program.open("rb") as stream:
-        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        digest = sha256_stream(stream).hexdigest()
     emit("comparison", role=role, sha256=digest, bytes=program.stat().st_size,
          head=head, ids_sha256=hashlib.sha256(json.dumps(ids).encode()).hexdigest())
     stable = release_files(data)
@@ -280,8 +282,8 @@ def copy_closed_fixture(data, destination):
             continue
         relative = path.relative_to(data)
         with path.open("rb") as src, (destination / relative).open("rb") as dst:
-            expected = hashlib.file_digest(src, "sha256").digest()
-            require(hashlib.file_digest(dst, "sha256").digest() == expected, "copy mismatch")
+            expected = sha256_stream(src).digest()
+            require(sha256_stream(dst).digest() == expected, "copy mismatch")
         digest.update(os.fsencode(relative) + b"\0" + expected)
     emit("verified_fixture", digest=digest.hexdigest())
 
@@ -346,7 +348,7 @@ def run(binary, rows, samples, baseline=None, isolated=0):
     target = ROOT / "target"
     pressure_check(target)
     with binary.open("rb") as program:
-        digest = hashlib.file_digest(program, "sha256").hexdigest()
+        digest = sha256_stream(program).hexdigest()
     emit("inputs", sha256=digest, rows=rows, samples=samples, device=os.stat(target).st_dev)
     with tempfile.TemporaryDirectory(prefix="sql-hdd-", dir=target) as scratch:
         data = Path(scratch) / "data"
@@ -368,7 +370,7 @@ def run(binary, rows, samples, baseline=None, isolated=0):
             for role, program in programs:
                 with program.open("rb") as stream:
                     emit("isolated_program", role=role,
-                         sha256=hashlib.file_digest(stream, "sha256").hexdigest())
+                         sha256=sha256_stream(stream).hexdigest())
             isolated_runs(programs, data, ids, head, isolated)
         if baseline:
             pressure_check(data)

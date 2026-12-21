@@ -45,7 +45,11 @@ shutil.copyfile(root/'Cargo.lock',out/'Cargo.lock')
 PY
 cargo metadata --offline --manifest-path "$evidence/Cargo.toml" --format-version=1 > "$evidence/metadata.json"
 python3 - "$repo_root/Cargo.lock" "$evidence/Cargo.lock" <<'PY'
-import pathlib,sys,tomllib
+import pathlib,sys
+try:
+    import tomllib
+except ModuleNotFoundError:
+    import tomli as tomllib
 original,isolated=[tomllib.loads(pathlib.Path(p).read_text())['package'] for p in sys.argv[1:]]
 locked={(p['name'],p['version'],p.get('source'),p.get('checksum')) for p in original}
 resolved=[p for p in isolated if p.get('source')]
