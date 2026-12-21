@@ -198,6 +198,15 @@ impl Endpoint {
         Self::fixed(HttpMethod::Post, "/v1/query", false, BodyPolicy::Required)
     }
 
+    pub fn query_sql() -> Self {
+        Self::fixed(
+            HttpMethod::Post,
+            "/v1/query/sql",
+            false,
+            BodyPolicy::Required,
+        )
+    }
+
     pub fn query_page() -> Self {
         Self::fixed(
             HttpMethod::Post,
@@ -823,6 +832,8 @@ mod tests {
             "/v1/knowledge/claims/batch-transitions"
         );
         assert!(!Endpoint::query().requires_idempotency());
+        assert_eq!(Endpoint::query_sql().path_and_query(), "/v1/query/sql");
+        assert!(!Endpoint::query_sql().requires_idempotency());
         assert_eq!(Endpoint::metrics().method(), HttpMethod::Get);
         assert_eq!(Endpoint::metrics().path_and_query(), "/metrics");
         assert_eq!(Endpoint::metrics().body_policy, BodyPolicy::Forbidden);

@@ -368,8 +368,7 @@ pub(super) fn apply_explicit_durable(
             plan.before_statistics
         );
         debug_assert_eq!(claim_statistics_document(&plan.next), plan.after_statistics);
-        state.knowledge.append_claim_version(plan.next.clone())?;
-        state.knowledge.claims.insert(plan.claim_id, plan.next);
+        state.knowledge.install_claim(plan.next)?;
     }
     state.catalog.statistics = statistics;
     Ok(())

@@ -881,6 +881,22 @@ fn build_java_grpc_consumer() -> PathBuf {
 
 fn build_rust_grpc_consumer() -> PathBuf {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let executable = std::env::var_os("COGNIVIUM_GRPC_RUST_EXAMPLE");
+    let digest = std::env::var_os("COGNIVIUM_GRPC_RUST_EXAMPLE_SHA256");
+    match (executable, digest) {
+        (Some(executable), Some(digest)) => {
+            return checked_rust_grpc_consumer(
+                repository,
+                Path::new(&executable),
+                &digest
+                    .into_string()
+                    .expect("Rust gRPC consumer SHA-256 is UTF-8"),
+            )
+            .expect("prebuilt Rust gRPC consumer failed validation");
+        }
+        (None, None) => {}
+        _ => panic!("Rust gRPC consumer path and SHA-256 must be supplied together"),
+    }
     let configured_target = std::env::var_os("CARGO_TARGET_DIR");
     let target_directory = cargo_target_directory(repository, configured_target.as_deref());
     let mut command = Command::new("cargo");
@@ -909,6 +925,79 @@ fn build_rust_grpc_consumer() -> PathBuf {
         result.stderr,
     );
     target_directory.join("debug/examples/grpc_query_live")
+}
+
+fn checked_rust_grpc_consumer(
+    repository: &Path,
+    executable: &Path,
+    expected: &str,
+) -> Result<PathBuf, &'static str> {
+    use sha2::{Digest, Sha256};
+    use std::fmt::Write as _;
+    use std::io::Read;
+
+    let location = repository
+        .join("target/client-sdk")
+        .canonicalize()
+        .map_err(|_| "missing client SDK directory")?;
+    let path = executable
+        .canonicalize()
+        .map_err(|_| "missing Rust gRPC consumer")?;
+    if !executable.is_absolute()
+        || path != executable
+        || !path.starts_with(location)
+        || path.file_name() != Some(std::ffi::OsStr::new("grpc_query_live"))
+    {
+        return Err("Rust gRPC consumer is outside its validated location");
+    }
+    let mut file = fs::File::open(&path).map_err(|_| "cannot open Rust gRPC consumer")?;
+    let metadata = file
+        .metadata()
+        .map_err(|_| "cannot inspect Rust gRPC consumer")?;
+    if !metadata.is_file() || metadata.permissions().mode() & 0o111 == 0 {
+        return Err("Rust gRPC consumer must be executable");
+    }
+    let mut hash = Sha256::new();
+    let mut buffer = [0_u8; 65536];
+    loop {
+        let count = file
+            .read(&mut buffer)
+            .map_err(|_| "cannot read Rust gRPC consumer")?;
+        if count == 0 {
+            break;
+        }
+        hash.update(&buffer[..count]);
+    }
+    let mut actual = String::with_capacity(64);
+    for byte in hash.finalize() {
+        write!(&mut actual, "{byte:02x}").expect("writing to a String cannot fail");
+    }
+    if actual != expected {
+        return Err("Rust gRPC consumer SHA-256 differs");
+    }
+    Ok(path)
+}
+
+#[test]
+fn checked_rust_grpc_consumer_requires_location_and_digest() {
+    let root = persistent_temp();
+    let dir = root.path().join("target/client-sdk/prebuilt");
+    fs::create_dir_all(&dir).unwrap();
+    let executable = dir.join("grpc_query_live");
+    fs::write(&executable, b"sample").unwrap();
+    fs::set_permissions(&executable, fs::Permissions::from_mode(0o500)).unwrap();
+    let digest = "af2bdbe1aa9b6ec1e2ade1d694f41fc71a831d0268e9891562113d8a62add1bf";
+    let path = executable.canonicalize().unwrap();
+    assert_eq!(
+        checked_rust_grpc_consumer(root.path(), &path, digest),
+        Ok(path.clone())
+    );
+    assert!(checked_rust_grpc_consumer(root.path(), &path, &"0".repeat(64)).is_err());
+    let outside = root.path().join("grpc_query_live");
+    fs::copy(&path, &outside).unwrap();
+    assert!(checked_rust_grpc_consumer(root.path(), &outside, digest).is_err());
+    fs::remove_file(&executable).unwrap();
+    assert!(checked_rust_grpc_consumer(root.path(), &path, digest).is_err());
 }
 
 fn cargo_target_directory(repository: &Path, configured: Option<&std::ffi::OsStr>) -> PathBuf {
@@ -2283,14 +2372,22 @@ async fn production_daemon_bounds_concurrent_slow_grpc_resources_and_cleans_up()
             <= resources
                 .baseline
                 .threads
-                .saturating_add(CONCURRENT_STREAMS as u64 + 2)
+                .saturating_add(CONCURRENT_STREAMS as u64 + 2),
+        "daemon final threads {} exceeds baseline {} plus {}",
+        resources.final_sample.threads,
+        resources.baseline.threads,
+        CONCURRENT_STREAMS + 2
     );
     assert!(
         resources.final_sample.rss_bytes
             <= resources
                 .baseline
                 .rss_bytes
-                .saturating_add(16 * 1024 * 1024)
+                .saturating_add(16 * 1024 * 1024),
+        "daemon final RSS {} exceeds baseline {} plus 16 MiB; peak {}",
+        resources.final_sample.rss_bytes,
+        resources.baseline.rss_bytes,
+        resources.peak_high_water_bytes
     );
     assert!(
         resources.peak_high_water_bytes

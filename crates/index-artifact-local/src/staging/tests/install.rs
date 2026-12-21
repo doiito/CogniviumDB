@@ -40,6 +40,7 @@ fn successful_install_guard_does_not_reenter_cleanup_or_sync() {
     let receipt = observation.seal().unwrap();
     // staging fsync + atomic rename + both parent fsyncs; no old-path cleanup.
     assert_eq!(receipt.metadata_operations, 4);
+    assert_eq!(store.staging_cleanup_snapshot(), Default::default());
     assert!(!old_path.exists());
     assert!(target.is_dir());
     drop(observation);

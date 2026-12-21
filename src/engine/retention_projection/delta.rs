@@ -11,6 +11,7 @@ use crate::engine::contradiction;
 use crate::engine::persistence::corrupt_message;
 use crate::model::{
     Claim, DurableRecord, IntegrationOperation, ManagementOperation, ResourceObject,
+    TransactionRecord,
 };
 use crate::{Error, Result};
 
@@ -100,45 +101,10 @@ fn project_images(
         ));
     }
     let (old, new) = match record {
-        DurableRecord::Knowledge(record) => {
-            let mut expected = Vec::new();
-            if let Some(evidence) = &record.evidence
-                && let Some(projected) =
-                    project_evidence(seq, evidence).map_err(projection_error)?
-            {
-                expected.push(projected);
-            }
-            if let Some(claim) = &record.claim {
-                append_claim_records(seq, claim, maximum_mutations, &mut expected)?;
-            }
-            let mut actual = Vec::new();
-            if let Some(after) = after {
-                if let Some(evidence) = &record.evidence {
-                    read.point.require(
-                        after,
-                        &evidence.tenant_id,
-                        &evidence.id,
-                        &mut |persisted| {
-                            if let Some(projected) =
-                                project_evidence(seq, persisted).map_err(projection_error)?
-                            {
-                                actual.push(projected);
-                            }
-                            Ok(true)
-                        },
-                    )?;
-                }
-                if let Some(claim) = &record.claim {
-                    append_bounded(
-                        &mut actual,
-                        read.claim(after, &claim.tenant_id, &claim.id, seq, maximum_mutations)?,
-                        maximum_mutations,
-                    )?;
-                }
-                require_same_projection(&expected, &actual, "knowledge")?;
-            }
-            (Vec::new(), expected)
-        }
+        DurableRecord::Knowledge(record) => (
+            Vec::new(),
+            knowledge_image(record, after, maximum_mutations, read)?,
+        ),
         DurableRecord::Management(record) => match &record.operation {
             ManagementOperation::ApplyContradiction {
                 relation,
@@ -201,15 +167,23 @@ fn project_images(
             | IntegrationOperation::UpsertResource { object }
             | IntegrationOperation::DeleteResource { object }
             | IntegrationOperation::WriteAuthorizedResource { object, .. } => {
-                let old = read
-                    .resource(before, &object.tenant_id, &object.id, seq - 1)?
-                    .unwrap_or_default();
-                let new = resource_records(seq, object)?;
-                if let Some(after) = after {
-                    let actual = read
-                        .resource(after, &object.tenant_id, &object.id, seq)?
-                        .ok_or(Error::NotFound)?;
-                    require_same_projection(&new, &actual, "resource")?;
+                resource_images(seq, object, before, after, read)?
+            }
+            IntegrationOperation::IngestObservationBatch { publication } => {
+                let mut old = Vec::new();
+                let mut new = Vec::new();
+                for child in &publication.observations {
+                    append_bounded(
+                        &mut new,
+                        knowledge_image(child, after, maximum_mutations, read)?,
+                        maximum_mutations,
+                    )?;
+                }
+                for object in publication.writes() {
+                    let (before_rows, after_rows) =
+                        resource_images(seq, object, before, after, read)?;
+                    append_bounded(&mut old, before_rows, maximum_mutations)?;
+                    append_bounded(&mut new, after_rows, maximum_mutations)?;
                 }
                 (old, new)
             }
@@ -507,4 +481,65 @@ fn require_same_projection(
 
 fn projection_error(error: cognivium_common::StableError) -> Error {
     corrupt_message(format!("{}: {}", error.code, error.message))
+}
+
+fn knowledge_image(
+    record: &TransactionRecord,
+    after: Option<&dyn AuthorityReadSnapshot>,
+    maximum_mutations: usize,
+    read: &mut ProjectionRead<'_, '_>,
+) -> Result<Vec<RetentionRecord>> {
+    let seq = record.commit_seq;
+
+    let mut expected = Vec::new();
+    if let Some(evidence) = &record.evidence
+        && let Some(projected) = project_evidence(seq, evidence).map_err(projection_error)?
+    {
+        expected.push(projected);
+    }
+    if let Some(claim) = &record.claim {
+        append_claim_records(seq, claim, maximum_mutations, &mut expected)?;
+    }
+    let mut actual = Vec::new();
+    if let Some(after) = after {
+        if let Some(evidence) = &record.evidence {
+            read.point
+                .require(after, &evidence.tenant_id, &evidence.id, &mut |persisted| {
+                    if let Some(projected) =
+                        project_evidence(seq, persisted).map_err(projection_error)?
+                    {
+                        actual.push(projected);
+                    }
+                    Ok(true)
+                })?;
+        }
+        if let Some(claim) = &record.claim {
+            append_bounded(
+                &mut actual,
+                read.claim(after, &claim.tenant_id, &claim.id, seq, maximum_mutations)?,
+                maximum_mutations,
+            )?;
+        }
+        require_same_projection(&expected, &actual, "knowledge")?;
+    }
+    Ok(expected)
+}
+fn resource_images(
+    seq: u64,
+    object: &ResourceObject,
+    before: &dyn AuthorityReadSnapshot,
+    after: Option<&dyn AuthorityReadSnapshot>,
+    read: &mut ProjectionRead<'_, '_>,
+) -> Result<(Vec<RetentionRecord>, Vec<RetentionRecord>)> {
+    let old = read
+        .resource(before, &object.tenant_id, &object.id, seq - 1)?
+        .unwrap_or_default();
+    let new = resource_records(seq, object)?;
+    if let Some(after) = after {
+        let actual = read
+            .resource(after, &object.tenant_id, &object.id, seq)?
+            .ok_or(Error::NotFound)?;
+        require_same_projection(&new, &actual, "resource")?;
+    }
+    Ok((old, new))
 }

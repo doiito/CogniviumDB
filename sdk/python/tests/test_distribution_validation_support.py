@@ -55,6 +55,10 @@ def validate_wheel(path: Path) -> None:
             "cognivium/query/v1/query_pb2.py",
             "cognivium/query/v1/query_pb2.pyi",
             "cognivium/query/v1/query_pb2_grpc.py",
+            "cognivium/query/v1/sql_pb2.py",
+            "cognivium/query/v1/sql_pb2.pyi",
+            "cognivium/query/v1/sql_pb2_grpc.py",
+            "cognivium/query/v1/sql_pb2_grpc.pyi",
             f"{DIST_INFO}/METADATA",
             f"{DIST_INFO}/RECORD",
         }
@@ -95,6 +99,10 @@ def validate_sdist(path: Path) -> None:
             "cogniviumdb-0.1.0/src/cognivium/query/v1/query_pb2.py",
             "cogniviumdb-0.1.0/src/cognivium/query/v1/query_pb2.pyi",
             "cogniviumdb-0.1.0/src/cognivium/query/v1/query_pb2_grpc.py",
+            "cogniviumdb-0.1.0/src/cognivium/query/v1/sql_pb2.py",
+            "cogniviumdb-0.1.0/src/cognivium/query/v1/sql_pb2.pyi",
+            "cogniviumdb-0.1.0/src/cognivium/query/v1/sql_pb2_grpc.py",
+            "cogniviumdb-0.1.0/src/cognivium/query/v1/sql_pb2_grpc.pyi",
         }
         if not required <= names:
             raise SystemExit(f"sdist is missing required members: {sorted(required - names)}")

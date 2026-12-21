@@ -146,6 +146,26 @@ impl StatisticsCatalog {
             .unwrap_or_default()
     }
 
+    /// Visit distinct JSON values from the current resource field catalog.
+    /// Callers bound the work and abandon the optimization on incomplete proof.
+    #[cfg(feature = "sql")]
+    pub(crate) fn resource_values_match(
+        &self,
+        tenant: &str,
+        field: &str,
+        mut accepts: impl FnMut(&str) -> bool,
+    ) -> bool {
+        let Some(stats) = self.tenants.get(tenant) else {
+            return false;
+        };
+        let domain = StatisticsDomain::Resource;
+        stats
+            .frequencies
+            .range((domain, field.to_owned(), String::new())..)
+            .take_while(|((d, f, _), _)| *d == domain && f == field)
+            .all(|((_, _, value), _)| accepts(value))
+    }
+
     pub fn frequency(
         &self,
         tenant: &str,

@@ -1,5 +1,7 @@
 use super::*;
 
+mod authority_keys;
+
 fn query_request(cypher: &str) -> QueryRequest {
     QueryRequest {
         cypher: cypher.into(),

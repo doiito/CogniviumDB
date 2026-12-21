@@ -127,7 +127,15 @@ pub(crate) fn build(
     deltas: &[IndexDelta],
 ) -> Result<IndexMemoryEstimate> {
     let input = input_shape(spec, deltas)?;
-    let algorithm_plan = algorithm.build_memory(spec, input)?.validate()?;
+    // Match input_shape exactly. Repeated IDs are deliberately counted each
+    // time, so later replacement or removal only reduces the set of nodes.
+    let mut keys = deltas
+        .iter()
+        .filter(|d| d.operation == DeltaOperation::Upsert && d.vector.is_some())
+        .map(|d| (&d.tenant, &d.resource_id));
+    let algorithm_plan = algorithm
+        .build_memory_with_keys(spec, input, &mut keys)?
+        .validate()?;
     let records = records_shape(input)?;
     let retained = checked_add(
         INDEX_FIXED_V1 + 256,

@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
+source ./scripts/lib/gates.sh
+configure_native_gcc_14_2
 
 : "${COGNIVIUM_AUTHORITY_BENCH_ROOT:?set an existing persistent benchmark root}"
 : "${COGNIVIUM_AUTHORITY_BENCH_REPORT:?set a new report path on the same persistent mount}"

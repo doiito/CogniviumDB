@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import test from "node:test";
 
-import type {
-  TransportRequest} from "../src/index.js";
+import type { JsonObject, JsonValue, TransportRequest } from "../src/index.js";
 import {
   Client,
   ClientConfig,
@@ -115,6 +115,27 @@ class FakeTransport implements Transport {
     return Promise.resolve(response);
   }
 }
+
+test("SQL preserves fixed snapshot, budgets, column order and repeated rows", async () => {
+  const sample = JSON.parse(await readFile("../contract/v1-sql.json", "utf8")) as {
+    http: { method: string; path: string };
+    request: JsonObject;
+    response: JsonValue;
+  };
+  const transport = new FakeTransport([jsonResponse(sample.response)]);
+  const client = new Client(config(), { transport });
+  assert.deepEqual(await client.querySql(sample.request), sample.response);
+  client.close();
+  assert.equal(transport.requests.length, 1);
+  const request = transport.requests[0];
+  assert.ok(request);
+  assert.equal(request.method, sample.http.method);
+  assert.equal(request.url, "http://127.0.0.1:8080" + sample.http.path);
+  assert.equal(request.headers()["idempotency-key"], undefined);
+  const body = request.body();
+  assert.ok(body);
+  assert.deepEqual(JSON.parse(new TextDecoder().decode(body)), sample.request);
+});
 
 test("client enforces headers, canonical JSON, redaction and lifecycle", async () => {
   const transport = new FakeTransport([jsonResponse({ commitSeq: 1 })]);

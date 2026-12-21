@@ -178,6 +178,10 @@ public final class CogniviumClient implements AutoCloseable {
         return execute(Endpoint.query(), jsonBody, RequestOptions.defaults());
     }
 
+    public Response querySql(String jsonBody) throws ClientException, ApiException {
+        return execute(Endpoint.querySql(), jsonBody, RequestOptions.defaults());
+    }
+
     public Response queryPage(String jsonBody) throws ClientException, ApiException {
         return execute(Endpoint.queryPage(), jsonBody, RequestOptions.defaults());
     }

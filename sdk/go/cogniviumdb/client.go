@@ -208,6 +208,10 @@ func (client *Client) Query(ctx context.Context, request, destination any) error
 	return client.DoJSON(ctx, QueryEndpoint(), request, destination, RequestOptions{})
 }
 
+func (client *Client) QuerySQL(ctx context.Context, request, destination any) error {
+	return client.DoJSON(ctx, QuerySQLEndpoint(), request, destination, RequestOptions{})
+}
+
 func (client *Client) QueryPage(ctx context.Context, request, destination any) error {
 	return client.DoJSON(ctx, QueryPageEndpoint(), request, destination, RequestOptions{})
 }

@@ -18,6 +18,7 @@ use point_batch::SourceBatch;
 
 #[derive(Debug)]
 pub(crate) struct FileReadView {
+    pub types: cognivium_storage_columnar::TypePresence,
     pub manifest: manifest::Manifest,
     pub bases: Vec<Arc<SegmentReader>>,
     pub runs: Vec<Arc<ImmutableRun>>,
@@ -151,7 +152,16 @@ impl FileReadView {
                     })
                     .collect()
             });
+        let mut types = cognivium_storage_columnar::TypePresence::default();
+        for reader in bases
+            .iter()
+            .map(Arc::as_ref)
+            .chain(runs.iter().map(|run| run.reader()))
+        {
+            types.union(reader.type_presence());
+        }
         Ok(Arc::new(Self {
+            types,
             manifest,
             bases,
             runs,

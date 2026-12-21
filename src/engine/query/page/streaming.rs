@@ -12,11 +12,13 @@ use cognivium_types::{CommitSeq, TenantId};
 use super::execute::{CursorState, TOKEN_WIRE_PLACEHOLDER};
 use super::invalid_request;
 use crate::engine::authority::{AuthorityReadSnapshot, AuthorityRepository};
-use crate::engine::query::{planning, result_memory};
+use crate::engine::query::{keys::Candidates, planning, result_memory};
 use crate::engine::query_context::QueryHookConstraint;
 use crate::engine::*;
 
 mod relationship;
+#[cfg(feature = "sql")]
+pub(super) mod sql;
 
 const AUTHORITY_BATCH_ROWS: usize = 256;
 const MAX_LOGICAL_ID_BYTES: usize = 4_096;
@@ -27,9 +29,13 @@ struct StreamingSession {
     tenant: String,
     tenant_id: TenantId,
     query: BoundQuery,
-    trace: QueryPlanTrace,
-    authority: Box<dyn AuthorityReadSnapshot>,
-    identities: Box<dyn OrderedIdentityReadSnapshot>,
+    plan_digest: String,
+    physical_plan_digest: String,
+    authority: Arc<dyn AuthorityReadSnapshot>,
+    identities: Arc<dyn OrderedIdentityReadSnapshot>,
+    candidates: Option<Candidates>,
+    #[cfg(feature = "sql")]
+    sql_scan: Option<sql::ScanScope>,
     relationship_targets: Option<Box<dyn OrderedRelationshipTargetReadSnapshot>>,
     started: Instant,
     deadline: Duration,
@@ -42,7 +48,7 @@ struct StreamingSession {
 }
 
 struct SecuredStreaming {
-    context: Mutex<SecurityQueryContext>,
+    context: Arc<Mutex<SecurityQueryContext>>,
     witness: Arc<AuthorizedQueryPageWitness>,
     authorization: StreamingAuthorization,
     audit_basis: Option<Arc<query_audit::QueryAuditBasis>>,
@@ -191,13 +197,22 @@ pub(super) fn begin(
             2 * (MAX_LOGICAL_ID_BYTES + mem::size_of::<String>() + IDENTITY_ALLOCATION_OVERHEAD),
         )
         .map_err(QueryFailure::without_receipt)?;
+    let candidates = (planned.physical.operators.first()
+        == Some(&PhysicalOperator::AuthorityKeyLookup))
+    .then(|| Candidates::from_query(&database.query_result_memory, &planned.query))
+    .transpose()
+    .map_err(QueryFailure::without_receipt)?;
     let session = Arc::new(StreamingSession {
+        candidates,
         tenant: tenant.to_owned(),
         tenant_id,
         query: planned.query,
-        trace: planned.trace,
-        authority,
-        identities,
+        plan_digest: planned.trace.plan_digest,
+        physical_plan_digest: planned.trace.physical_plan_digest,
+        authority: authority.into(),
+        identities: identities.into(),
+        #[cfg(feature = "sql")]
+        sql_scan: None,
         relationship_targets: None,
         started,
         deadline: Duration::from_millis(request.deadline_ms),
@@ -353,12 +368,16 @@ pub(super) fn begin_secured(
         .then(relationship::Cursor::default);
     let witness = Arc::new(context.capture_query_page_witness());
     let session = Arc::new(StreamingSession {
+        candidates: None,
         tenant,
         tenant_id,
         query: planned.planned.query,
-        trace: planned.planned.trace,
-        authority,
-        identities,
+        plan_digest: planned.planned.trace.plan_digest,
+        physical_plan_digest: planned.planned.trace.physical_plan_digest,
+        authority: authority.into(),
+        identities: identities.into(),
+        #[cfg(feature = "sql")]
+        sql_scan: None,
         relationship_targets,
         started: Instant::now(),
         deadline: Duration::from_millis(request.deadline_ms),
@@ -368,7 +387,7 @@ pub(super) fn begin_secured(
         _metadata_memory: metadata_memory,
         _cursor_memory: cursor_memory,
         security: Some(SecuredStreaming {
-            context: Mutex::new(context),
+            context: Arc::new(Mutex::new(context)),
             witness: Arc::clone(&witness),
             authorization,
             audit_basis,
@@ -525,8 +544,8 @@ pub(super) fn execute(
             row_offset: cursor.emitted,
             next_row_offset: progress.emitted,
             total_rows: complete.then_some(progress.emitted),
-            source_plan_digest: session.trace.plan_digest.clone(),
-            source_physical_plan_digest: session.trace.physical_plan_digest.clone(),
+            source_plan_digest: session.plan_digest.clone(),
+            source_physical_plan_digest: session.physical_plan_digest.clone(),
             source_scanned_rows: Some(if session.security.is_some() {
                 progress.authority_point_reads
             } else {
@@ -627,6 +646,12 @@ fn scan_page(
         } else {
             None
         };
+        #[cfg(feature = "sql")]
+        if session.security.is_some()
+            && let Some(scope) = &session.sql_scan
+        {
+            scope.charge(batch.ids.len()).map_err(execution_failure)?;
+        }
         if batch.ids.is_empty() {
             if batch.exhausted {
                 return Ok(true);
@@ -744,6 +769,22 @@ fn collect_identity_batch(
         .min(scan_remaining.saturating_add(1));
     if maximum == 0 {
         return Err(execution_failure(query_budget_exceeded()));
+    }
+    if let Some(candidates) = &session.candidates {
+        let (ids, exhausted) = candidates.batch(progress.after.as_deref(), maximum);
+        let bytes = ids
+            .iter()
+            .map(|id| id.len() + mem::size_of::<String>() + IDENTITY_ALLOCATION_OVERHEAD)
+            .sum::<usize>();
+        let memory = database
+            .query_result_memory
+            .retain_bytes(bytes.max(1))
+            .map_err(execution_failure)?;
+        return Ok(IdentityBatch {
+            ids: ids.to_vec(),
+            exhausted,
+            _memory: memory,
+        });
     }
     let domain = match session.query.entity {
         EntityKind::Claim => OrderedIdentityDomain::Claim,
@@ -1049,12 +1090,39 @@ fn admit_candidate_work(
     progress: &mut Progress,
     ids: &[String],
 ) -> std::result::Result<(), StepFailure> {
+    #[cfg(feature = "sql")]
+    if session.security.is_none()
+        && let Some(scope) = &session.sql_scan
+    {
+        scope.charge(ids.len()).map_err(execution_failure)?;
+        // Only a completed batch needs its last key. Keep the original
+        // row-by-row accounting for overflow and scan-limit failures.
+        if let Some(last) = ids.last()
+            && let Some(scanned) = progress.scanned.checked_add(ids.len())
+            && scanned <= session.max_scan_rows
+            && let Some(ordered) =
+                progress
+                    .ordered_identity_candidates
+                    .checked_add(if session.candidates.is_none() {
+                        ids.len()
+                    } else {
+                        0
+                    })
+        {
+            progress.scanned = scanned;
+            progress.ordered_identity_candidates = ordered;
+            progress.after = Some(last.clone());
+            return Ok(());
+        }
+    }
     for logical_id in ids {
         progress.after = Some(logical_id.clone());
-        progress.ordered_identity_candidates = progress
-            .ordered_identity_candidates
-            .checked_add(1)
-            .ok_or_else(counter_failure)?;
+        if session.candidates.is_none() {
+            progress.ordered_identity_candidates = progress
+                .ordered_identity_candidates
+                .checked_add(1)
+                .ok_or_else(counter_failure)?;
+        }
         if session.security.is_none() {
             progress.scanned = progress
                 .scanned
@@ -1077,6 +1145,12 @@ fn process_claim(
     claim: &Claim,
 ) -> std::result::Result<(), StepFailure> {
     query_deadline(page_started, session.deadline).map_err(execution_failure)?;
+    #[cfg(feature = "sql")]
+    if session.sql_scan.is_some() && (claim.tenant_id != session.tenant || claim.id != logical_id) {
+        return Err(authority_failure(Error::Conflict(
+            "SQL claim identity mismatch".into(),
+        )));
+    }
     if claim.visible_at(session.query.snapshot, session.query.valid_time)
         && session
             .query
@@ -1084,9 +1158,16 @@ fn process_claim(
             .iter()
             .all(|predicate| claim_predicate_matches(claim, predicate))
     {
-        emit_or_skip(session, progress, collector, logical_id, claim, || {
-            project_claim(claim, &session.query).map_err(Error::Serialization)
-        })?;
+        emit_or_skip(
+            session,
+            progress,
+            collector,
+            logical_id,
+            claim,
+            #[cfg(feature = "sql")]
+            &claim.attributes,
+            || project_claim(claim, &session.query).map_err(Error::Serialization),
+        )?;
     }
     Ok(())
 }
@@ -1100,6 +1181,14 @@ fn process_resource(
     resource: &ResourceObject,
 ) -> std::result::Result<(), StepFailure> {
     query_deadline(page_started, session.deadline).map_err(execution_failure)?;
+    #[cfg(feature = "sql")]
+    if session.sql_scan.is_some()
+        && (resource.tenant_id != session.tenant || resource.id != logical_id)
+    {
+        return Err(authority_failure(Error::Conflict(
+            "SQL resource identity mismatch".into(),
+        )));
+    }
     if resource.system_from <= session.query.snapshot
         && resource
             .system_to
@@ -1112,9 +1201,16 @@ fn process_resource(
             .iter()
             .all(|predicate| resource_predicate_matches(resource, predicate))
     {
-        emit_or_skip(session, progress, collector, logical_id, resource, || {
-            project_resource(resource, &session.query).map_err(Error::Serialization)
-        })?;
+        emit_or_skip(
+            session,
+            progress,
+            collector,
+            logical_id,
+            resource,
+            #[cfg(feature = "sql")]
+            &resource.attributes,
+            || project_resource(resource, &session.query).map_err(Error::Serialization),
+        )?;
     }
     Ok(())
 }
@@ -1125,6 +1221,7 @@ fn emit_or_skip<T: serde::Serialize>(
     collector: &mut result_memory::QueryPageRowCollector,
     logical_id: &str,
     source: &T,
+    #[cfg(feature = "sql")] attributes: &std::collections::BTreeMap<String, serde_json::Value>,
     project: impl FnOnce() -> Result<serde_json::Value>,
 ) -> std::result::Result<(), StepFailure> {
     if progress.skipped < session.query.skip {
@@ -1135,7 +1232,13 @@ fn emit_or_skip<T: serde::Serialize>(
         return Ok(());
     }
     collector
-        .push_source(logical_id, source, project)
+        .push_source(
+            logical_id,
+            source,
+            #[cfg(feature = "sql")]
+            attributes,
+            project,
+        )
         .map_err(row_failure)?;
     progress.emitted = progress
         .emitted
@@ -1167,8 +1270,8 @@ fn failure(
             work_complete: false,
             snapshot_seq: cursor.session.query.snapshot,
             valid_time: cursor.session.query.valid_time,
-            plan_digest: cursor.session.trace.plan_digest.clone(),
-            physical_plan_digest: cursor.session.trace.physical_plan_digest.clone(),
+            plan_digest: cursor.session.plan_digest.clone(),
+            physical_plan_digest: cursor.session.physical_plan_digest.clone(),
             completed_pages: cursor.ordinal,
             failed_page_ordinal: Some(cursor.ordinal),
             scanned_rows: Some(scanned),

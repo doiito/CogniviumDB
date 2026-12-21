@@ -24,6 +24,10 @@ use super::*;
 mod generation_source;
 
 #[cfg(test)]
+#[path = "learned_sparse/commit_window.rs"]
+mod commit_window;
+
+#[cfg(test)]
 #[path = "learned_sparse/generation_tests.rs"]
 mod generation_tests;
 
@@ -120,6 +124,18 @@ pub(super) fn claim_search_text(claim: &Claim) -> Result<String> {
     Ok(text)
 }
 
+fn is_precomputed(producer: &dyn SparseEmbeddingProducer) -> bool {
+    producer.identity().output_transform
+        == cognivium_index_api::sparse::SparseOutputTransform::BgeM3TokenMax
+}
+fn projection_input(claim: &Claim, producer: &dyn SparseEmbeddingProducer) -> Result<String> {
+    if is_precomputed(producer) {
+        learned_sparse::precomputed::claim_payload(claim, producer).map(str::to_owned)
+    } else {
+        claim_search_text(claim)
+    }
+}
+
 fn claim_search_text_bytes(claim: &Claim, object_bytes: usize) -> Result<usize> {
     claim
         .subject
@@ -166,7 +182,7 @@ pub(super) fn project_claim_documents(
                 "learned-sparse authority projection contains duplicate keys".into(),
             ));
         }
-        let text = claim_search_text(claim)?;
+        let text = projection_input(claim, producer)?;
         let embedding = producer
             .embed(
                 SparseEmbeddingRequest {
@@ -205,7 +221,7 @@ pub(super) fn project_commit_mutations(
     let claims = || {
         state
             .knowledge
-            .claim_versions
+            .claim_history_from(commit_seq.0)
             .iter()
             .filter(|claim| claim.system_from == commit_seq.0)
     };
@@ -226,7 +242,7 @@ pub(super) fn project_online_commit(
 ) -> Result<OnlineSparseBatch> {
     let changed = state
         .knowledge
-        .claim_versions
+        .claim_history_from(commit_seq.0)
         .iter()
         .filter(|claim| claim.system_from == commit_seq.0)
         .count();
@@ -303,7 +319,7 @@ fn build_projected_mutations(
             validate_mutation_key_order(previous.as_ref(), &key)?;
             previous = Some(key.clone());
             keys.push(key);
-            texts.push(claim_search_text(claims[offset])?);
+            texts.push(projection_input(claims[offset], producer)?);
             offset += 1;
         }
         let mut requests = Vec::new();
@@ -384,7 +400,11 @@ pub(super) fn prepare_generation<'a>(
             "claim-sparse provider must use the external build path".into(),
         ));
     }
-    let source_shape = sparse_authority_shape(state, producer.limits().maximum_non_zero)?;
+    let source_shape = authority_shape(
+        state,
+        producer.limits().maximum_non_zero,
+        Some(producer.as_ref()),
+    )?;
     let mut source = generation_source::SparseAuthoritySource::new(
         state,
         source_shape,
@@ -437,9 +457,18 @@ pub(super) fn prepare_generation<'a>(
     })
 }
 
+#[cfg(test)]
 fn sparse_authority_shape(
     state: &State,
     maximum_non_zero: u32,
+) -> Result<cognivium_index_api::ExternalBuildSourceShape> {
+    authority_shape(state, maximum_non_zero, None)
+}
+
+fn authority_shape(
+    state: &State,
+    maximum_non_zero: u32,
+    producer: Option<&dyn SparseEmbeddingProducer>,
 ) -> Result<cognivium_index_api::ExternalBuildSourceShape> {
     let mut records = 0_u64;
     let mut input_bytes = 0_u64;
@@ -451,11 +480,13 @@ fn sparse_authority_shape(
         .values()
         .filter(|claim| eligible(claim))
     {
-        let text_bytes = u64::try_from(claim_search_text_bytes(
-            claim,
-            claim.object.as_search_text().len(),
-        )?)
-        .map_err(|_| projection_error("claim search text exceeds u64"))?;
+        let bytes = if let Some(producer) = producer.filter(|p| is_precomputed(*p)) {
+            learned_sparse::precomputed::claim_payload(claim, producer)?.len()
+        } else {
+            claim_search_text_bytes(claim, claim.object.as_search_text().len())?
+        };
+        let text_bytes =
+            u64::try_from(bytes).map_err(|_| projection_error("claim search text exceeds u64"))?;
         let record_bytes = text_bytes
             .checked_add(claim.tenant_id.len() as u64)
             .and_then(|value| value.checked_add(claim.id.len() as u64))
@@ -522,9 +553,25 @@ pub(super) fn catch_up_generation(
     provider_config: &[u8],
     runtime: &learned_sparse::LearnedSparseRuntime,
 ) -> Result<()> {
+    let first = index.watermark().delta_seq.0.saturating_add(1);
+    catch_up_versions(
+        state.knowledge.claim_history_from(first),
+        CommitSeq(state.commit_seq),
+        index,
+        provider_config,
+        runtime,
+    )
+}
+
+pub(super) fn catch_up_versions(
+    tail: &[Claim],
+    head: CommitSeq,
+    index: &dyn MutableIndex,
+    provider_config: &[u8],
+    runtime: &learned_sparse::LearnedSparseRuntime,
+) -> Result<()> {
     runtime.require_provider_config(provider_config)?;
     let base = index.watermark().delta_seq;
-    let head = CommitSeq(state.commit_seq);
     if base > head {
         return Err(Error::Conflict(
             "claim-sparse runtime watermark exceeds the durable head".into(),
@@ -537,9 +584,7 @@ pub(super) fn catch_up_generation(
             message: "claim-sparse catch-up exceeds the configured commit limit".into(),
         });
     }
-    let version_count = state
-        .knowledge
-        .claim_versions
+    let version_count = tail
         .iter()
         .filter(|claim| claim.system_from > base.0 && claim.system_from <= head.0)
         .count();
@@ -564,10 +609,7 @@ pub(super) fn catch_up_generation(
             message: "claim-sparse catch-up reference allocation failed".into(),
         })?;
     versions.extend(
-        state
-            .knowledge
-            .claim_versions
-            .iter()
+        tail.iter()
             .filter(|claim| claim.system_from > base.0 && claim.system_from <= head.0),
     );
     versions.sort_by(|left, right| {
@@ -676,6 +718,11 @@ pub(in crate::engine) fn query(
         ));
     }
     let producer = runtime.producer()?;
+    if is_precomputed(producer.as_ref()) {
+        return Err(Error::InvalidInput(
+            "precomputed sparse search requires a typed query embedding".into(),
+        ));
+    }
     let limits = producer.limits();
     let input_bytes = u64::try_from(text.len())
         .map_err(|_| projection_error("learned-sparse query text exceeds the architecture"))?;
@@ -787,7 +834,7 @@ fn projection_plan(
     {
         TenantId::parse(&claim.tenant_id).map_err(super::index_error)?;
         ResourceId::parse(&claim.id).map_err(super::index_error)?;
-        let text = claim_search_text(claim)?;
+        let text = projection_input(claim, producer)?;
         let input_bytes = u64::try_from(text.len())
             .map_err(|_| projection_error("claim search text exceeds the architecture"))?;
         if input_bytes > u64::from(limits.maximum_input_bytes) {
@@ -870,7 +917,7 @@ fn mutation_projection_plan<'a>(
             .add_string_len(claim.id.len())
             .map_err(super::index_error)?;
         if eligible(claim) {
-            let text = claim_search_text(claim)?;
+            let text = projection_input(claim, producer)?;
             let input_bytes = u64::try_from(text.len())
                 .map_err(|_| projection_error("claim search text exceeds the architecture"))?;
             if input_bytes > u64::from(limits.maximum_input_bytes) {

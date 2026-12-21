@@ -293,6 +293,20 @@ pub(in crate::engine) trait AuthorityReadSnapshot: Send + Sync {
         ))
     }
 
+    /// Visit the requested keys under the same account as a retrieval scan.
+    /// False means unsupported and guarantees that no row was visited.
+    fn visit_current_claim_keys(
+        &self,
+        _tenant: &str,
+        _ids: &[String],
+        _valid_time: TimestampMillis,
+        _options: &cognivium_storage_api::TypeScanOptions,
+        _memory: &SharedMemoryBudget,
+        _visitor: &mut AuthorityRetrievalClaimVisitor<'_>,
+    ) -> Result<bool> {
+        Ok(false)
+    }
+
     /// Streams contradiction winners at this fixed snapshot. Callers apply
     /// endpoint filtering, but providers enforce tenant and physical identity.
     fn visit_retrieval_contradictions(
@@ -510,6 +524,16 @@ pub(in crate::engine) trait AuthorityRepository: Send + Sync {
         durable_head: u64,
         requested: u64,
     ) -> Result<Box<dyn AuthorityReadSnapshot>>;
+}
+
+impl AuthorityRepository for cognivium_storage_local::OnlineStorage {
+    fn capture_authority(
+        &self,
+        durable_head: u64,
+        requested: u64,
+    ) -> Result<Box<dyn AuthorityReadSnapshot>> {
+        LocalStorage::capture_authority(self, durable_head, requested)
+    }
 }
 
 impl AuthorityRepository for LocalStorage {

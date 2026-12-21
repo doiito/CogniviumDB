@@ -48,6 +48,7 @@ pub(in crate::engine) fn prepare_knowledge_ingest(
         ));
     }
 
+    learned_sparse::precomputed::validate_input(config, &input)?;
     let mut violations = validate_observation(config, &input);
     if let Some(context_hash) = &input.context_hash
         && !state
@@ -168,6 +169,7 @@ pub(in crate::engine) fn validate_ingest_identity(
     if tenant.is_empty()
         || idempotency_key.is_empty()
         || idempotency_key.len() > 512
+        || knowledge_batch::reserved_key(idempotency_key)
         || idempotency_key.starts_with(observation_quarantine::internal_idempotency_prefix())
     {
         Err(Error::InvalidInput(
@@ -412,6 +414,7 @@ pub(in crate::engine) fn validate_management_identity(
     if tenant.is_empty()
         || idempotency_key.is_empty()
         || idempotency_key.len() > 512
+        || knowledge_batch::reserved_key(idempotency_key)
         || idempotency_key.starts_with(observation_quarantine::internal_idempotency_prefix())
     {
         return Err(Error::InvalidInput(
@@ -772,6 +775,17 @@ impl Database {
     }
 
     pub fn retrieve(&self, tenant: &str, request: &RetrievalRequest) -> Result<EvidenceBundle> {
+        let observation =
+            self.observe_query(query_observation::Operation::Retrieval, Instant::now());
+        let result = self.retrieve_inner(tenant, request);
+        observation.complete(result.as_ref().map(|bundle| query_observation::Work {
+            output: bundle.facts.len(),
+            ..Default::default()
+        }));
+        result
+    }
+
+    fn retrieve_inner(&self, tenant: &str, request: &RetrievalRequest) -> Result<EvidenceBundle> {
         retrieval::validate_request(
             tenant,
             request,

@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 source ./scripts/lib/gates.sh
+configure_native_gcc_14_2
+source ./scripts/lib/gates.sh
 require_gate_tools cargo
 
 : "${COGNIVIUM_MCP_PROCESS_ROOT:?set a new persistent work directory}"

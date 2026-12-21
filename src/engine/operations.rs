@@ -149,7 +149,21 @@ impl Database {
             .collect())
     }
 
+    /// Snapshot of commit and compaction activity without auditing disk inventory.
+    pub fn write_activity(&self) -> Result<crate::OnlineWriteActivity> {
+        self.storage.write_activity().map_err(storage_error)
+    }
+
+    /// Most recent asynchronous compaction failure since open, even after a
+    /// later successful freeze or merge. This does not report write health.
+    pub fn last_merge_failure(&self) -> Result<Option<crate::OnlineMergeFailure>> {
+        self.storage.last_merge_failure().map_err(storage_error)
+    }
+
     pub fn metrics(&self) -> Result<MetricsSnapshot> {
+        // Inventory can wait for a merge that needs a prepared writer to
+        // finish. That writer may still need an exclusive engine state lock.
+        let storage = self.storage.maintenance_snapshot().map_err(storage_error)?;
         let wal = self.wal.lock().map_err(lock_error)?.snapshot();
         let state = self.state.read().map_err(lock_error)?;
         let rebuild_queue = self.rebuild_queue.lock().map_err(lock_error)?;
@@ -185,7 +199,6 @@ impl Database {
         let memory_temporal_index = self.memory_temporal_index.read().map_err(lock_error)?;
         let memory_temporal_index_delta_seq = memory_temporal_index.watermark().delta_seq.0;
         let memory_temporal_index_generation = memory_temporal_index.descriptor().generation.0;
-        let storage = self.storage.maintenance_snapshot().map_err(storage_error)?;
         let storage_active_runs = storage.levels.iter().try_fold(0usize, |total, level| {
             total
                 .checked_add(level.runs)
@@ -218,7 +231,8 @@ impl Database {
             .learned_sparse_runtime
             .as_ref()
             .map(learned_sparse::LearnedSparseRuntime::inference_snapshot)
-            .transpose()?;
+            .transpose()?
+            .flatten();
         let retention_runtime = self.retention_runtime.snapshot()?;
         let (
             projection_migration_memory,
@@ -296,6 +310,10 @@ impl Database {
             rejected_total: self.metrics.rejected.load(Ordering::Relaxed),
             reviewed_total: self.metrics.reviewed.load(Ordering::Relaxed),
             queries_total: self.metrics.queries.load(Ordering::Relaxed),
+            query_operations: self
+                .metrics
+                .operations
+                .snapshot(self.config.slow_query_millis),
             recoveries_total: self.metrics.recoveries.load(Ordering::Relaxed),
             recovery_proof_memory: self.recovery_proof_memory.snapshot(),
             projection_migration_memory,
@@ -330,6 +348,7 @@ impl Database {
             index_artifact_capacity_rejections_total: artifact_capacity.rejections,
             index_artifact_capacity_last_required_bytes: artifact_capacity.last_required_bytes,
             index_artifact_capacity_max_required_bytes: artifact_capacity.max_required_bytes,
+            index_artifact_staging_cleanup: self.artifact_store.staging_cleanup_snapshot(),
             index_artifact_range_read: artifact_range_read,
             index_provider_memory: index_provider_memory.memory,
             index_provider_build_memory_admissions_total: index_provider_memory.build_admissions,

@@ -17,11 +17,26 @@ impl IndexWorkBudget {
         deadline: Deadline,
         operation: impl FnOnce(&mut ResourceBudget) -> Result<T, E>,
     ) -> Result<T, E> {
-        let mut stage = ResourceBudget::new(self.remaining, io_bytes, deadline);
+        self.execute_bounded(usize::MAX, io_bytes, deadline, operation)
+    }
+
+    pub(super) fn execute_bounded<T, E>(
+        &mut self,
+        ceiling: usize,
+        io_bytes: u64,
+        deadline: Deadline,
+        operation: impl FnOnce(&mut ResourceBudget) -> Result<T, E>,
+    ) -> Result<T, E> {
+        let grant = self.remaining.min(ceiling);
+        let mut stage = ResourceBudget::new(grant, io_bytes, deadline);
         let result = operation(&mut stage);
         // Failed stages may already have done work; never refund that work.
-        self.remaining = stage.remaining_candidates();
+        self.remaining -= grant - stage.remaining_candidates();
         result
+    }
+
+    pub(super) fn remaining(&self) -> usize {
+        self.remaining
     }
 }
 
@@ -30,6 +45,17 @@ mod tests {
     use super::*;
     use cognivium_common::StableError;
     use std::time::Duration;
+
+    #[test]
+    fn capped_probe_charges_only_consumed_work_on_failure() {
+        let mut work = IndexWorkBudget::new(32);
+        let failure = work.execute_bounded(4, 1024, Deadline::unbounded(), |budget| {
+            budget.consume_candidates(3)?;
+            budget.consume_candidates(2)
+        });
+        assert_eq!(failure.unwrap_err().code, "BUDGET_EXCEEDED");
+        assert_eq!(work.remaining(), 29);
+    }
 
     #[test]
     fn exact_boundary_and_failed_stage_do_not_refill_shared_work() {

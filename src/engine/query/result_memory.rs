@@ -68,6 +68,10 @@ pub(super) struct QueryRowCollector {
 /// Page-bounded collector used by logical-order streaming queries. The caller
 /// proves source order, so this collector never sorts or retains skipped rows.
 pub(super) struct QueryPageRowCollector {
+    #[cfg(feature = "sql")]
+    count_only: Option<usize>,
+    #[cfg(feature = "sql")]
+    direct: Option<crate::engine::query_batch::DirectBatch>,
     rows: GovernedRows,
     projection: ProjectionShape,
 }
@@ -119,19 +123,37 @@ impl QueryResultMemory {
     }
 
     pub(super) fn retain_serialized<T: Serialize>(&self, value: &T) -> Result<QueryResultLease> {
+        self.retain_projection(value).map(|(lease, _)| lease)
+    }
+
+    pub(in crate::engine) fn retain_projection<T: Serialize>(
+        &self,
+        value: &T,
+    ) -> Result<(QueryResultLease, usize)> {
+        let encoded_bytes = encoded_len(value)?;
         let retained = mem::size_of::<T>()
             .checked_add(
-                encoded_len(value)?
+                encoded_bytes
                     .checked_mul(PROJECTION_WIRE_MULTIPLIER)
                     .ok_or_else(memory_size_error)?,
             )
             .ok_or_else(memory_size_error)?;
         let mut memory = self.begin()?;
         memory.grow(retained)?;
-        Ok(memory.finish())
+        Ok((memory.finish(), encoded_bytes))
     }
 
-    pub(super) fn retain_bytes(&self, bytes: usize) -> Result<QueryResultLease> {
+    pub(in crate::engine) fn retain_encoded_payload(
+        &self,
+        payload_bytes: usize,
+    ) -> Result<QueryResultLease> {
+        let bytes = payload_bytes
+            .checked_mul(PROJECTION_WIRE_MULTIPLIER)
+            .ok_or_else(memory_size_error)?;
+        self.retain_bytes(bytes)
+    }
+
+    pub(in crate::engine) fn retain_bytes(&self, bytes: usize) -> Result<QueryResultLease> {
         let mut memory = self.begin()?;
         memory.grow(bytes)?;
         Ok(memory.finish())
@@ -607,9 +629,7 @@ impl QueryRowCollector {
             }
             CollectorMode::Ordered { maximum, rows } => {
                 if rows.len() == *maximum {
-                    return Err(Error::InvalidInput(
-                        "query execution budget exceeded".into(),
-                    ));
+                    return Err(super::query_budget_exceeded());
                 }
                 rows.push(logical_id, upper()?, project)
             }
@@ -624,12 +644,44 @@ impl QueryPageRowCollector {
         result_memory: &QueryResultMemory,
     ) -> Result<Self> {
         Ok(Self {
+            #[cfg(feature = "sql")]
+            count_only: None,
+            #[cfg(feature = "sql")]
+            direct: None,
             rows: GovernedRows::new(result_memory, page_rows)?,
             projection: ProjectionShape::new(query)?,
         })
     }
 
+    #[cfg(feature = "sql")]
+    pub(super) fn count_visible(&mut self) {
+        self.count_only = Some(0);
+    }
+
+    #[cfg(feature = "sql")]
+    pub(super) fn start_direct(
+        &mut self,
+        schema: &crate::engine::query_batch::QueryBatchSchema,
+        capacity: usize,
+    ) -> Result<()> {
+        self.direct = crate::engine::query_batch::DirectBatch::new(schema, capacity, |bytes| {
+            self.rows.memory.grow(bytes)
+        })?;
+        Ok(())
+    }
+    #[cfg(feature = "sql")]
+    pub(super) fn take_direct(&mut self) -> Result<Option<arrow_array::RecordBatch>> {
+        self.direct.take().map(|b| b.finish()).transpose()
+    }
     pub(super) fn len(&self) -> usize {
+        #[cfg(feature = "sql")]
+        if let Some(batch) = &self.direct {
+            return batch.len();
+        }
+        #[cfg(feature = "sql")]
+        if let Some(count) = self.count_only {
+            return count;
+        }
         self.rows.len()
     }
 
@@ -637,8 +689,18 @@ impl QueryPageRowCollector {
         &mut self,
         logical_id: &str,
         source: &T,
+        #[cfg(feature = "sql")] attributes: &std::collections::BTreeMap<String, serde_json::Value>,
         project: impl FnOnce() -> Result<serde_json::Value>,
     ) -> Result<()> {
+        #[cfg(feature = "sql")]
+        if let Some(count) = &mut self.count_only {
+            *count = count.checked_add(1).ok_or_else(query_counter_overflow)?;
+            return Ok(());
+        }
+        #[cfg(feature = "sql")]
+        if let Some(batch) = &mut self.direct {
+            return batch.push(logical_id, attributes, |bytes| self.rows.memory.grow(bytes));
+        }
         let upper =
             ProjectionUpperBound::for_source_with_shape(logical_id, self.projection, source)?;
         self.rows.push(logical_id, upper, project)
@@ -691,7 +753,7 @@ fn allocation_error() -> Error {
 }
 
 fn query_counter_overflow() -> Error {
-    Error::InvalidInput("query execution budget exceeded".into())
+    super::query_budget_exceeded()
 }
 
 fn governed_row_heap_bytes(logical_id: &String, value: &serde_json::Value) -> Result<usize> {

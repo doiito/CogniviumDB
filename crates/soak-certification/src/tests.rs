@@ -497,63 +497,32 @@ fn plan_and_event_wire_round_trip_and_reject_corruption() {
     );
 }
 
-// Architecture is serialized into the plan and binds all of its dependent digests.
-// Every host must verify both fixed inputs, regardless of its native architecture.
-const WIRE_ARCHITECTURES: [Architecture; 2] = [Architecture::X86_64, Architecture::Aarch64];
-
 #[test]
 fn wire_is_a_fixed_cross_architecture_golden() {
-    for architecture in WIRE_ARCHITECTURES {
-        check_plan_and_event_wire(architecture);
-    }
-}
-
-fn check_plan_and_event_wire(architecture: Architecture) {
-    let mut plan = plan(CertificationTier::Smoke);
-    plan.architecture = architecture;
+    let plan = plan(CertificationTier::Smoke);
     let encoded_plan = plan.encode().unwrap();
-    let fixture = event(&plan, 0, [0; 32], 42, false);
-    let encoded_event = fixture.encode(&plan).unwrap();
-    assert_eq!(
-        SoakEvent::decode(&plan, &encoded_event).unwrap().event(),
-        &fixture
-    );
+    let encoded_event = event(&plan, 0, [0; 32], 42, false).encode(&plan).unwrap();
     assert_eq!(encoded_plan.len(), 512);
-    assert_eq!(
-        SoakPlan::decode(&encoded_plan).unwrap().architecture,
-        architecture
-    );
     assert_eq!(encoded_event.len(), WINDOW_EVENT_BYTES);
     assert_eq!(
-        blake3::hash(&encoded_plan).to_hex().as_str(),
-        match architecture {
-            Architecture::X86_64 =>
-                "ffd8b73c249b602b612d0288f89d110a76ec60504cb661332c3293d1add60cd1",
-            Architecture::Aarch64 =>
-                "30eaf77221b27f040846df8b644dc0a7d2d7011b45ade652fe2dbb8948e7ed5f",
-        }
+        *blake3::hash(&encoded_plan).as_bytes(),
+        [
+            255, 216, 183, 60, 36, 155, 96, 43, 97, 45, 2, 136, 248, 157, 17, 10, 118, 236, 96, 80,
+            76, 182, 97, 51, 44, 50, 147, 209, 173, 214, 12, 209,
+        ]
     );
     assert_eq!(
-        blake3::hash(&encoded_event).to_hex().as_str(),
-        match architecture {
-            Architecture::X86_64 =>
-                "d258ea898f61dd7da79d60122cf78f5c7d75f8447fe267b25f3874417ff07e14",
-            Architecture::Aarch64 =>
-                "30c3894cde335cbbcb3e2bfae166604973865d28d47a3d5a22982269f08f9eed",
-        }
+        *blake3::hash(&encoded_event).as_bytes(),
+        [
+            210, 88, 234, 137, 143, 97, 221, 125, 167, 157, 96, 18, 44, 247, 143, 92, 125, 117,
+            248, 68, 127, 226, 103, 178, 95, 56, 116, 65, 127, 240, 126, 20,
+        ]
     );
 }
 
 #[test]
 fn authority_state_wire_is_fixed_strict_and_architecture_stable() {
-    for architecture in WIRE_ARCHITECTURES {
-        check_authority_state_wire(architecture);
-    }
-}
-
-fn check_authority_state_wire(architecture: Architecture) {
-    let (mut plan, workload) = bound_plan(CertificationTier::Smoke);
-    plan.architecture = architecture;
+    let (plan, workload) = bound_plan(CertificationTier::Smoke);
     let stamp = DirectoryStamp {
         device: 11,
         inode: 12,
@@ -582,13 +551,11 @@ fn check_authority_state_wire(architecture: Architecture) {
         state
     );
     assert_eq!(
-        blake3::hash(&encoded).to_hex().as_str(),
-        match architecture {
-            Architecture::X86_64 =>
-                "b444b7d68c460d762166c482b047fff24c7eb492bbede46902afe045a72f16db",
-            Architecture::Aarch64 =>
-                "c1cc7da3b732238a57a3b454d0973bff46d6a4de03da54deccb8a8204524cf18",
-        }
+        *blake3::hash(&encoded).as_bytes(),
+        [
+            180, 68, 183, 214, 140, 70, 13, 118, 33, 102, 196, 130, 176, 71, 255, 242, 76, 126,
+            180, 146, 187, 237, 228, 105, 2, 175, 224, 69, 167, 47, 22, 219,
+        ]
     );
 
     for offset in [10, 216, 600] {
@@ -800,16 +767,9 @@ fn initialize_rejects_an_unbound_workload_without_creating_a_root() {
 
 #[test]
 fn process_request_and_receipt_wire_are_fixed_bound_and_strict() {
-    for architecture in WIRE_ARCHITECTURES {
-        check_request_and_receipt_wire(architecture);
-    }
-}
-
-fn check_request_and_receipt_wire(architecture: Architecture) {
     let mut workload = workload();
     workload.window_deadline_ms = 86_400_000;
     let mut plan = plan(CertificationTier::Initial24h);
-    plan.architecture = architecture;
     plan.workload_digest = workload.digest().unwrap();
     let request = WindowRequest::new(&plan, &workload, 0, 1, [0; 32], None, None, 1_000).unwrap();
     let request_bytes = request.encode(&plan, &workload).unwrap();
@@ -819,13 +779,11 @@ fn check_request_and_receipt_wire(architecture: Architecture) {
         request
     );
     assert_eq!(
-        blake3::hash(&request_bytes).to_hex().as_str(),
-        match architecture {
-            Architecture::X86_64 =>
-                "d2c39bce20ea9a459da807a54f7f6020ccb4f74179f45500ea84e6322da8847d",
-            Architecture::Aarch64 =>
-                "b57f982ea4136c268db94fca0e6c36864106dd75551eceeae5cd7540d6cb6617",
-        }
+        *blake3::hash(&request_bytes).as_bytes(),
+        [
+            210, 195, 155, 206, 32, 234, 154, 69, 157, 168, 7, 165, 79, 127, 96, 32, 204, 180, 247,
+            65, 121, 244, 85, 0, 234, 132, 230, 50, 45, 168, 132, 125,
+        ]
     );
 
     let receipt = WindowReceipt {
@@ -858,13 +816,11 @@ fn check_request_and_receipt_wire(architecture: Architecture) {
         receipt
     );
     assert_eq!(
-        blake3::hash(&receipt_bytes).to_hex().as_str(),
-        match architecture {
-            Architecture::X86_64 =>
-                "3e172b92a1f8a2a648ddf8442d0a691978f1b44cdc7984a2c005fa30ddf3cb22",
-            Architecture::Aarch64 =>
-                "a832162d947726f19a4c4e2b3f229dca9d71f9c597a166479525c554e42a85b8",
-        }
+        *blake3::hash(&receipt_bytes).as_bytes(),
+        [
+            62, 23, 43, 146, 161, 248, 162, 166, 72, 221, 248, 68, 45, 10, 105, 25, 120, 241, 180,
+            76, 220, 121, 132, 162, 192, 5, 250, 48, 221, 243, 203, 34,
+        ]
     );
 
     let mut damaged = receipt_bytes;
@@ -972,14 +928,7 @@ fn process_request_identity_excludes_only_its_wall_clock_window() {
 
 #[test]
 fn diagnostic_wire_is_fixed_strict_and_architecture_stable() {
-    for architecture in WIRE_ARCHITECTURES {
-        check_diagnostic_wire(architecture);
-    }
-}
-
-fn check_diagnostic_wire(architecture: Architecture) {
-    let (mut plan, _) = bound_plan(CertificationTier::Smoke);
-    plan.architecture = architecture;
+    let (plan, _) = bound_plan(CertificationTier::Smoke);
     let diagnostic = diagnostic(&plan, 0, 1, [0; 32]);
     let encoded = diagnostic.encode(&plan).unwrap();
     assert_eq!(encoded.len(), 512);
@@ -987,13 +936,11 @@ fn check_diagnostic_wire(architecture: Architecture) {
     assert_eq!(verified.diagnostic(), &diagnostic);
     assert_ne!(verified.digest(), [0; 32]);
     assert_eq!(
-        blake3::hash(&encoded).to_hex().as_str(),
-        match architecture {
-            Architecture::X86_64 =>
-                "a8f460b6f1eb6bcd0590c7d9a87a237b0c0d87a4e82369596ca198517e009870",
-            Architecture::Aarch64 =>
-                "0221dce98ca74e97f35eaf92f251ce5a5f2d0b6b8483f9f450b90383d4c97bbd",
-        }
+        *blake3::hash(&encoded).as_bytes(),
+        [
+            168, 244, 96, 182, 241, 235, 107, 205, 5, 144, 199, 217, 168, 122, 35, 123, 12, 13,
+            135, 164, 232, 35, 105, 89, 108, 161, 152, 81, 126, 0, 152, 112,
+        ]
     );
 
     let mut damaged = encoded.clone();

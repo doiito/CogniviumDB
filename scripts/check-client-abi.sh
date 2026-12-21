@@ -8,6 +8,8 @@ readonly cxx_compiler="${CXX:-c++}"
 require_gate_tools awk cargo diff mkdir mktemp nm python3 rm sort "${c_compiler}" "${cxx_compiler}"
 echo "CLIENT ABI TOOLCHAIN: C=${c_compiler} CXX=${cxx_compiler}"
 
+# Bind before even the first plain Cargo invocation populates the cache.
+python3 ./scripts/lib/cargo_target_owner.py prepare "" -- >/dev/null
 cargo test --locked --offline -p cognivium-ffi
 cargo clippy --locked --offline -p cognivium-ffi --all-targets -- -D warnings
 ffi_directory="$(cognivium_cargo_artifact production cognivium-ffi cognivium_ffi ffi-libraries)"

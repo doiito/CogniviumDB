@@ -5,6 +5,7 @@ mod build;
 mod build_metrics;
 mod config;
 mod format;
+mod frequency;
 mod memory;
 mod metrics;
 mod model;
@@ -117,11 +118,12 @@ impl PagedFullTextIndex {
         &self,
         tenant: &str,
         terms: &[String],
-        mode: FullTextMode,
-        limit: usize,
+        mode_limit: (FullTextMode, usize),
+        eligibility: Option<&mut dyn cognivium_index_api::CandidateEligibility>,
         snapshot: CommitSeq,
         budget: &mut ResourceBudget,
     ) -> Result<CandidateSet> {
+        let (mode, limit) = mode_limit;
         if snapshot != self.watermark().delta_seq {
             return Err(StableError::new(
                 "UNSUPPORTED_SNAPSHOT",
@@ -161,6 +163,14 @@ impl PagedFullTextIndex {
                     Vec::new(),
                 );
             }
+            if mode != FullTextMode::Phrase
+                && overlay.changes.is_empty()
+                && matches!(&self.base, BaseStorage::Paged { .. })
+            {
+                let scores = self.accumulate_base(tenant, &terms, statistics, &mut read_budget)?;
+                let (rows, _memory) = scores.finish(mode, terms.len());
+                return self.rank_results(tenant, limit, snapshot, eligibility, budget, rows);
+            }
             let with_positions = mode == FullTextMode::Phrase;
             let mut postings_by_term = QueryTerms::new(mode, terms.len());
             let mut candidates = Candidates::default();
@@ -176,18 +186,8 @@ impl PagedFullTextIndex {
         let document_count = statistics.document_count as f32;
         let average_length = statistics.total_document_length as f32 / document_count;
         let keys = candidates.finish(mode, terms.len());
-        if keys.len() as u64 > self.config.max_query_candidates {
-            self.resources.metrics.budget_failure();
-            return Err(StableError::new(
-                "BUDGET_EXCEEDED",
-                "paged full-text candidate count exceeds provider limit",
-            ));
-        }
-        budget.consume_candidates(keys.len())?;
-        let mut ranked = rank::RankedHits::new(keys.len(), limit);
-        for (key, document_length) in keys {
-            budget.check_deadline()?;
-            let Some(score) = postings_by_term.score(&key, |df, tf| {
+        let rows = keys.map(|(key, document_length)| {
+            let score = postings_by_term.score(&key, |df, tf| {
                 bm25_term_score(
                     document_count,
                     df as f32,
@@ -197,10 +197,45 @@ impl PagedFullTextIndex {
                     self.config.bm25.k1,
                     self.config.bm25.b,
                 )
-            }) else {
+            });
+            (key.id, score)
+        });
+        self.rank_results(tenant, limit, snapshot, eligibility, budget, rows)
+    }
+
+    fn rank_results(
+        &self,
+        tenant: &str,
+        limit: usize,
+        snapshot: CommitSeq,
+        mut eligibility: Option<&mut dyn cognivium_index_api::CandidateEligibility>,
+        budget: &mut ResourceBudget,
+        keys: impl ExactSizeIterator<Item = (String, Option<f32>)>,
+    ) -> Result<CandidateSet> {
+        if keys.len() as u64 > self.config.max_query_candidates {
+            self.resources.metrics.budget_failure();
+            return Err(StableError::new(
+                "BUDGET_EXCEEDED",
+                "paged full-text candidate count exceeds provider limit",
+            ));
+        }
+        budget.consume_candidates(keys.len())?;
+        let mut ranked = rank::RankedHits::new(keys.len(), limit);
+        for (id, score) in keys {
+            budget.check_deadline()?;
+            let Some(score) = score else {
                 continue;
             };
-            ranked.push(key.id, score)?;
+            if let Some(filter) = eligibility.as_deref_mut() {
+                let tenant_id = cognivium_types::TenantId::parse(tenant)?;
+                let id = ResourceId::parse(id.clone())?;
+                let allowed = filter.allows(&tenant_id, &id, budget)?;
+                budget.check_deadline()?;
+                if !allowed {
+                    continue;
+                }
+            }
+            ranked.push(id, score)?;
         }
         candidate_set(
             self.descriptor.domain,
@@ -440,10 +475,45 @@ impl Index for PagedFullTextIndex {
                 mode,
                 limit,
                 snapshot,
-            } => self.search_full_text(tenant.as_str(), terms, *mode, *limit, *snapshot, budget),
+            } => self.search_full_text(
+                tenant.as_str(),
+                terms,
+                (*mode, *limit),
+                None,
+                *snapshot,
+                budget,
+            ),
             _ => Err(StableError::new(
                 "UNSUPPORTED_CAPABILITY",
                 "paged full-text provider only supports full-text queries",
+            )),
+        }
+    }
+
+    fn search_filtered(
+        &self,
+        query: &IndexQuery,
+        eligibility: &mut dyn cognivium_index_api::CandidateEligibility,
+        budget: &mut ResourceBudget,
+    ) -> Result<CandidateSet> {
+        match query {
+            IndexQuery::FullText {
+                tenant,
+                terms,
+                mode,
+                limit,
+                snapshot,
+            } => self.search_full_text(
+                tenant.as_str(),
+                terms,
+                (*mode, *limit),
+                Some(eligibility),
+                *snapshot,
+                budget,
+            ),
+            _ => Err(StableError::new(
+                "UNSUPPORTED_CAPABILITY",
+                "full-text query required",
             )),
         }
     }

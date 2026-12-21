@@ -186,8 +186,7 @@ fn sync_error_code(error: &Error) -> String {
 fn claim_deltas(state: &State, seq: u64) -> Result<Vec<IndexDelta>> {
     let mut claims: Vec<_> = state
         .knowledge
-        .claims
-        .values()
+        .claim_head_candidates_from(seq)
         .filter(|claim| claim.system_from == seq)
         .collect();
     claims.sort_by(|left, right| (&left.tenant_id, &left.id).cmp(&(&right.tenant_id, &right.id)));
@@ -206,9 +205,9 @@ fn claim_deltas(state: &State, seq: u64) -> Result<Vec<IndexDelta>> {
             let mut delta = claim_index_delta(claim, seq, operation)?;
             delta.prior_vector_presence = Some(claim_vector_presence_at(
                 state,
-                &claim.id,
+                claim,
                 seq.saturating_sub(1),
-            ));
+            )?);
             Ok(delta)
         })
         .collect()

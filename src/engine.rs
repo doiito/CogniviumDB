@@ -134,6 +134,7 @@ pub use object_policy::{
 };
 
 mod admission;
+pub use admission::{CommitActivity, CommitWait};
 #[cfg(all(test, not(feature = "fault-injection")))]
 mod admission_bench;
 mod artifact_debt;
@@ -181,6 +182,7 @@ mod artifact_reclamation;
 mod artifact_retention;
 mod authority;
 mod backup;
+pub use backup::{BackupInstallMode, BackupInstallReceipt};
 #[cfg(all(test, feature = "fault-injection"))]
 mod checkpoint_recovery_tests;
 mod claim_batch_transition;
@@ -254,12 +256,20 @@ pub use encrypted_replication::{
     minimum_encrypted_replication_control_memory_hard_bytes,
 };
 pub use encryption_profile::{DatabaseEncryptionConfig, MAX_DATABASE_HISTORICAL_KEY_IDS};
+mod claim_fields;
+pub use claim_fields::{
+    ClaimFieldMaintenanceControl, ClaimFieldMaintenanceReceipt, ClaimFieldReadPage,
+    ClaimFieldRebuildError, FrozenClaimFields,
+};
+mod claim_points;
 #[allow(dead_code)] // Later public encrypted operations share this transaction core.
 mod encrypted_index_commit;
+mod frozen_claim_index;
 #[cfg(test)]
 mod graph_analytics_tests;
 #[cfg(test)]
 mod graph_tests;
+mod hybrid_claims;
 #[cfg(test)]
 mod idempotency_replay_tests;
 #[cfg(test)]
@@ -271,11 +281,39 @@ mod index_idempotency_tests;
 #[cfg(test)]
 mod index_provider_memory_tests;
 mod index_resources;
+mod indexed_candidates;
+mod lease_init;
+pub use hybrid_claims::{
+    FrozenHybridClaims, HybridAssignment, HybridAttributePredicate, HybridAuthorityStats,
+    HybridChannel, HybridChannelCost, HybridClaimFilter, HybridClaimQuery, HybridClaimResponse,
+    HybridCost, HybridExplanation, HybridGenerations, HybridOptimizer, HybridPolicy,
+    HybridPredicateOperator, HybridRank, HybridRerank, HybridRerankBudget, HybridRerankContext,
+    HybridReranker, HybridRole, HybridRoute, HybridSearchOptions, HybridText, PreparedHybridFilter,
+    PreparedHybridSparse, RrfContribution, SparsePreparationStats, SparseRankMode, SparseRankStats,
+};
+mod resource_identity_range;
+mod resource_points;
+pub use claim_points::{ClaimPointReadRequest, ClaimPointReadResponse};
+pub use frozen_claim_index::{
+    ClaimMetadata, FrozenClaimIndex, FrozenClaimProjection, FrozenClaimQuery, FrozenClaimResponse,
+    FrozenProjectedResponse,
+};
+pub use indexed_candidates::{
+    IndexedCandidateChannel, IndexedCandidatesRequest, IndexedCandidatesResponse,
+};
+pub use resource_identity_range::{ResourceIdentityRangeRequest, ResourceIdentityRangeResponse};
+pub use resource_points::{
+    FrozenResourceSnapshot, ResourcePointReadRequest, ResourcePointReadResponse,
+};
 mod indexes;
+mod ingest_receipts;
 mod initialization;
 #[cfg(test)]
 mod initialization_tests;
 mod knowledge;
+mod knowledge_batch;
+pub use ingest_receipts::{IngestReceipt, IngestReceiptRequest, IngestReceiptResponse};
+pub use knowledge_batch::ObservationBatchReceiptRead;
 mod learned_sparse;
 mod memory;
 mod memory_authority;
@@ -341,6 +379,8 @@ mod query_audit;
 mod query_batch;
 mod query_context;
 mod query_egress;
+mod query_observation;
+pub use query_observation::{QueryCountersSnapshot, QueryOperationsSnapshot, QuerySafeJson};
 mod retrieval_authority;
 pub use query::{QUERY_FAILURE_RECEIPT_VERSION, QueryFailure};
 pub(crate) use query_context::AuthorizedQueryPageWire;
@@ -390,9 +430,13 @@ mod retention_catalog_tests;
 mod retention_projection;
 mod retention_runtime;
 pub use self::learned_sparse::{
-    LearnedSparseInferenceSnapshot, LearnedSparseOnnxRuntimeConfig, LearnedSparseRuntimeConfig,
+    BGE_M3_ATTRIBUTE, BGE_M3_PAIR_ATTRIBUTE, LearnedSparseInferenceSnapshot,
+    LearnedSparseOnnxRuntimeConfig, LearnedSparseRuntimeConfig, PrecomputedSparseConfig,
 };
-pub use authority::SecurityHistoryBackfillReport;
+pub use authority::{
+    BgeM3ProjectionFormat, BgeM3ProjectionMigration, BgeM3ProjectionProgress,
+    SecurityHistoryBackfillReport,
+};
 pub use recovery::{RecoveryConfig, RecoveryStats};
 mod history_admission;
 mod schema_list;
@@ -488,6 +532,8 @@ pub struct DatabaseConfig {
     /// `None` borrows from the complete retained-memory allowance.
     pub history_directory_memory_hard_bytes: Option<usize>,
     pub query_pages: QueryPageConfig,
+    /// Engine execution threshold for slow query warnings. Zero disables them.
+    pub slow_query_millis: u64,
     pub ordered_identity_provider: OrderedIdentityProviderKey,
     pub projection_migration: ProjectionMigrationConfig,
     pub retention_runtime: RetentionRuntimeConfig,
@@ -530,10 +576,18 @@ pub struct DatabaseConfig {
     pub max_embedding_dimensions: usize,
     pub auto_promote_confidence: f32,
     pub min_source_trust: f32,
+    /// Authorize this trusted embedded application to adjudicate confidence
+    /// for explicitly committed batches. Source trust is always required.
+    pub accept_reviewed_batch_confidence: bool,
+    /// Maximum metadata bytes per opportunistic Claim field warmup on open
+    /// or after a commit. Zero (default) leaves all work to readers/maintenance.
+    pub claim_field_warmup_bytes: usize,
     pub observation_quarantine: observation_quarantine::ObservationQuarantineConfig,
     /// Optional offline Rust learned-sparse runtime. Absence preserves the
     /// legacy provider set and performs no model or bundle I/O.
     pub learned_sparse: Option<LearnedSparseRuntimeConfig>,
+    /// Optional external BGE-M3 projection for claim-sparse. Exclusive with learned_sparse.
+    pub precomputed_sparse: Option<PrecomputedSparseConfig>,
 }
 
 impl DatabaseConfig {
@@ -550,6 +604,7 @@ impl DatabaseConfig {
             resources: ResourceGovernorConfig::default(),
             history_directory_memory_hard_bytes: None,
             query_pages: QueryPageConfig::default(),
+            slow_query_millis: 1_000,
             ordered_identity_provider: OrderedIdentityProviderKey::builtin(),
             projection_migration: ProjectionMigrationConfig::default(),
             retention_runtime: RetentionRuntimeConfig::default(),
@@ -592,8 +647,11 @@ impl DatabaseConfig {
             max_embedding_dimensions: 4096,
             auto_promote_confidence: 0.80,
             min_source_trust: 0.60,
+            accept_reviewed_batch_confidence: false,
+            claim_field_warmup_bytes: 0,
             observation_quarantine: observation_quarantine::ObservationQuarantineConfig::default(),
             learned_sparse: None,
+            precomputed_sparse: None,
         }
     }
 
@@ -614,6 +672,7 @@ pub struct Metrics {
     rejected: AtomicU64,
     reviewed: AtomicU64,
     queries: AtomicU64,
+    operations: query_observation::Operations,
     recoveries: AtomicU64,
     query_egress_handoffs: AtomicU64,
     query_egress_handoff_bytes: AtomicU64,
@@ -703,6 +762,8 @@ pub struct MetricsSnapshot {
     pub rejected_total: u64,
     pub reviewed_total: u64,
     pub queries_total: u64,
+    /// Per-entry counts can overlap when one operation invokes another.
+    pub query_operations: QueryOperationsSnapshot,
     pub recoveries_total: u64,
     pub recovery_proof_memory: recovery::RecoveryProofMemorySnapshot,
     pub projection_migration_memory: cognivium_common::MemoryUsage,
@@ -725,6 +786,7 @@ pub struct MetricsSnapshot {
     pub index_artifact_capacity_rejections_total: u64,
     pub index_artifact_capacity_last_required_bytes: u64,
     pub index_artifact_capacity_max_required_bytes: u64,
+    pub index_artifact_staging_cleanup: cognivium_index_artifact_local::StagingCleanupSnapshot,
     pub index_artifact_range_read: ArtifactRangeReadSnapshot,
     pub index_provider_memory: cognivium_common::MemoryUsage,
     pub index_provider_build_memory_admissions_total: u64,
@@ -1051,6 +1113,8 @@ pub struct MetricsSnapshot {
 
 #[derive(Debug)]
 pub struct Database {
+    // Join the compactor before releasing the database instance or root leases.
+    storage: cognivium_storage_local::OnlineStorage,
     instance: Arc<instance::DatabaseInstance>,
     config: DatabaseConfig,
     state: RwLock<State>,
@@ -1066,6 +1130,7 @@ pub struct Database {
     deletion_proofs: DeletionProofRegistry,
     device_io_runtime: DatabaseRuntime,
     commit_lock: Mutex<()>,
+    commit_activity: admission::Activity,
     retention_participant_completed_seq: AtomicU64,
     #[cfg(test)]
     integration_storage_prepared_pause: commit_test_hooks::StoragePreparedPauseSlot,
@@ -1084,6 +1149,9 @@ pub struct Database {
     claim_vector_index: RwLock<Arc<dyn MutableIndex>>,
     claim_sparse_index: RwLock<Option<Arc<dyn MutableIndex>>>,
     claim_graph_index: RwLock<Arc<dyn MutableIndex>>,
+    claim_fields: Arc<RwLock<claim_fields::directory::Directory>>,
+    frozen_claim_indexes: Mutex<frozen_claim_index::FrozenClaimHandles>,
+    frozen_hybrid_claims: Mutex<hybrid_claims::HybridHandles>,
     claim_graph_analytics_index: RwLock<Option<Arc<dyn MutableIndex>>>,
     resource_index: RwLock<Arc<dyn MutableIndex>>,
     memory_fulltext_index: RwLock<Arc<dyn MutableIndex>>,
@@ -1093,6 +1161,8 @@ pub struct Database {
     artifact_debt: Mutex<artifact_debt::Coordinator>,
     artifact_purge: Mutex<artifact_purge::Coordinator>,
     index_memory: IndexMemoryRuntime,
+    #[cfg(feature = "sql")]
+    visibility_cache: query::temporal::Cache,
     query_result_memory: query::result_memory::QueryResultMemory,
     query_wire_memory: query_wire::QueryWireMemory,
     schema_page_signer: schema_page::token::SchemaPageSigner,
@@ -1109,7 +1179,6 @@ pub struct Database {
     learned_sparse_runtime: Option<learned_sparse::LearnedSparseRuntime>,
     retained_indexes: Mutex<RetainedIndexHandles>,
     rebuild_queue: Mutex<BTreeMap<IndexId, PendingRebuild>>,
-    storage: LocalStorage,
     projection_migration: Option<ProjectionMigrationRuntime>,
     replication: replication::ReplicationRuntime,
     _lock: DatabaseLock,
@@ -1178,6 +1247,11 @@ impl Database {
         injected_resources: Option<ResourceGovernor>,
     ) -> Result<Self> {
         verification::validate_config(&config)?;
+        if runtime.binary_bge_m3_projections && config.precomputed_sparse.is_none() {
+            return Err(Error::InvalidInput(
+                "binary BGE-M3 projections require precomputed_sparse".into(),
+            ));
+        }
         encryption_profile::reject_pending_open(&config, &runtime)?;
         let validation = verification::validate_open_policies(&config, &runtime)?;
         let ordered_identity_provider = validation.ordered_identity_provider;
@@ -1212,10 +1286,17 @@ impl Database {
                 .map_err(resource_error)?,
         };
         let instance = instance::DatabaseInstance::new(resource_governor.retained_memory())?;
-        let learned_sparse_runtime = learned_sparse::LearnedSparseRuntime::open_optional(
-            config.learned_sparse.as_ref(),
-            &resource_governor,
-        )?;
+        let learned_sparse_runtime = if let Some(external) = &config.precomputed_sparse {
+            Some(learned_sparse::LearnedSparseRuntime::open_precomputed(
+                external,
+                &resource_governor,
+            )?)
+        } else {
+            learned_sparse::LearnedSparseRuntime::open_optional(
+                config.learned_sparse.as_ref(),
+                &resource_governor,
+            )?
+        };
         let wal_recovery_memory = cognivium_wal::WalRecoveryMemory::from_budget(
             resource_governor
                 .memory_pool(config.wal.recovery_memory_hard_bytes)
@@ -1583,7 +1664,7 @@ impl Database {
         );
         metrics.ready.store(true, Ordering::Release);
         let recovered_commit_seq = state.commit_seq;
-        Ok(Self {
+        let db = Self {
             instance,
             config,
             state: RwLock::new(state),
@@ -1593,12 +1674,15 @@ impl Database {
             recovery_proof_memory,
             recovery_pack_capacity: RecoveryPackCapacityCounters::default(),
             recovery_pack_namespace,
+            #[cfg(feature = "sql")]
+            visibility_cache: query::temporal::Cache::new(resource_governor.retained_memory()),
             resource_governor,
             page_codecs,
             retention_runtime,
             deletion_proofs: DeletionProofRegistry::new(),
             device_io_runtime: runtime,
             commit_lock: Mutex::new(()),
+            commit_activity: admission::Activity::default(),
             retention_participant_completed_seq: AtomicU64::new(recovered_commit_seq),
             #[cfg(test)]
             integration_storage_prepared_pause: Mutex::new(None),
@@ -1617,6 +1701,9 @@ impl Database {
             claim_vector_index: RwLock::new(indexes.claim_vector),
             claim_sparse_index: RwLock::new(indexes.claim_sparse),
             claim_graph_index: RwLock::new(indexes.claim_graph),
+            claim_fields: Default::default(),
+            frozen_claim_indexes: Mutex::new(BTreeMap::new()),
+            frozen_hybrid_claims: Mutex::default(),
             claim_graph_analytics_index: RwLock::new(indexes.claim_graph_analytics),
             resource_index: RwLock::new(indexes.resource),
             memory_fulltext_index: RwLock::new(indexes.memory_fulltext),
@@ -1642,12 +1729,16 @@ impl Database {
             learned_sparse_runtime,
             retained_indexes: Mutex::new(retained_indexes),
             rebuild_queue: Mutex::new(indexes.pending_rebuilds),
-            storage,
+            storage: cognivium_storage_local::OnlineStorage::new(storage),
             projection_migration,
             replication,
             _lock: lock,
             _managed_replica: managed_replica,
-        })
+        };
+        if db.config.claim_field_warmup_bytes != 0 {
+            claim_fields::directory::warm(&db, &*db.state.read().map_err(lock_error)?);
+        }
+        Ok(db)
     }
 }
 
@@ -1670,3 +1761,10 @@ fn resource_id(tenant: &str, kind: &str) -> String {
 fn lock_error<T>(_: std::sync::PoisonError<T>) -> Error {
     Error::Conflict("internal state lock poisoned".into())
 }
+
+#[cfg(feature = "sql")]
+pub(crate) use query::page::SqlWire;
+#[cfg(feature = "sql")]
+pub use query::page::{
+    SqlAttribute, SqlGraphScope, SqlRequest, SqlResponse, SqlRetrievalInfo, SqlScanMetrics,
+};

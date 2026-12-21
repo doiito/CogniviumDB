@@ -1371,6 +1371,13 @@ mod tests {
         catalog
             .activate(&id, Generation(2), Some(Generation(1)), CommitSeq(3))
             .unwrap();
+        assert_eq!(
+            catalog
+                .reclaim(&id, &[Generation(1), Generation(1)], CommitSeq(4))
+                .unwrap_err()
+                .code,
+            "INVALID_RECLAMATION"
+        );
         let reclaimed = catalog
             .reclaim(&id, &[Generation(1)], CommitSeq(4))
             .unwrap();

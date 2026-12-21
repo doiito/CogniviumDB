@@ -1446,6 +1446,9 @@ pub struct DeletionRetryApplication {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum IntegrationOperation {
+    IngestObservationBatch {
+        publication: Box<ObservationBatchPublication>,
+    },
     RecordQueryAudit {
         page: Box<QueryAuditPage>,
     },
@@ -2897,6 +2900,12 @@ pub enum DurableRecord {
     Integration(Box<IntegrationRecord>),
 }
 
+mod observation_batch;
+pub use observation_batch::{
+    ObservationBatchContext, ObservationBatchDisposition, ObservationBatchItem,
+    ObservationBatchPreview, ObservationBatchProjection, ObservationBatchPublication,
+    ObservationBatchReceipt, ObservationBatchRequest, ObservationBatchResource,
+};
 impl DurableRecord {
     pub(crate) fn supported_format_pair(&self) -> bool {
         match self {

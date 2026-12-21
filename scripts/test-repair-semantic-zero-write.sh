@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
+source ./scripts/lib/gates.sh
+configure_native_gcc_14_2
 
 : "${COGNIVIUM_EXPECTED_NATIVE_ARCH:?set x86-64 or arm64 for the native certification host}"
 command -v strace >/dev/null

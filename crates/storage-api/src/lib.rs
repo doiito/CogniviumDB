@@ -181,6 +181,12 @@ pub struct IdRangePage {
 }
 
 pub trait SnapshotReader: Send + Sync {
+    /// Constant-time negative proof over *all* physical sources of this
+    /// immutable snapshot. False means unknown. Never infer presence from it.
+    fn definitely_excludes_type(&self, _type_url: &str) -> bool {
+        false
+    }
+
     fn get_row(&self, id: &ResourceId) -> Result<Option<SnapshotRow>>;
     /// Enforce the caller's winning-row payload limit before owned payload
     /// materialization/copy. Older providers cannot emulate this via get_row.
@@ -358,6 +364,7 @@ mod tests {
     #[test]
     fn governed_type_scan_default_refuses_instead_of_falling_back() {
         let reader = FallbackReader::default();
+        assert!(!reader.definitely_excludes_type("other"));
         let memory = cognivium_common::SharedMemoryBudget::new(4096);
         let deadline = Deadline::unbounded();
         let options = TypeScanOptions {

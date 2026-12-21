@@ -170,27 +170,28 @@ pub(super) fn visit(
     mut emit: impl FnMut(Event<'_>) -> Result<()>,
 ) -> Result<()> {
     let seq = record.commit_seq();
-    match record {
-        DurableRecord::Knowledge(record) => {
-            let observation = &record.observation;
-            observation_quarantine::validate_observation_shape(observation)?;
-            if observation.commit_seq != seq {
-                return Err(invalid_event());
-            }
-            emit(Event {
-                tenant: &observation.tenant_id,
-                id: &observation.id,
-                seq,
-                status: status(observation.status),
-                change: Change::Write {
-                    created_at: observation.created_at,
-                    quarantine: observation.quarantine.as_ref().map(|q| Quarantine {
-                        expires_at: q.expires_at,
-                        policy: q.policy_version,
-                    }),
-                },
-            })
+    for record in record.knowledge_entries() {
+        let observation = &record.observation;
+        observation_quarantine::validate_observation_shape(observation)?;
+        if observation.commit_seq != seq {
+            return Err(invalid_event());
         }
+        emit(Event {
+            tenant: &observation.tenant_id,
+            id: &observation.id,
+            seq,
+            status: status(observation.status),
+            change: Change::Write {
+                created_at: observation.created_at,
+                quarantine: observation.quarantine.as_ref().map(|q| Quarantine {
+                    expires_at: q.expires_at,
+                    policy: q.policy_version,
+                }),
+            },
+        })?;
+    }
+    match record {
+        DurableRecord::Knowledge(_) => Ok(()),
         DurableRecord::Management(record) => match &record.operation {
             ManagementOperation::ExpireObservation {
                 observation_id,

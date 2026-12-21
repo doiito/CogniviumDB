@@ -2,7 +2,7 @@
 //! identity, normalized payloads and the API's observed history boundaries.
 use super::*;
 use cognivium_common::SharedMemoryBudget;
-use cognivium_storage_api::{PointBatchOptions, PreparedWrite, SnapshotReader};
+use cognivium_storage_api::{PointBatchOptions, SnapshotReader};
 
 /// Only normalized bodies the Retention verifier can read, never an unrelated
 /// Observation, Memory or management envelope. Keep the private type URLs here.
@@ -34,14 +34,20 @@ mod durable;
 mod durable_point;
 mod evidence_point;
 pub(in crate::engine) use evidence_point::{EvidencePointRead, point_plan as evidence_point_plan};
+mod claim_points;
 mod format;
 mod identity;
 #[cfg(test)]
 mod memory_tests;
 mod migration;
+mod paired;
+pub use paired::migration::{
+    BgeM3ProjectionFormat, BgeM3ProjectionMigration, BgeM3ProjectionProgress,
+};
 mod query_audit;
 mod read;
 mod repository;
+mod resource_points;
 mod review_directory;
 mod security_history;
 pub use security_history::SecurityHistoryBackfillReport;
@@ -94,7 +100,7 @@ pub(in crate::engine) use typed::{
 pub(super) use write::append_projection;
 
 pub(super) struct PreparedStorageRecord<'a> {
-    storage: Box<dyn PreparedWrite>,
+    storage: cognivium_storage_local::OnlineWrite<'a>,
     history: Option<state::HistoryDirectoryAdmission>,
     observation: Option<state::ObservationAdmission>,
     evidence: Option<state::EvidenceAdmission>,
@@ -179,8 +185,24 @@ impl Database {
             source.append_record(record)?;
             security_history::append(batch.batch_mut()?, link, Some(source.digest()))?;
         }
+        let original_bound = if self.device_io_runtime.binary_bge_m3_projections {
+            let batch = batch.batch_mut()?;
+            let bound = retention_verification_payload_bound(batch);
+            paired::pack_batch(
+                batch,
+                &self.config,
+                self.resource_governor.retained_memory(),
+                deadline,
+            )?;
+            bound
+        } else {
+            0
+        };
         let final_batch = batch.batch()?;
-        let prepared = self.storage.prepare(final_batch).map_err(storage_error)?;
+        let prepared = self
+            .storage
+            .prepare_online(final_batch)
+            .map_err(storage_error)?;
         if prepared.commit_seq().0 != record.commit_seq() {
             return Err(Error::Conflict(
                 "prepared storage sequence does not match the durable record".into(),
@@ -189,7 +211,7 @@ impl Database {
         let retention = self.retention_runtime.prepare_commit(
             record,
             authority,
-            || retention_verification_payload_bound(final_batch),
+            || original_bound.max(retention_verification_payload_bound(final_batch)),
             deadline,
         )?;
         Ok(PreparedStorageRecord {
@@ -244,15 +266,12 @@ impl Database {
                 return Err(error);
             }
         }
-        if self
+        if prepared
             .storage
-            .publish(
-                prepared.storage,
-                CommitReceipt {
-                    commit_seq: CommitSeq(seq),
-                    durable_lsn: seq,
-                },
-            )
+            .publish(CommitReceipt {
+                commit_seq: CommitSeq(seq),
+                durable_lsn: seq,
+            })
             .is_err()
         {
             // The WAL is already durable. Recovery must replay this committed

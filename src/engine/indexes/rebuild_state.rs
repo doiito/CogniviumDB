@@ -24,11 +24,10 @@ impl PendingRebuild {
             *self = observed.clone();
             return;
         }
-        self.reason_code.clone_from(&observed.reason_code);
-        // No-op catalog commits during a build must not re-admit the same in-flight task.
-        if self.status != IndexHealthStatus::Rebuilding {
-            self.status = IndexHealthStatus::RebuildPending;
-            self.next_retry_at = 0;
+        // Catalog commits can re-report the same stale watermark. Once
+        // attempted, only the scheduler owns its failure and retry state.
+        if self.attempts == 0 && self.status == IndexHealthStatus::RebuildPending {
+            self.reason_code.clone_from(&observed.reason_code);
         }
     }
 
@@ -96,6 +95,68 @@ impl Database {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repeated_observation_refreshes_only_an_unattempted_reason() {
+        let mut pending = PendingRebuild::observed(Generation(2), 4, 4, "initial".into());
+        pending.observe(&PendingRebuild::observed(
+            Generation(2),
+            4,
+            5,
+            "stale".into(),
+        ));
+        assert_eq!(pending.reason_code, "stale");
+        assert_eq!(pending.epoch, 4);
+        assert_eq!(pending.next_retry_at, 0);
+        assert_eq!(pending.attempts, 0);
+    }
+
+    #[test]
+    fn repeated_stale_observation_preserves_retry_deadline_and_failure() {
+        let mut pending = PendingRebuild::observed(Generation(2), 4, 4, "stale".into());
+        pending.attempts = 3;
+        pending.next_retry_at = 9_000;
+        pending.reason_code = "CAPACITY".into();
+        for epoch in 5..105 {
+            pending.observe(&PendingRebuild::observed(
+                Generation(2),
+                4,
+                epoch,
+                "stale".into(),
+            ));
+        }
+        assert_eq!(pending.next_retry_at, 9_000);
+        assert_eq!(pending.status, IndexHealthStatus::RebuildPending);
+        assert_eq!(pending.attempts, 3);
+        assert_eq!(pending.epoch, 4);
+        assert_eq!(pending.reason_code, "CAPACITY");
+    }
+
+    #[test]
+    fn only_new_work_reopens_a_blocked_rebuild() {
+        let mut pending = PendingRebuild::observed(Generation(2), 4, 4, "invalid".into());
+        pending.status = IndexHealthStatus::Blocked;
+        pending.attempts = 1;
+        pending.observe(&PendingRebuild::observed(
+            Generation(2),
+            4,
+            7,
+            "stale".into(),
+        ));
+        assert_eq!(pending.status, IndexHealthStatus::Blocked);
+        assert_eq!(pending.reason_code, "invalid");
+        for observation in [
+            PendingRebuild::observed(Generation(3), 4, 8, "new generation".into()),
+            PendingRebuild::observed(Generation(2), 5, 8, "new trigger".into()),
+        ] {
+            let mut next = pending.clone();
+            next.observe(&observation);
+            assert_eq!(next.epoch, 8);
+            assert_eq!(next.attempts, 0);
+            assert_eq!(next.status, IndexHealthStatus::RebuildPending);
+            assert_eq!(next.reason_code, observation.reason_code);
+        }
+    }
 
     #[test]
     fn observed_generation_and_attempt_bind_task_completion() {

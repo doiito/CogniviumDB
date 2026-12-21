@@ -23,12 +23,49 @@ public final class ClientContractTest {
             throw new AssertionError("golden contract path is required");
         }
         goldenPaths(arguments[0]);
+        sqlContract(Files.readAllBytes(Paths.get(arguments[0]).resolveSibling("v1-sql.json")));
         credentialOracle(Paths.get(arguments[0]).resolveSibling("v1-credentials.json").toString());
         configurationAndRedaction();
         approvalOptionsRedaction();
         governanceCredentialBoundary();
         httpContract();
         timeoutIsNotRetried();
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void sqlContract(byte[] data) throws Exception {
+        Map<String, Object> sample = JsonObjectParser.parseGeneralExact(data, 16384, 512, 16);
+        final Map<String, Object> http = (Map<String, Object>) sample.get("http");
+        final Map<String, Object> query = (Map<String, Object>) sample.get("request");
+        final Map<String, Object> result = (Map<String, Object>) sample.get("response");
+        final AtomicInteger calls = new AtomicInteger();
+        HttpTransport transport = new HttpTransport() {
+            @Override public TransportResponse exchange(TransportRequest request) throws ClientException {
+                calls.incrementAndGet();
+                equal(http.get("method"), request.method(), "SQL method");
+                equal(http.get("path"), request.pathAndQuery(), "SQL path");
+                for (String name : request.headers().keySet()) {
+                    if ("Idempotency-Key".equalsIgnoreCase(name)) {
+                        throw new AssertionError("unexpected SQL idempotency key");
+                    }
+                }
+                equal(query, JsonObjectParser.parseGeneralExact(request.body(), 16384, 512, 16),
+                        "SQL request snapshot and budgets");
+                Map<String, String> headers = new LinkedHashMap<String, String>();
+                headers.put(CogniviumClient.PROTOCOL_VERSION_HEADER, CogniviumClient.PROTOCOL_VERSION);
+                headers.put("Content-Type", "application/json");
+                return new TransportResponse(200, headers, GrpcJson.encodeQuery(result));
+            }
+
+            @Override public void close() {}
+        };
+        try (CogniviumClient client = new CogniviumClient(
+                ClientConfig.builder("https://db.example", "reader-key").build(), transport)) {
+            Response response = client.querySql(new String(GrpcJson.encodeQuery(query), StandardCharsets.UTF_8));
+            equal(result, JsonObjectParser.parseGeneralExact(response.getBody(), 16384, 512, 16),
+                    "SQL result with repeated rows");
+            equal(Integer.valueOf(1), Integer.valueOf(calls.get()), "SQL call count");
+        }
     }
 
     private static void approvalOptionsRedaction() {
@@ -93,6 +130,12 @@ public final class ClientContractTest {
         String source = new String(Files.readAllBytes(Paths.get(path)), StandardCharsets.UTF_8);
         Map<String, Object> root = JsonObjectParser.parse(source);
         equal("1", root.get("protocol_version"), "protocol version");
+        Endpoint sql = Endpoint.querySql();
+        equal("POST", sql.method(), "SQL query method");
+        equal("/v1/query/sql", sql.pathAndQuery(), "SQL query path");
+        if (sql.requiresIdempotency()) {
+            throw new AssertionError("SQL query must not require an idempotency key");
+        }
         Endpoint queryPage = Endpoint.queryPage();
         equal("POST", queryPage.method(), "query page method");
         equal("/v1/query/pages", queryPage.pathAndQuery(), "query page path");

@@ -128,6 +128,29 @@ def _config(**values: Any) -> ClientConfig:
     )
 
 
+def test_sql_matches_the_fixed_snapshot_contract_for_both_http_clients() -> None:
+    contract = json.loads(
+        (Path(__file__).resolve().parents[2] / "contract/v1-sql.json").read_text(encoding="utf-8")
+    )
+    sync = FakeSyncTransport([_json_response(contract["response"])])
+    other = FakeAsyncTransport([_json_response(contract["response"])])
+    with Client(_config(), transport=sync) as client:
+        assert client.query_sql(contract["request"]) == contract["response"]
+
+    async def run() -> None:
+        async with AsyncClient(_config(), transport=other) as client:
+            assert await client.query_sql(contract["request"]) == contract["response"]
+
+    asyncio.run(run())
+    for sent in (sync.requests, other.requests):
+        assert len(sent) == 1
+        req = sent[0]
+        assert req.method == contract["http"]["method"]
+        assert req.url.endswith(contract["http"]["path"])
+        assert "idempotency-key" not in req.headers
+        assert req.body is not None and json.loads(req.body) == contract["request"]
+
+
 def test_sync_client_headers_bounds_close_and_redaction() -> None:
     transport = FakeSyncTransport([_json_response({"commit_seq": 1})])
     client = Client(_config(), transport=transport)

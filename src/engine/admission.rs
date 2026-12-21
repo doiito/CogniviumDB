@@ -1,17 +1,38 @@
 //! One commit admission gate shared by mutations, maintenance and background jobs.
 use super::*;
+mod activity;
+pub(super) use activity::Activity;
+pub use activity::{CommitActivity, CommitWait};
 
 impl Database {
+    pub(super) fn lock_commit_before(
+        &self,
+        deadline: Deadline,
+    ) -> Result<std::sync::MutexGuard<'_, ()>> {
+        self.ensure_writable()?;
+        self.ensure_commit_ready()?;
+        let guard = self
+            .commit_activity
+            .deadline_writes
+            .before(&self.commit_lock, deadline)?;
+        self.ensure_writable()?;
+        self.ensure_commit_ready()?;
+        deadline.check().map_err(|_| Error::DeadlineExceeded)?;
+        Ok(guard)
+    }
     /// Nonqueueing control admission. Do not replace this with a blocking lock
     /// or retry loop: caller deadlines include all work before this boundary.
     pub(super) fn try_lock_commit(&self) -> Result<std::sync::MutexGuard<'_, ()>> {
         self.ensure_writable()?;
         self.ensure_commit_ready()?;
         let guard = self.commit_lock.try_lock().map_err(|error| match error {
-            std::sync::TryLockError::WouldBlock => Error::Backpressure {
-                code: "RETENTION_WRITE_BUSY".into(),
-                message: "database commit gate is busy".into(),
-            },
+            std::sync::TryLockError::WouldBlock => {
+                self.commit_activity.commit.rejected();
+                Error::Backpressure {
+                    code: "RETENTION_WRITE_BUSY".into(),
+                    message: "database commit gate is busy".into(),
+                }
+            }
             std::sync::TryLockError::Poisoned(_) => Error::RecoveryRequired {
                 code: "DATABASE_RECOVERY_REQUIRED".into(),
                 message: "database commit gate is poisoned".into(),
@@ -25,7 +46,7 @@ impl Database {
     pub(super) fn lock_commit(&self) -> Result<std::sync::MutexGuard<'_, ()>> {
         self.ensure_writable()?;
         self.ensure_commit_ready()?;
-        let guard = self.commit_lock.lock().map_err(lock_error)?;
+        let guard = self.commit_activity.commit.blocking(&self.commit_lock)?;
         self.ensure_writable()?;
         self.ensure_commit_ready()?;
         Ok(guard)
@@ -33,7 +54,10 @@ impl Database {
 
     pub(super) fn lock_consistent_read(&self) -> Result<std::sync::MutexGuard<'_, ()>> {
         self.ensure_commit_ready()?;
-        let guard = self.commit_lock.lock().map_err(lock_error)?;
+        let guard = self
+            .commit_activity
+            .consistent_reads
+            .blocking(&self.commit_lock)?;
         self.ensure_commit_ready()?;
         Ok(guard)
     }
@@ -41,10 +65,13 @@ impl Database {
     pub(super) fn try_lock_consistent_read(&self) -> Result<std::sync::MutexGuard<'_, ()>> {
         self.ensure_commit_ready()?;
         let guard = self.commit_lock.try_lock().map_err(|error| match error {
-            std::sync::TryLockError::WouldBlock => Error::Backpressure {
-                code: "QUERY_AUDIT_READ_BUSY".into(),
-                message: "database commit gate is busy".into(),
-            },
+            std::sync::TryLockError::WouldBlock => {
+                self.commit_activity.consistent_reads.rejected();
+                Error::Backpressure {
+                    code: "QUERY_AUDIT_READ_BUSY".into(),
+                    message: "database commit gate is busy".into(),
+                }
+            }
             std::sync::TryLockError::Poisoned(_) => Error::RecoveryRequired {
                 code: "DATABASE_RECOVERY_REQUIRED".into(),
                 message: "database commit gate is poisoned".into(),

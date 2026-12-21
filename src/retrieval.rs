@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use cognivium_common::{Deadline, ResourceBudget};
@@ -11,8 +11,14 @@ use crate::engine::now_millis;
 use crate::error::{Error, Result};
 use crate::model::*;
 
+#[cfg(test)]
+mod fallback_tests;
 mod index_work;
+mod keys;
+mod matcher;
+mod top;
 pub(crate) use index_work::IndexWorkBudget;
+pub(crate) use keys::ClaimSource;
 
 #[derive(Debug, Default)]
 struct Candidate {
@@ -73,7 +79,7 @@ type EvidenceLoader<'a> = dyn FnMut(&[String]) -> Result<Vec<Evidence>> + 'a;
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn retrieve_visible(
     durable_head: u64,
-    visible: &[&Claim],
+    source: &mut dyn ClaimSource,
     indexes: RetrievalIndexes<'_>,
     sparse: Option<&SparseRetrievalChannel>,
     tenant: &str,
@@ -94,12 +100,13 @@ pub(crate) fn retrieve_visible(
     let valid_time = request.valid_time.unwrap_or_else(now_millis);
     let query_terms = analyze(&request.query);
     let mut candidates: HashMap<String, Candidate> = HashMap::new();
-    let mut text_ranked = Vec::new();
-    let mut vector_ranked = Vec::new();
     let mut degradation = Vec::new();
     let index_filter_complete = !query_terms.is_empty()
         && indexes.text.is_some()
         && (request.query_vector.is_empty() || indexes.vector.is_some());
+    let can_use_keys = snapshot == durable_head
+        && index_filter_complete
+        && indexes.supports_keys(request, snapshot);
     let indexed_ids = if snapshot == durable_head && index_filter_complete {
         match index_candidates(
             indexes,
@@ -129,55 +136,57 @@ pub(crate) fn retrieve_visible(
         None
     };
 
-    for claim in visible {
+    let mut keys = indexed_ids
+        .as_ref()
+        .filter(|_| can_use_keys)
+        .and_then(|ids| {
+            keys::Keys::plan(
+                indexes,
+                tenant,
+                request,
+                ids,
+                snapshot,
+                index_work,
+                deadline,
+                source.memory(),
+            )
+        });
+    if !source.load(keys.as_ref().map(|plan| plan.ids.as_slice()))? {
+        keys = None;
+        source.load(None)?;
+    }
+    let mut visible = source.visible();
+    let mut matcher = matcher::Matcher::default();
+    let mut text = top::Top::default();
+    let mut vector = top::Top::default();
+    let mut exact = BTreeSet::new();
+    let k = request.max_candidates;
+    for claim in &visible {
         deadline.check().map_err(|_| Error::DeadlineExceeded)?;
+        if claim.subject == request.query || claim.object.resource_id() == Some(&request.query) {
+            exact.insert(claim.id.as_str());
+            if exact.len() > k {
+                exact.pop_last();
+            }
+        }
         if indexed_ids
             .as_ref()
             .is_some_and(|ids| !ids.contains(&claim.id))
         {
             continue;
         }
-        let searchable = format!(
-            "{} {} {} {}",
-            claim.subject,
-            claim.predicate,
-            claim.object.as_search_text(),
-            claim.text
-        );
-        let document_terms = analyze(&searchable);
-        let overlap = query_terms
-            .iter()
-            .filter(|term| document_terms.contains(*term))
-            .count();
-        if overlap > 0 || searchable == request.query {
-            text_ranked.push((
-                claim.id.clone(),
-                overlap as f32 / query_terms.len().max(1) as f32,
-            ));
+        if let Some(score) = matcher.score(claim, &request.query, &query_terms) {
+            text.offer(&claim.id, score, k);
         }
         if !request.query_vector.is_empty()
-            && claim.embedding.len() == request.query_vector.len()
             && let Some(score) = cosine(&request.query_vector, &claim.embedding)
         {
-            vector_ranked.push((claim.id.clone(), score));
+            vector.offer(&claim.id, score, k);
         }
     }
-    text_ranked.sort_by(score_order);
-    vector_ranked.sort_by(score_order);
-    text_ranked.truncate(request.max_candidates);
-    vector_ranked.truncate(request.max_candidates);
-    let mut entity_exact_ids = visible
-        .iter()
-        .filter(|claim| {
-            claim.subject == request.query
-                || claim.object.resource_id() == Some(request.query.as_str())
-        })
-        .map(|claim| claim.id.clone())
-        .collect::<Vec<_>>();
-    entity_exact_ids.sort();
-    entity_exact_ids.dedup();
-    entity_exact_ids.truncate(request.max_candidates);
-
+    let text_ranked = text.finish();
+    let vector_ranked = vector.finish();
+    let entity_exact_ids = exact.into_iter().map(str::to_owned).collect::<Vec<_>>();
     // The first bounded fusion supplies stable graph seeds. Graph traversal
     // is an independent rank channel; it does not inherit or mutate these
     // scores.
@@ -192,15 +201,7 @@ pub(crate) fn retrieve_visible(
     add_entity_exact(&mut candidates, &entity_exact_ids);
     truncate_candidates(&mut candidates, request.max_candidates);
     let graph_seeds = ranked_candidate_ids(&candidates, request.max_candidates);
-    let (graph_ranked, graph_access_operator, graph_adjacency_visits) = if snapshot == durable_head
-        && indexes.graph.is_some_and(|graph_index| {
-            graph_index
-                .descriptor()
-                .capabilities
-                .queries
-                .contains(&QueryCapability::GraphExpand)
-                && graph_index.watermark().delta_seq == CommitSeq(snapshot)
-        }) {
+    let graph = if snapshot == durable_head && indexes.graph_ready(snapshot) {
         let graph_index = indexes.graph.expect("checked graph index");
         match indexed_graph_ranked(
             graph_index,
@@ -212,36 +213,55 @@ pub(crate) fn retrieve_visible(
             index_work,
             deadline,
         ) {
-            Ok((ranked, visits)) => (ranked, "CsrCscGraphExpand".into(), visits),
+            Ok(pair) => Some(pair),
             Err(error) => {
                 degradation.push(format!("graph index fallback: {error}"));
-                (
-                    authority_graph_ranked(
-                        visible,
-                        &graph_seeds,
-                        request.max_hops,
-                        request.max_candidates,
-                    ),
-                    "AuthorityGraphExpand".into(),
-                    None,
-                )
+                None
             }
         }
     } else {
         if snapshot == durable_head && request.max_hops > 0 {
             degradation.push("graph index capability or watermark unavailable".into());
         }
-        (
-            authority_graph_ranked(
-                visible,
-                &graph_seeds,
-                request.max_hops,
-                request.max_candidates,
-            ),
-            "AuthorityGraphExpand".into(),
-            None,
-        )
+        None
     };
+    if let Some(plan) = keys {
+        drop(visible);
+        match &graph {
+            Some((ids, _)) => plan.complete_graph(source, ids)?,
+            None if request.max_hops > 0 => {
+                drop(plan);
+                source.load(None)?;
+            }
+            None => {}
+        }
+        visible = source.visible();
+    }
+    let mut visible_by_id = HashMap::with_capacity(visible.len());
+    for claim in &visible {
+        if visible_by_id.insert(claim.id.as_str(), *claim).is_some() {
+            return Err(Error::Conflict(
+                "retrieval authority contains overlapping Claim versions".into(),
+            ));
+        }
+    }
+    let (graph_ranked, graph_access_operator, graph_adjacency_visits) =
+        if let Some((ranked, visits)) = graph {
+            (ranked, "CsrCscGraphExpand".into(), visits)
+        } else {
+            (
+                authority_graph_ranked(
+                    &visible,
+                    &visible_by_id,
+                    &graph_seeds,
+                    request.max_hops,
+                    request.max_candidates,
+                    deadline,
+                )?,
+                "AuthorityGraphExpand".into(),
+                None,
+            )
+        };
     candidates.clear();
     merge_ranked_channels(
         &mut candidates,
@@ -259,14 +279,6 @@ pub(crate) fn retrieve_visible(
     let seed_count = candidates.len();
     let expanded = graph_ranked.len();
     let truncated = candidates.len() >= request.max_candidates;
-    let mut visible_by_id = HashMap::with_capacity(visible.len());
-    for claim in visible {
-        if visible_by_id.insert(claim.id.as_str(), *claim).is_some() {
-            return Err(Error::Conflict(
-                "retrieval authority contains overlapping Claim versions".into(),
-            ));
-        }
-    }
     let mut ranked: Vec<_> = candidates
         .into_iter()
         .filter_map(|(id, candidate)| {
@@ -524,10 +536,6 @@ fn validate_candidate_set(
     result.validate()
 }
 
-fn score_order(a: &(String, f32), b: &(String, f32)) -> std::cmp::Ordering {
-    b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0))
-}
-
 fn merge_ranked_channels(
     candidates: &mut HashMap<String, Candidate>,
     text_ranked: &[(String, f32)],
@@ -642,63 +650,60 @@ fn truncate_candidates(candidates: &mut HashMap<String, Candidate>, maximum_item
 
 fn authority_graph_ranked(
     visible: &[&Claim],
+    by_id: &HashMap<&str, &Claim>,
     seeds: &[String],
     max_hops: u8,
     max_candidates: usize,
-) -> Vec<String> {
+    deadline: Deadline,
+) -> Result<Vec<String>> {
     if max_hops == 0 || max_candidates == 0 || seeds.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
-    let mut entity_to_claims: BTreeMap<&str, Vec<&Claim>> = BTreeMap::new();
-    for claim in visible {
-        entity_to_claims
-            .entry(&claim.subject)
-            .or_default()
-            .push(claim);
-        if let Some(object) = claim.object.resource_id() {
-            entity_to_claims.entry(object).or_default().push(claim);
-        }
-    }
-    for claims in entity_to_claims.values_mut() {
-        claims.sort_by(|left, right| left.id.cmp(&right.id));
-    }
-    let claim_by_id: BTreeMap<&str, &Claim> = visible
-        .iter()
-        .map(|claim| (claim.id.as_str(), *claim))
-        .collect();
-    let mut frontier = seeds.iter().cloned().collect::<BTreeSet<_>>();
-    let mut visited = frontier.clone();
+    // Hops are capped at eight. A level needs only the current entities
+    // and its smallest unvisited IDs, not a second full adjacency index.
+    let mut frontier = seeds.iter().map(String::as_str).collect::<Vec<_>>();
+    let mut visited = frontier.iter().copied().collect::<HashSet<_>>();
     let mut ranked = Vec::new();
-    for _hop in 1..=max_hops {
-        if frontier.is_empty() || ranked.len() >= max_candidates {
+    for _ in 0..max_hops {
+        if frontier.is_empty() || ranked.len() == max_candidates {
             break;
         }
-        let mut next = BTreeSet::new();
+        let mut entities = HashSet::new();
         for id in &frontier {
-            let Some(claim) = claim_by_id.get(id.as_str()) else {
-                continue;
-            };
-            let mut entities = vec![claim.subject.as_str()];
-            if let Some(object) = claim.object.resource_id() {
-                entities.push(object);
+            if let Some(claim) = by_id.get(id) {
+                entities.insert(claim.subject.as_str());
+                entities.extend(claim.object.resource_id());
             }
-            for entity in entities {
-                for neighbor in entity_to_claims.get(entity).into_iter().flatten() {
-                    if !visited.contains(&neighbor.id) {
-                        next.insert(neighbor.id.clone());
-                    }
+        }
+        if entities.is_empty() {
+            break;
+        }
+        let remaining = max_candidates - ranked.len();
+        let mut next = BTreeSet::new();
+        for (i, claim) in visible.iter().enumerate() {
+            if i % 256 == 0 {
+                deadline.check().map_err(|_| Error::DeadlineExceeded)?;
+            }
+            let id = claim.id.as_str();
+            if (entities.contains(claim.subject.as_str())
+                || claim
+                    .object
+                    .resource_id()
+                    .is_some_and(|object| entities.contains(object)))
+                && !visited.contains(id)
+            {
+                next.insert(id);
+                if next.len() > remaining {
+                    next.pop_last();
                 }
             }
         }
-        let remaining = max_candidates - ranked.len();
-        if next.len() > remaining {
-            next = next.into_iter().take(remaining).collect();
-        }
-        visited.extend(next.iter().cloned());
-        ranked.extend(next.iter().cloned());
-        frontier = next;
+        frontier.clear();
+        frontier.extend(next);
+        visited.extend(frontier.iter().copied());
+        ranked.extend(frontier.iter().map(|id| (*id).to_owned()));
     }
-    ranked
+    Ok(ranked)
 }
 
 fn find_conflicts(ranked: &[RankedFact]) -> Vec<String> {
@@ -718,37 +723,8 @@ fn find_conflicts(ranked: &[RankedFact]) -> Vec<String> {
 }
 
 pub fn analyze(text: &str) -> HashSet<String> {
-    let mut terms = HashSet::new();
-    let mut latin = String::new();
-    let mut cjk = Vec::new();
-    let flush_latin = |latin: &mut String, terms: &mut HashSet<String>| {
-        if !latin.is_empty() {
-            terms.insert(std::mem::take(latin));
-        }
-    };
-    for ch in text.chars().flat_map(char::to_lowercase) {
-        if is_cjk(ch) {
-            flush_latin(&mut latin, &mut terms);
-            terms.insert(ch.to_string());
-            cjk.push(ch);
-        } else if ch.is_alphanumeric() || ch == '_' || ch == '-' {
-            latin.push(ch);
-            cjk.clear();
-        } else {
-            flush_latin(&mut latin, &mut terms);
-            cjk.clear();
-        }
-        if cjk.len() >= 2 {
-            terms.insert(cjk[cjk.len() - 2..].iter().collect());
-        }
-        if cjk.len() >= 3 {
-            terms.insert(cjk[cjk.len() - 3..].iter().collect());
-        }
-    }
-    flush_latin(&mut latin, &mut terms);
-    terms
+    matcher::analyze(text)
 }
-
 fn is_cjk(ch: char) -> bool {
     matches!(ch as u32, 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF)
 }

@@ -49,7 +49,6 @@ pub struct SortedRunEncoder<S = Cursor<Vec<u8>>> {
     coverage_end: CommitSeq,
     level: u8,
     failed: bool,
-    encode_memory: EncodeMemoryPool,
 }
 
 impl SortedRunEncoder<Cursor<Vec<u8>>> {
@@ -137,13 +136,12 @@ impl<S: Read + Write + Seek> SortedRunEncoder<S> {
                 HEADER_LEN as u64,
                 limits,
                 codecs,
-                encode_memory.clone(),
+                encode_memory,
             )?,
             coverage_start,
             coverage_end,
             level,
             failed: false,
-            encode_memory,
         })
     }
 
@@ -169,28 +167,88 @@ impl<S: Read + Write + Seek> SortedRunEncoder<S> {
         if self.failed {
             return Err(encoder_state_error());
         }
-        let coverage_start = self.coverage_start;
-        let coverage_end = self.coverage_end;
-        let level = self.level;
-        let (sink, inner) = self.inner.finish_into()?;
-        finish_run_sink(
-            sink,
-            inner,
-            coverage_start,
-            coverage_end,
-            level,
-            &self.encode_memory,
-        )
+        let rows = self.inner.rows();
+        let mut proof = RunProof::new();
+        let (sink, inner) = self.inner.finish_into_observed(&mut |length, bytes| {
+            if proof.length.is_none() {
+                proof.header = run_header(
+                    self.coverage_start,
+                    self.coverage_end,
+                    self.level,
+                    rows,
+                    length,
+                )?;
+                proof.hash.update(&proof.header);
+                proof.crc.update(&proof.header);
+                proof.length = Some(length);
+            }
+            proof.observed = proof
+                .observed
+                .checked_add(bytes.len())
+                .ok_or_else(|| limit("observed run length overflow"))?;
+            if proof.length != Some(length) || proof.observed > length {
+                return Err(corrupt("run proof received inconsistent segment length"));
+            }
+            proof.hash.update(bytes);
+            proof.crc.update(bytes);
+            Ok(())
+        })?;
+        if inner.rows != rows
+            || proof.length != Some(inner.encoded_bytes)
+            || proof.observed != inner.encoded_bytes
+        {
+            return Err(corrupt("run proof does not cover the entire segment"));
+        }
+        finish_run_sink(sink, inner, proof)
     }
 }
 
-fn finish_run_sink<S: Read + Write + Seek>(
-    mut sink: S,
-    inner: SegmentEncodeStats,
+struct RunProof {
+    header: [u8; HEADER_LEN],
+    length: Option<usize>,
+    observed: usize,
+    hash: blake3::Hasher,
+    crc: cognivium_common::checksum::Hasher,
+}
+
+impl RunProof {
+    fn new() -> Self {
+        Self {
+            header: [0; HEADER_LEN],
+            length: None,
+            observed: 0,
+            hash: blake3::Hasher::new(),
+            crc: cognivium_common::checksum::Hasher::new(),
+        }
+    }
+}
+
+fn run_header(
     coverage_start: CommitSeq,
     coverage_end: CommitSeq,
     level: u8,
-    encode_memory: &EncodeMemoryPool,
+    rows: usize,
+    length: usize,
+) -> Result<[u8; HEADER_LEN]> {
+    let mut header = [0u8; HEADER_LEN];
+    header[..8].copy_from_slice(RUN_MAGIC);
+    put_u16(&mut header, 8, MAJOR);
+    put_u16(&mut header, 10, MINOR);
+    put_u64(&mut header, 12, FEATURES);
+    header[20] = level;
+    put_u64(&mut header, 24, coverage_start.0);
+    put_u64(&mut header, 32, coverage_end.0);
+    put_u64(&mut header, 40, to_u64(rows)?);
+    put_u64(&mut header, 48, to_u64(length)?);
+    let header_crc = cognivium_common::checksum::hash(&header[..64]);
+    put_u32(&mut header, 64, header_crc);
+    Ok(header)
+}
+
+fn finish_run_sink<S: Write + Seek>(
+    mut sink: S,
+    inner: SegmentEncodeStats,
+    proof: RunProof,
 ) -> Result<(S, RunEncodeStats)> {
     let footer_offset = HEADER_LEN
         .checked_add(inner.encoded_bytes)
@@ -202,44 +260,20 @@ fn finish_run_sink<S: Read + Write + Seek>(
         return Err(corrupt("run inner sink length is inconsistent"));
     }
 
-    let mut header = [0u8; HEADER_LEN];
-    header[..8].copy_from_slice(RUN_MAGIC);
-    put_u16(&mut header, 8, MAJOR);
-    put_u16(&mut header, 10, MINOR);
-    put_u64(&mut header, 12, FEATURES);
-    header[20] = level;
-    put_u64(&mut header, 24, coverage_start.0);
-    put_u64(&mut header, 32, coverage_end.0);
-    put_u64(&mut header, 40, to_u64(inner.rows)?);
-    put_u64(&mut header, 48, to_u64(inner.encoded_bytes)?);
-    let header_crc = cognivium_common::checksum::hash(&header[..64]);
-    put_u32(&mut header, 64, header_crc);
     sink.seek(SeekFrom::Start(0)).map_err(io_error)?;
-    sink.write_all(&header).map_err(io_error)?;
+    sink.write_all(&proof.header).map_err(io_error)?;
     sink.flush().map_err(io_error)?;
-
-    sink.seek(SeekFrom::Start(0)).map_err(io_error)?;
-    let mut envelope_hasher = blake3::Hasher::new();
-    let mut file_hasher = blake3::Hasher::new();
-    let mut file_crc = cognivium_common::checksum::Hasher::new();
-    let mut remaining = footer_offset;
-    let buffer_bytes = HASH_BUFFER_BYTES.min(remaining.max(1));
-    let _scratch = encode_memory.reserve_scratch(buffer_bytes)?;
-    let mut buffer = vec![0u8; buffer_bytes];
-    while remaining > 0 {
-        let requested = buffer.len().min(remaining);
-        sink.read_exact(&mut buffer[..requested])
-            .map_err(io_error)?;
-        envelope_hasher.update(&buffer[..requested]);
-        file_hasher.update(&buffer[..requested]);
-        file_crc.update(&buffer[..requested]);
-        remaining -= requested;
+    let end = to_u64(footer_offset)?;
+    if sink.seek(SeekFrom::Start(end)).map_err(io_error)? != end {
+        return Err(corrupt("run footer seek returned unexpected position"));
     }
-
+    let mut file_hasher = proof.hash;
+    let mut file_crc = proof.crc;
     let mut footer = [0u8; FOOTER_LEN];
     footer[..8].copy_from_slice(FOOTER_MAGIC);
     put_u64(&mut footer, 8, to_u64(total_length)?);
-    footer[16..48].copy_from_slice(envelope_hasher.finalize().as_bytes());
+    // finalize borrows the prefix state. Continue with the footer for the file proof.
+    footer[16..48].copy_from_slice(file_hasher.finalize().as_bytes());
     let footer_crc = cognivium_common::checksum::hash(&footer[..48]);
     put_u32(&mut footer, 48, footer_crc);
     sink.write_all(&footer).map_err(io_error)?;
@@ -259,7 +293,7 @@ fn finish_run_sink<S: Read + Write + Seek>(
             maximum_buffered_rows: inner.maximum_buffered_rows,
             maximum_buffered_estimated_bytes: inner.maximum_buffered_estimated_bytes,
             maximum_buffered_admitted_bytes: inner.maximum_buffered_admitted_bytes,
-            maximum_scratch_admitted_bytes: inner.maximum_scratch_admitted_bytes.max(buffer_bytes),
+            maximum_scratch_admitted_bytes: inner.maximum_scratch_admitted_bytes,
             digest,
             crc32: file_crc.finalize(),
         },
@@ -279,6 +313,12 @@ pub struct ImmutableRun {
     file_digest: Digest,
     file_crc32: u32,
     codecs: Arc<ColumnCodecRegistry>,
+}
+
+enum RunOpen {
+    Full,
+    Manifest(ExpectedRunIntegrity),
+    PublishedV3,
 }
 
 impl ImmutableRun {
@@ -369,7 +409,7 @@ impl ImmutableRun {
         cache: RowGroupCachePool,
         codecs: Arc<ColumnCodecRegistry>,
     ) -> Result<Self> {
-        Self::open_source_region_internal(source, region, limits, cache, codecs, None)
+        Self::open_source_region_internal(source, region, limits, cache, codecs, RunOpen::Full)
     }
 
     pub fn open_source_region_with_cache_and_codecs_manifest_bound(
@@ -380,7 +420,34 @@ impl ImmutableRun {
         codecs: Arc<ColumnCodecRegistry>,
         expected: ExpectedRunIntegrity,
     ) -> Result<Self> {
-        Self::open_source_region_internal(source, region, limits, cache, codecs, Some(expected))
+        Self::open_source_region_internal(
+            source,
+            region,
+            limits,
+            cache,
+            codecs,
+            RunOpen::Manifest(expected),
+        )
+    }
+
+    /// Reopen a newly encoded V3 run with full segment and envelope verification.
+    /// Callers must still compare the returned file proof with their write receipt.
+    #[doc(hidden)]
+    pub fn open_published_v3(
+        source: Arc<dyn ByteSource>,
+        region: Range<u64>,
+        limits: ColumnarLimits,
+        cache: RowGroupCachePool,
+        codecs: Arc<ColumnCodecRegistry>,
+    ) -> Result<Self> {
+        Self::open_source_region_internal(
+            source,
+            region,
+            limits,
+            cache,
+            codecs,
+            RunOpen::PublishedV3,
+        )
     }
 
     fn open_source_region_internal(
@@ -389,7 +456,7 @@ impl ImmutableRun {
         limits: ColumnarLimits,
         cache: RowGroupCachePool,
         codecs: Arc<ColumnCodecRegistry>,
-        expected: Option<ExpectedRunIntegrity>,
+        mode: RunOpen,
     ) -> Result<Self> {
         limits.validate()?;
         validate_source_region(source.as_ref(), &region).map_err(source_error)?;
@@ -447,20 +514,6 @@ impl ImmutableRun {
         if footer_offset.checked_add(FOOTER_LEN) != Some(run_length) {
             return Err(corrupt("run inner length is inconsistent"));
         }
-        let verified = verify_footer(
-            source.as_ref(),
-            &region,
-            footer_offset,
-            run_length,
-            inner_length,
-        )?;
-        if expected.as_ref().is_some_and(|expected| {
-            expected.digest != verified.file_digest
-                || expected.crc32 != verified.file_crc32
-                || expected.row_count != row_count
-        }) {
-            return Err(corrupt("delta run does not match its manifest proof"));
-        }
         let inner_start = region
             .start
             .checked_add(HEADER_LEN as u64)
@@ -468,27 +521,65 @@ impl ImmutableRun {
         let inner_end = inner_start
             .checked_add(inner_length as u64)
             .ok_or_else(|| corrupt("run inner source range overflow"))?;
-        let reader = if expected.is_some() {
-            SegmentReader::open_source_region_with_cache_and_codecs_manifest_bound(
+        let footer = read_footer(source.as_ref(), &region, footer_offset, run_length)?;
+        let (reader, (file_digest, file_crc32)) = if let RunOpen::PublishedV3 = mode {
+            let mut hash = blake3::Hasher::new();
+            let mut crc = cognivium_common::checksum::Hasher::new();
+            hash.update(&header);
+            crc.update(&header);
+            let mut bytes_left = Some(inner_length);
+            let reader = SegmentReader::open_v3_observed(
                 source.clone(),
                 inner_start..inner_end,
                 limits.clone(),
                 cache,
                 codecs.clone(),
-                ExpectedSegmentIntegrity {
-                    digest: verified.inner_digest,
-                    crc32: verified.inner_crc32,
-                    row_count,
+                &mut |bytes| {
+                    bytes_left = bytes_left.and_then(|left| left.checked_sub(bytes.len()));
+                    hash.update(bytes);
+                    crc.update(bytes);
                 },
-            )?
+            )?;
+            if bytes_left != Some(0) {
+                return Err(corrupt("run proof did not observe exactly one segment"));
+            }
+            (reader, finish_verification(&footer, hash, crc)?)
         } else {
-            SegmentReader::open_source_region_with_cache_and_codecs(
-                source.clone(),
-                inner_start..inner_end,
-                limits.clone(),
-                cache,
-                codecs.clone(),
-            )?
+            let bound = matches!(mode, RunOpen::Manifest(_));
+            let verified = verify_footer(
+                source.as_ref(),
+                &region,
+                footer_offset,
+                &footer,
+                inner_length,
+                bound.then_some(row_count),
+            )?;
+            if let RunOpen::Manifest(expected) = mode
+                && (expected.digest != verified.file_digest
+                    || expected.crc32 != verified.file_crc32
+                    || expected.row_count != row_count)
+            {
+                return Err(corrupt("delta run does not match its manifest proof"));
+            }
+            let reader = if let Some(inner) = verified.inner {
+                SegmentReader::open_source_region_with_cache_and_codecs_manifest_bound(
+                    source.clone(),
+                    inner_start..inner_end,
+                    limits.clone(),
+                    cache,
+                    codecs.clone(),
+                    inner,
+                )?
+            } else {
+                SegmentReader::open_source_region_with_cache_and_codecs(
+                    source.clone(),
+                    inner_start..inner_end,
+                    limits.clone(),
+                    cache,
+                    codecs.clone(),
+                )?
+            };
+            (reader, (verified.file_digest, verified.file_crc32))
         };
         if reader.row_count() != row_count {
             return Err(corrupt("run row count does not match inner segment"));
@@ -503,8 +594,8 @@ impl ImmutableRun {
             coverage_start,
             coverage_end,
             level,
-            file_digest: verified.file_digest,
-            file_crc32: verified.file_crc32,
+            file_digest,
+            file_crc32,
             codecs,
         })
     }
@@ -607,17 +698,15 @@ fn validate_reader_coverage(
 struct VerifiedRunDigests {
     file_digest: Digest,
     file_crc32: u32,
-    inner_digest: Digest,
-    inner_crc32: u32,
+    inner: Option<ExpectedSegmentIntegrity>,
 }
 
-fn verify_footer(
-    source: &dyn ByteSource,
+fn read_footer<'a>(
+    source: &'a dyn ByteSource,
     region: &Range<u64>,
     footer_offset: usize,
     run_length: usize,
-    inner_length: usize,
-) -> Result<VerifiedRunDigests> {
+) -> Result<cognivium_storage_columnar::SourceBytes<'a>> {
     let footer = read_run_region(source, region, footer_offset, FOOTER_LEN)?;
     if footer.get(..8) != Some(FOOTER_MAGIC.as_slice())
         || to_usize(read_u64(&footer, 8)?)? != run_length
@@ -625,11 +714,27 @@ fn verify_footer(
     {
         return Err(corrupt("run footer is invalid"));
     }
-    let mut hasher = blake3::Hasher::new();
+    Ok(footer)
+}
+
+fn verify_footer(
+    source: &dyn ByteSource,
+    region: &Range<u64>,
+    footer_offset: usize,
+    footer: &[u8],
+    inner_length: usize,
+    bound_rows: Option<usize>,
+) -> Result<VerifiedRunDigests> {
     let mut file_hasher = blake3::Hasher::new();
     let mut file_crc = cognivium_common::checksum::Hasher::new();
-    let mut inner_hasher = blake3::Hasher::new();
-    let mut inner_crc = cognivium_common::checksum::Hasher::new();
+    // An unbound segment reader computes its own proof during full validation.
+    let mut inner = bound_rows.map(|rows| {
+        (
+            rows,
+            blake3::Hasher::new(),
+            cognivium_common::checksum::Hasher::new(),
+        )
+    });
     let inner_start = HEADER_LEN;
     let inner_end = inner_start
         .checked_add(inner_length)
@@ -641,41 +746,51 @@ fn verify_footer(
     while offset < footer_offset {
         let requested = HASH_BUFFER_BYTES.min(footer_offset - offset);
         let bytes = read_run_region(source, region, offset, requested)?;
-        hasher.update(&bytes);
         file_hasher.update(&bytes);
         file_crc.update(&bytes);
         let chunk_end = offset
             .checked_add(requested)
             .ok_or_else(|| corrupt("run digest offset overflow"))?;
-        let overlap_start = offset.max(inner_start);
-        let overlap_end = chunk_end.min(inner_end);
-        if overlap_start < overlap_end {
-            let relative_start = overlap_start - offset;
-            let relative_end = overlap_end - offset;
-            inner_hasher.update(&bytes[relative_start..relative_end]);
-            inner_crc.update(&bytes[relative_start..relative_end]);
+        if let Some((_, hash, crc)) = &mut inner {
+            // The read already ends at or before inner_end (the footer offset).
+            let payload = &bytes[inner_start.saturating_sub(offset).min(requested)..];
+            hash.update(payload);
+            crc.update(payload);
         }
-        offset = offset
-            .checked_add(requested)
-            .ok_or_else(|| corrupt("run digest offset overflow"))?;
+        offset = chunk_end;
     }
-    if footer.get(16..48) != Some(hasher.finalize().as_bytes().as_slice()) {
+    let (file_digest, file_crc32) = finish_verification(footer, file_hasher, file_crc)?;
+    Ok(VerifiedRunDigests {
+        file_digest,
+        file_crc32,
+        inner: inner.map(|(row_count, hash, crc)| ExpectedSegmentIntegrity {
+            digest: Digest {
+                algorithm: "blake3".into(),
+                value: hash.finalize().to_hex().to_string(),
+            },
+            crc32: crc.finalize(),
+            row_count,
+        }),
+    })
+}
+
+fn finish_verification(
+    footer: &[u8],
+    mut hash: blake3::Hasher,
+    mut crc: cognivium_common::checksum::Hasher,
+) -> Result<(Digest, u32)> {
+    if footer.get(16..48) != Some(hash.finalize().as_bytes().as_slice()) {
         return Err(corrupt("run strong digest is invalid"));
     }
-    file_hasher.update(&footer);
-    file_crc.update(&footer);
-    Ok(VerifiedRunDigests {
-        file_digest: Digest {
+    hash.update(footer);
+    crc.update(footer);
+    Ok((
+        Digest {
             algorithm: "blake3".into(),
-            value: file_hasher.finalize().to_hex().to_string(),
+            value: hash.finalize().to_hex().to_string(),
         },
-        file_crc32: file_crc.finalize(),
-        inner_digest: Digest {
-            algorithm: "blake3".into(),
-            value: inner_hasher.finalize().to_hex().to_string(),
-        },
-        inner_crc32: inner_crc.finalize(),
-    })
+        crc.finalize(),
+    ))
 }
 
 fn read_run_region<'a>(

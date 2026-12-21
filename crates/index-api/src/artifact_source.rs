@@ -51,6 +51,19 @@ pub trait ArtifactByteSource: Debug + Send + Sync {
         None
     }
 
+    /// Opt in to a caller-owned, in-memory prepared projection. Requires a
+    /// pinned plaintext source and renewed access/identity checks on each use.
+    /// Sealed-only range replay is insufficient for retaining a projection.
+    fn validate_prepared_read(&self, _deadline: Deadline) -> io::Result<()> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            StableError::new(
+                "UNSUPPORTED_CAPABILITY",
+                "artifact does not permit prepared projections",
+            ),
+        ))
+    }
+
     fn backend_name(&self) -> &'static str {
         "custom"
     }

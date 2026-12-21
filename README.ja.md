@@ -164,10 +164,10 @@ Working / Episodic / Procedural / Reflective メモリ、TTL、イベント時�
 | SDK / C ABI / MCP / gRPC | **Partial** | 5 言語 SDK、C ABI、MCP stdio、gRPC ストリーミングクエリを実装し階層ゲートあり。完全な typed 対応と長期互換マトリクスは拡張中 |
 | 分散システムと HA | **未提供** | 分散シャーディング、合意形成、自動フェイルオーバー、マルチライタークラスタはなし |
 
-### 検証と規模のスナップショット（2026-12-18）
+### 検証と規模のスナップショット（2026-12-21）
 
-- 開発リポジトリの最新の記録済みテスト基準（コミット `2e81aba6`）：デフォルト workspace **6,962 通過 / 183 無視**、全 feature **7,283 通過 / 198 無視**、いずれも失敗なし。テスト記録は本番認証ではありません。
-- 開発リポジトリの規模：workspace メンバー **96**（95 の crates ディレクトリ + ルートパッケージ）、`src/` と `crates/` 配下に **3,259 の `.rs` ファイル、約 102 万行の Rust**、`docs/adr/` に **1,058 件の ADR**、`docs/` に **1,565 件の Markdown ドキュメント**（いずれも当日の静的集計。この公開リポジトリは部分エクスポートです）。
+- 開発バッチ（2026-12-21）のデフォルト workspace **7102 通過 / 194 無視**、全 feature **7432 通過 / 209 無視**、いずれも失敗 0 件。物理メディア、大規模負荷、長期運用の証拠は専用ゲートで管理します。
+- 公開ソースは workspace メンバー 96、`src/` と `crates/` 配下の Rust ファイル 3314 件、1035185 行。
 - CI ワークフローは x86-64 とネイティブ ARM64 の quality ジョブ、およびバックアップ/グラフ/スクラブ成果物のクロスアーキテクチャ相互運用チェックを定義しています。ただし、領域ごとのネイティブ ARM64 実行・性能・メディア認証は要件マトリクスで項目別に追跡されています。
 
 ### 性能とテストの記録
@@ -186,7 +186,7 @@ Working / Episodic / Procedural / Reflective メモリ、TTL、イベント時�
 
 ### 既知の境界と非目標
 
-- 汎用 SQL、Cypher、GQL 互換は提供しません。クエリ言語はプロジェクト独自の Query Language です。
+- 独自の Query Language と DataFusion によるオプションの読み取り専用 SQL を提供します。認可されたスナップショット、明示的な予算、構造化フィルター、検索プッシュダウンに対応します。対応操作は SDK ガイドを参照してください。
 - 現在、分散シャーディング、合意形成、自動フェイルオーバー、マルチノード多書き込みはありません（静的単一プロセスマルチ DB は最大 32 のプライベートカタログをサポートし、各 DB に独立したリスナー/設定を持ちます）。
 - メモリガバナンスは多くの重要 owner をカバーしますが、**プロセス全体の RSS のハード上限ではありません**。一部の一時コレクション、socket/TLS バッファ、クライアントバッファは親プール外に残る可能性があります。
 - 保守的な既定値：Raw ページコーデック、正確なベクトル oracle、ポイントフィルタは既定オフ、高度な永続インデックスは明示的 build/activate が必要、オフライン学習スパースモデルは既定オフ。
@@ -274,6 +274,16 @@ export COGNIVIUM_API_TOKEN='replace-with-a-scoped-token'
 
 既定ツールはすべて読み取り専用です。書き込みツール、ガバナンス/Retention 管理ツールは `--tools` による明示的な allowlist 有効化が必要です。書き込み操作は契約に従い呼び出し側が生成した安定した `idempotency_key` を伴います（一部の読み取り専用管理ツールは冪等キーを受け付けません）。本番では HTTPS と明示的な CA/mTLS マテリアルを使用し、`--allow-insecure-loopback` を渡さないでください。
 
+### オプションの読み取り専用 SQL ビルド
+
+既定のリリースバイナリと公開 Docker イメージはネイティブクエリエンジンを使用します。SQL が必要な場合は、リポジトリで固定された GCC 14.2.0 と Rust 1.98.1 で `sql` feature を有効にしてください。
+
+```bash
+cargo build --locked --profile production --features sql --bin cogniviumd
+```
+
+有効化後は `POST /v1/query/sql` と gRPC `SqlService.Execute` を利用できます。既存の認可コンテキストで SQL、`max_rows`、`max_scan_rows`、`deadline_ms` を指定します。[5 言語 SDK ガイド](sdk/README.md) と [SQL gRPC 契約](proto/cognivium/query/v1/sql.proto) を参照してください。
+
 ### 5. Docker で起動する
 
 [GitHub Releases](https://github.com/doiito/CogniviumDB/releases) から Linux x64 版と ARM64 版および `SHA256SUMS` を取得し、`sha256sum -c SHA256SUMS` で検証できます。Docker はホストのアーキテクチャを自動選択します。以下の例では Linux の Docker Engine、OpenSSL、curl と空きポート 8080 が必要です。
@@ -281,7 +291,7 @@ export COGNIVIUM_API_TOKEN='replace-with-a-scoped-token'
 ```bash
 export COGNIVIUM_TOKEN="$(openssl rand -hex 32)"
 export COGNIVIUM_API_KEYS="${COGNIVIUM_TOKEN}=tenant-a"
-image=ghcr.io/doiito/cogniviumdb:v0.1.0-preview.1
+image=ghcr.io/doiito/cogniviumdb:preview
 docker pull "$image"
 docker run -d --name cogniviumdb --network host \
   --read-only --cap-drop ALL --security-opt no-new-privileges:true \
@@ -311,13 +321,13 @@ curl --fail --retry 10 --retry-connrefused --retry-delay 1 http://localhost:8080
 - **24h / 7d / 30d ソーク**、実電力断/ENOSPC/ハードウェア障害マトリクス、独立セキュリティ監査を完了する。
 - **暗号化レプリケーションと Retention の全ライフサイクル**（完全な retained inventory、retention/ack/reclaim、外部バックアップ証明、KMS 運用境界）を収束させる。
 - Engine State と残る owner を共通の親メモリ予算に統合し、完全な typed columnar projection と JSON-LD/RDF 標準全網羅を進める。
-- 開発ブランチではコールドリード、初回時間バケット、正確フォールバック、SQL/分析プッシュダウン、混合負荷のテールレイテンシ最適化を継続する（関連実装と専用記録は開発リポジトリにあり、今回の公開ソースエクスポートには含まれない。エンドツーエンドの普遍的高速化は約束しない）。
+- コールドリード、初回時間バケット、正確フォールバック、SQL/分析プッシュダウン、混合負荷のテールレイテンシを継続的に最適化し、物理メディアと大規模負荷での検証を拡充する。
 
 ### 中期：検索、グラフ分析、知識進化の効率
 
 - 大規模ナレッジグラフ向けの階層的ハイブリッドインデックスと統計高速化（開発リポジトリの `proposal/` にある **KG-PathBWT**：パスインデックス、統計の物化、動的更新、クエリルーティング）をプロトタイプとゲート検証で評価する。
 - マルチベクトルフィールド、マルチモーダル拡張、グラフ–ベクトル融合ストレージなどの提案方向を探索する。候補最適化は、正確性 oracle、リソース保存則、物理メディア、二重アーキテクチャのゲートを通過してから既定経路に昇格する。
-- 開発ブランチでは通常 DB の分析機能、名前付きグラフ、ネイティブ API/セッション、制御された読み取り専用 SQL などの方向を継続的に改善する（今回の公開ソースエクスポートには含まれない）。
+- 公開実装の通常 DB 分析、名前付きグラフ、ネイティブ API/セッション、中国語の密・疎ベクトルと全文のハイブリッド検索を継続的に検証する。
 
 ### 長期：エコシステムとマルチノード機能
 

@@ -43,6 +43,131 @@ fn streaming_query_posting_admission_rejects_before_data_reads_and_releases_scra
     assert_eq!(memory.rejections, 1);
 }
 
+#[test]
+fn high_frequency_terms_need_only_one_resident_copy_per_document() {
+    let (mut provider, normalized, descriptor) = provider(PagedFullTextCompression::Raw);
+    let config: PagedFullTextConfig = serde_json::from_slice(&normalized).unwrap();
+    let deltas = (0..2048)
+        .map(|i| {
+            let text = if i % 23 == 0 {
+                "编号 案号 最终 最终"
+            } else {
+                "编号 案号"
+            };
+            delta(i + 1, "tenant-a", &format!("doc-{i:05}"), text)
+        })
+        .collect::<Vec<_>>();
+    let mut build = provider.create(descriptor.clone(), &normalized).unwrap();
+    build.ingest(&deltas).unwrap();
+    let mut output = build.finish().unwrap();
+    let snapshot = output.index.watermark();
+    let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let store = LocalArtifactStore::open(root.path()).unwrap();
+    let manifest = store
+        .publish_streaming(
+            seed(&descriptor, snapshot),
+            output.artifact_producer.take().unwrap(),
+        )
+        .unwrap();
+    let queries = [
+        query(
+            "tenant-a",
+            &["号", "编号", "案号", "最终", "号"],
+            FullTextMode::Any,
+            snapshot.delta_seq,
+        ),
+        query(
+            "tenant-a",
+            &["号", "案号", "最终"],
+            FullTextMode::All,
+            snapshot.delta_seq,
+        ),
+    ];
+    let cap = memory::query_scratch(&config, 5).unwrap() + 2 * 1024 * 1024;
+    provider.resources.query_memory = PagedFullTextQueryMemory::isolated(cap);
+    let open = |provider: &PagedFullTextIndexProvider| {
+        let range = store
+            .open_range(&manifest.body.seed.key, &manifest.manifest_digest)
+            .unwrap();
+        provider
+            .open_range(descriptor.clone(), &normalized, range)
+            .unwrap()
+    };
+    let paged = open(&provider);
+    for q in &queries {
+        let expected = output.index.search(q, &mut budget()).unwrap();
+        let mut work = budget();
+        let actual = paged.search(q, &mut work).unwrap();
+        assert!(!actual.scores.is_empty());
+        assert_eq!(observed(&actual), observed(&expected));
+        let candidates = 1_000_000 - work.remaining_candidates();
+        eprintln!(
+            "FREQUENCY candidates={candidates} memory={:?}",
+            provider.query_memory_snapshot()
+        );
+        let mut short = ResourceBudget::new(candidates - 1, 1 << 26, Deadline::unbounded());
+        assert_eq!(
+            paged.search(q, &mut short).unwrap_err().code,
+            "BUDGET_EXCEEDED"
+        );
+        assert_eq!(provider.query_memory_snapshot().memory.used, 0);
+    }
+    let memory = provider.query_memory_snapshot().memory;
+    assert!(memory.peak <= cap);
+    assert_eq!(provider.query_memory_snapshot().rejections, 0);
+
+    struct Last {
+        seen: usize,
+        fail: bool,
+    }
+    impl cognivium_index_api::CandidateEligibility for Last {
+        fn allows(
+            &mut self,
+            t: &TenantId,
+            id: &ResourceId,
+            b: &mut ResourceBudget,
+        ) -> Result<bool> {
+            assert_eq!(t.as_str(), "tenant-a");
+            assert_eq!(id.as_str(), format!("doc-{:05}", self.seen));
+            self.seen += 1;
+            b.consume_candidates(1)?;
+            if self.seen == 2048 && self.fail {
+                return Err(StableError::new("LATE_FILTER", "last"));
+            }
+            Ok(self.seen == 2048)
+        }
+    }
+    for fail in [false, true] {
+        let mut filter = Last { seen: 0, fail };
+        let mut work = ResourceBudget::new(4096, 1 << 26, Deadline::unbounded());
+        let result = paged.search_filtered(&queries[0], &mut filter, &mut work);
+        assert_eq!(filter.seen, 2048);
+        assert_eq!(work.remaining_candidates(), 0);
+        if fail {
+            assert_eq!(result.unwrap_err().code, "LATE_FILTER");
+        } else {
+            let matches = result.unwrap();
+            assert_eq!(matches.scores.len(), 1);
+            assert_eq!(matches.scores[0].id.as_str(), "doc-02047");
+        }
+    }
+
+    let term = query("tenant-a", &["号"], FullTextMode::Any, snapshot.delta_seq);
+    let exact = memory::query_scratch(&config, 1).unwrap() + 2048 * (512 + 3 * "doc-00000".len());
+    for room in [exact - 1, exact] {
+        let parent = SharedMemoryBudget::new(room);
+        provider.resources.query_memory = PagedFullTextQueryMemory::new(parent.child(cap));
+        let result = open(&provider).search(&term, &mut budget());
+        if room < exact {
+            assert_eq!(result.unwrap_err().code, "INDEX_QUERY_MEMORY");
+            assert_eq!(provider.query_memory_snapshot().rejections, 1);
+        } else {
+            assert_eq!(result.unwrap().scores.len(), 100);
+        }
+        assert_eq!(parent.usage().used, 0);
+    }
+}
+
 fn eager_index(deltas: &[IndexDelta]) -> Box<dyn MutableIndex> {
     let provider = Bm25IndexProvider::new(ProviderId::parse("builtin.bm25").unwrap(), analyzers());
     let normalized = provider.normalize_config(b"{}").unwrap();

@@ -50,8 +50,9 @@ pub use document_memory::{
     processed_document_cloned_retained_bytes, processed_document_retained_bytes,
 };
 pub use export::{
-    CONTAINER_EXPORT_PROFILE, NUMERIC_EXPORT_PROFILE, SEMANTIC_EXPORT_PROFILE, compact_document,
-    export_compacted_json_ld, export_nquads, semantic_export_profile,
+    CONTAINER_EXPORT_PROFILE, GraphEdge, GraphPattern, NUMERIC_EXPORT_PROFILE,
+    SEMANTIC_EXPORT_PROFILE, compact_document, export_compacted_json_ld, export_nquads,
+    graph_edges, query_graph, semantic_export_profile, validate_graph_pattern,
 };
 pub use inference_memory::{
     BoundedDerivedStatements, InferenceExecutionPlan, derived_statement_cloned_retained_bytes,

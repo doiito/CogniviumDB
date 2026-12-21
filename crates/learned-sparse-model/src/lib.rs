@@ -2,6 +2,7 @@
 
 //! Offline, digest-bound learned-sparse model bundle validation.
 
+pub mod bge_m3;
 mod pipeline;
 mod splade;
 

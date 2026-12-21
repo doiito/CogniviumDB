@@ -1,9 +1,11 @@
 #![forbid(unsafe_code)]
 
 mod codec;
+mod construction;
+mod frontier;
 mod memory;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 
 use cognivium_common::{Digest, Result, StableError};
 use cognivium_index_api::memory::IndexMemoryEstimate;
@@ -24,6 +26,8 @@ pub(crate) struct Node {
 
 #[derive(Debug)]
 pub(crate) struct Graph {
+    // Chosen by the registered algorithm, not by untrusted graph bytes.
+    stratified: bool,
     pub spec: VectorBuildSpec,
     pub nodes: Vec<Node>,
     pub entries: BTreeMap<TenantId, u32>,
@@ -31,18 +35,28 @@ pub(crate) struct Graph {
 }
 
 impl Graph {
+    fn tenant_seeds(&self, tenant: &TenantId, max_visits: u32) -> impl Iterator<Item = usize> {
+        // verify() guarantees a contiguous tenant interval. The artifact stores
+        // at most u32::MAX nodes, so midpoint arithmetic also fits on 32-bit hosts.
+        let start = self.nodes.partition_point(|n| &n.tenant < tenant);
+        let len = self.nodes[start..].partition_point(|n| &n.tenant == tenant) as u64;
+        let count = u64::from(max_visits / 16).min(256).min(len);
+        (0..count).map(move |i| start + ((2 * i + 1) * len / (2 * count)) as usize)
+    }
+
     fn distance(&self, query: &[f32], node: usize) -> Result<f32> {
         vector_distance_with_spec(self.spec.metric_spec()?, query, &self.nodes[node].vector)
     }
 }
 
-impl VectorCandidateIndex for Graph {
-    fn search(
+impl Graph {
+    fn search_eligible(
         &self,
         tenant: &TenantId,
         query: &[f32],
         max_visits: u32,
         limit: u32,
+        eligibility: Option<&mut dyn cognivium_index_api::CandidateEligibility>,
         budget: &mut cognivium_common::ResourceBudget,
     ) -> Result<Vec<ResourceId>> {
         let query = prepare_query(&self.spec, query)?;
@@ -59,7 +73,11 @@ impl VectorCandidateIndex for Graph {
         let mut visits = 1_u32;
         budget.consume_candidates(1)?;
         let mut current_distance = self.distance(&query, current)?;
-        let top_layer = self.nodes[current].level;
+        let top_layer = if self.stratified {
+            0
+        } else {
+            self.nodes[current].level
+        };
         for layer in (1..=top_layer).rev() {
             loop {
                 let mut best = (current, current_distance);
@@ -90,24 +108,31 @@ impl VectorCandidateIndex for Graph {
         }
 
         let mut seen = BTreeSet::from([current]);
-        let mut expanded = BTreeSet::new();
-        let mut frontier = vec![(current, current_distance)];
+        let pending = |node: usize, distance| frontier::Pending {
+            node,
+            distance,
+            id: &self.nodes[node].resource_id,
+        };
+        let mut frontier = BinaryHeap::from([pending(current, current_distance)]);
         let mut ranked = vec![(current, current_distance)];
+        if self.stratified {
+            for seed in self.tenant_seeds(tenant, max_visits) {
+                if seen.insert(seed) {
+                    visits += 1;
+                    budget.consume_candidates(1)?;
+                    let distance = self.distance(&query, seed)?;
+                    frontier.push(pending(seed, distance));
+                    ranked.push((seed, distance));
+                }
+            }
+        }
         while visits < max_visits {
-            frontier.sort_by(|left, right| {
-                right.1.total_cmp(&left.1).then_with(|| {
-                    self.nodes[right.0]
-                        .resource_id
-                        .cmp(&self.nodes[left.0].resource_id)
-                })
-            });
-            let Some((candidate, _)) = frontier.pop() else {
+            let Some(next) = frontier.pop() else {
                 break;
             };
-            if !expanded.insert(candidate) {
-                continue;
-            }
-            for neighbor in &self.nodes[candidate].neighbors[0] {
+            // Only the first visit can enqueue a node. Each node is expanded
+            // at most once, including the initial node.
+            for neighbor in &self.nodes[next.node].neighbors[0] {
                 if visits >= max_visits {
                     break;
                 }
@@ -116,24 +141,76 @@ impl VectorCandidateIndex for Graph {
                     visits += 1;
                     budget.consume_candidates(1)?;
                     let distance = self.distance(&query, neighbor)?;
-                    frontier.push((neighbor, distance));
+                    frontier.push(pending(neighbor, distance));
                     ranked.push((neighbor, distance));
                 }
             }
         }
-        ranked.sort_by(|left, right| {
+        let order = |left: &(usize, f32), right: &(usize, f32)| {
             left.1.total_cmp(&right.1).then_with(|| {
                 self.nodes[left.0]
                     .resource_id
                     .cmp(&self.nodes[right.0].resource_id)
             })
-        });
-        ranked.dedup_by_key(|value| value.0);
-        ranked.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
+        };
+        let k = usize::try_from(limit).unwrap_or(usize::MAX);
+        // A filtered query may need any row, even the very last one.
+        if eligibility.is_none() && k < ranked.len() {
+            ranked.select_nth_unstable_by(k, order);
+            ranked.truncate(k);
+        }
+        ranked.sort_unstable_by(order);
+        if let Some(filter) = eligibility {
+            let mut kept = Vec::with_capacity(ranked.len().min(limit as usize));
+            let ordered = ranked.into_iter().map(|row| {
+                Ok((
+                    std::borrow::Cow::Borrowed(&self.nodes[row.0].resource_id),
+                    row,
+                ))
+            });
+            cognivium_index_api::visit_filtered(
+                tenant,
+                ordered,
+                limit as usize,
+                filter,
+                budget,
+                |_, row, accepted, _| {
+                    if accepted {
+                        kept.push(row);
+                    }
+                    Ok(())
+                },
+            )?;
+            ranked = kept;
+        }
         Ok(ranked
             .into_iter()
             .map(|(index, _)| self.nodes[index].resource_id.clone())
             .collect())
+    }
+}
+
+impl VectorCandidateIndex for Graph {
+    fn search(
+        &self,
+        tenant: &TenantId,
+        query: &[f32],
+        max_visits: u32,
+        limit: u32,
+        budget: &mut cognivium_common::ResourceBudget,
+    ) -> Result<Vec<ResourceId>> {
+        self.search_eligible(tenant, query, max_visits, limit, None, budget)
+    }
+    fn search_filtered(
+        &self,
+        tenant: &TenantId,
+        query: &[f32],
+        max_visits: u32,
+        limit: u32,
+        eligibility: &mut dyn cognivium_index_api::CandidateEligibility,
+        budget: &mut cognivium_common::ResourceBudget,
+    ) -> Result<Vec<ResourceId>> {
+        self.search_eligible(tenant, query, max_visits, limit, Some(eligibility), budget)
     }
 
     fn point_count(&self) -> u64 {
@@ -153,6 +230,9 @@ impl VectorCandidateIndex for Graph {
 
     fn verify(&self) -> Result<()> {
         validate_spec(&self.spec)?;
+        if self.stratified && !self.nodes.is_sorted_by(|a, b| a.tenant <= b.tenant) {
+            return Err(corrupt());
+        }
         let dimension = usize::try_from(self.spec.dimension).map_err(|_| corrupt())?;
         let mut keys = BTreeSet::new();
         for (index, node) in self.nodes.iter().enumerate() {
@@ -184,37 +264,8 @@ impl VectorCandidateIndex for Graph {
                 }
             }
         }
-        if self.entries.len()
-            != self
-                .nodes
-                .iter()
-                .map(|node| &node.tenant)
-                .collect::<BTreeSet<_>>()
-                .len()
-        {
+        if self.entries != entries(&self.nodes)? || self.lookup != lookup(&self.nodes)? {
             return Err(corrupt());
-        }
-        if self.lookup != lookup(&self.nodes)? {
-            return Err(corrupt());
-        }
-        for (tenant, entry) in &self.entries {
-            let node = self
-                .nodes
-                .get(usize::try_from(*entry).map_err(|_| corrupt())?)
-                .ok_or_else(corrupt)?;
-            if &node.tenant != tenant
-                || self
-                    .nodes
-                    .iter()
-                    .filter(|candidate| &candidate.tenant == tenant)
-                    .any(|candidate| {
-                        candidate.level > node.level
-                            || (candidate.level == node.level
-                                && candidate.resource_id < node.resource_id)
-                    })
-            {
-                return Err(corrupt());
-            }
         }
         Ok(())
     }
@@ -227,11 +278,24 @@ impl VectorCandidateIndex for Graph {
 #[derive(Debug)]
 pub struct DeterministicLayeredGraph {
     id: ProviderId,
+    stratified: bool,
 }
 
 impl DeterministicLayeredGraph {
     pub fn new(id: ProviderId) -> Self {
-        Self { id }
+        Self {
+            id,
+            stratified: false,
+        }
+    }
+
+    /// Select multiple starting points across a verified tenant interval.
+    /// This strategy shares the graph codec and uses a distinct provider ID.
+    pub fn stratified() -> Result<Self> {
+        Ok(Self {
+            id: ProviderId::parse("builtin.vector.graph.stratified")?,
+            stratified: true,
+        })
     }
 }
 
@@ -254,6 +318,15 @@ impl VectorAlgorithm for DeterministicLayeredGraph {
         input: VectorMemoryInput,
     ) -> Result<IndexMemoryEstimate> {
         memory::build(spec, input)
+    }
+
+    fn build_memory_with_keys<'a>(
+        &self,
+        spec: &VectorBuildSpec,
+        input: VectorMemoryInput,
+        keys: &mut dyn Iterator<Item = (&'a TenantId, &'a ResourceId)>,
+    ) -> Result<IndexMemoryEstimate> {
+        memory::build_with_keys(spec, input, keys)
     }
 
     fn build(&self, spec: &VectorBuildSpec, points: &[VectorPoint]) -> Result<Vec<u8>> {
@@ -289,7 +362,7 @@ impl VectorAlgorithm for DeterministicLayeredGraph {
         let mut nodes = points
             .iter()
             .map(|point| -> Result<Node> {
-                let level = assigned_level(spec, point);
+                let level = assigned_level(spec, &point.tenant, &point.resource_id);
                 Ok(Node {
                     tenant: point.tenant.clone(),
                     resource_id: point.resource_id.clone(),
@@ -299,13 +372,9 @@ impl VectorAlgorithm for DeterministicLayeredGraph {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
-        for index in 0..nodes.len() {
-            for layer in 0..=nodes[index].level {
-                nodes[index].neighbors[usize::from(layer)] =
-                    select_neighbors(spec, &nodes, index, layer)?;
-            }
-        }
+        construction::connect(spec, &mut nodes)?;
         let graph = Graph {
+            stratified: self.stratified,
             spec: *spec,
             entries: entries(&nodes)?,
             lookup: lookup(&nodes)?,
@@ -321,7 +390,8 @@ impl VectorAlgorithm for DeterministicLayeredGraph {
         artifact: &[u8],
     ) -> Result<Box<dyn VectorCandidateIndex>> {
         validate_spec(spec)?;
-        let graph = codec::decode(artifact)?;
+        let mut graph = codec::decode(artifact)?;
+        graph.stratified = self.stratified;
         if &graph.spec != spec {
             return Err(StableError::new(
                 "VECTOR_ARTIFACT_MISMATCH",
@@ -345,6 +415,8 @@ impl VectorAlgorithm for DeterministicLayeredGraph {
     }
 }
 
+// Exhaustive per-origin reference from the initial deterministic graph.
+#[cfg(test)]
 fn select_neighbors(
     spec: &VectorBuildSpec,
     nodes: &[Node],
@@ -459,14 +531,13 @@ fn vector_digest(vector: &[f32]) -> Digest {
     Digest::blake3(&bytes)
 }
 
-fn assigned_level(spec: &VectorBuildSpec, point: &VectorPoint) -> u8 {
+fn assigned_level(spec: &VectorBuildSpec, tenant: &TenantId, resource: &ResourceId) -> u8 {
     let mut hash = 0xcbf2_9ce4_8422_2325_u64 ^ spec.build_seed;
-    for byte in point
-        .tenant
+    for byte in tenant
         .as_str()
         .bytes()
         .chain([0xff])
-        .chain(point.resource_id.as_str().bytes())
+        .chain(resource.as_str().bytes())
     {
         hash ^= u64::from(byte);
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
@@ -517,6 +588,10 @@ pub(crate) fn corrupt() -> StableError {
 
 #[cfg(test)]
 mod tests {
+    mod construction;
+    mod frontier;
+    mod stratified;
+
     use std::time::Duration;
 
     use super::*;

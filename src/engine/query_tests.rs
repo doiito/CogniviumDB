@@ -2,7 +2,7 @@ use super::*;
 
 mod related_paths;
 
-fn query_request(cypher: &str, valid_time: i64) -> QueryRequest {
+pub(super) fn query_request(cypher: &str, valid_time: i64) -> QueryRequest {
     QueryRequest {
         cypher: cypher.into(),
         parameters: BTreeMap::new(),
@@ -161,7 +161,7 @@ fn explicit_claim_projection_covers_the_complete_durable_schema() {
     assert_eq!(row["attr.risk"], serde_json::json!({"level":2}));
 }
 
-fn resource_request(
+pub(super) fn resource_request(
     number: usize,
     attributes: BTreeMap<String, serde_json::Value>,
 ) -> ResourceWriteRequest {
@@ -177,7 +177,7 @@ fn resource_request(
     }
 }
 
-fn relationship_observation(number: usize) -> ObservationInput {
+pub(super) fn relationship_observation(number: usize) -> ObservationInput {
     ObservationInput {
         subject: format!("query-access-{number:03}"),
         predicate: "references".into(),
@@ -1482,4 +1482,50 @@ fn membership_index_unions_complete_postings_and_discards_partial_failures() {
         Some("INDEX_ACCESS_FAILED")
     );
     assert_eq!(recovered.plan.scanned_rows, Some(40));
+}
+
+#[test]
+fn late_selective_attribute_limits_actual_authority_checks() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = Database::open(DatabaseConfig::new(directory.path())).unwrap();
+    for number in 0..24 {
+        let mut fields = (0..16)
+            .map(|key| (format!("k{key}"), serde_json::json!("common")))
+            .collect::<BTreeMap<_, _>>();
+        fields.insert("rare".into(), serde_json::json!(number == 17));
+        db.upsert_resource(
+            "tenant-a",
+            &format!("shortlist-{number}"),
+            &resource_request(number, fields),
+        )
+        .unwrap();
+    }
+    let common = (0..16)
+        .map(|key| format!("r.attr.k{key} = 'common'"))
+        .collect::<Vec<_>>()
+        .join(" AND ");
+    for condition in [
+        format!("{common} AND r.attr.rare = $want"),
+        format!("r.attr.rare = $want AND {common}"),
+    ] {
+        let mut request = query_request(
+            &format!("EXPLAIN ANALYZE MATCH (r:Resource) WHERE {condition} RETURN r.id LIMIT 10"),
+            1,
+        );
+        request
+            .parameters
+            .insert("want".into(), serde_json::json!(true));
+        let result = db.query("tenant-a", &request).unwrap();
+        assert_eq!(
+            result.rows,
+            vec![serde_json::json!({"id":"query-access-017"})]
+        );
+        assert_eq!(
+            result.plan.actual_access_operator,
+            Some(PhysicalOperator::ExactIndexLookup)
+        );
+        assert_eq!(result.plan.candidate_rows_by_path, vec![1]);
+        assert_eq!(result.plan.scanned_rows, Some(1));
+        assert!(!result.plan.degraded);
+    }
 }

@@ -190,15 +190,16 @@ fn visit_points(
     record: &DurableRecord,
     mut visit: impl FnMut(Kind, &str, &str) -> Result<()>,
 ) -> Result<()> {
-    match record {
-        DurableRecord::Knowledge(record) => {
-            if let Some(evidence) = &record.evidence {
-                visit(Kind::Evidence, &evidence.tenant_id, &evidence.id)?;
-            }
-            if let Some(claim) = &record.claim {
-                visit(Kind::Claim, &claim.tenant_id, &claim.id)?;
-            }
+    for record in record.knowledge_entries() {
+        if let Some(evidence) = &record.evidence {
+            visit(Kind::Evidence, &evidence.tenant_id, &evidence.id)?;
         }
+        if let Some(claim) = &record.claim {
+            visit(Kind::Claim, &claim.tenant_id, &claim.id)?;
+        }
+    }
+    match record {
+        DurableRecord::Knowledge(_) => (),
         DurableRecord::Management(record) => match &record.operation {
             ManagementOperation::ApplyContradiction {
                 claim_transitions, ..
@@ -218,6 +219,11 @@ fn visit_points(
             _ => {}
         },
         DurableRecord::Integration(record) => match &record.operation {
+            IntegrationOperation::IngestObservationBatch { publication } => {
+                for object in publication.writes() {
+                    visit(Kind::Resource, &object.tenant_id, &object.id)?;
+                }
+            }
             IntegrationOperation::CreateLabeledResource { object, .. }
             | IntegrationOperation::UpsertResource { object }
             | IntegrationOperation::DeleteResource { object }

@@ -164,10 +164,10 @@ CogniviumDB 的回答是：**把知识建模为带证据的 Claim，把变化记
 | SDK / C ABI / MCP / gRPC | **Partial** | 五语言 SDK、C ABI、MCP stdio 与 gRPC 流式查询均有实现与分层门禁；完整 typed 覆盖与长期兼容矩阵仍在扩展 |
 | 分布式与高可用 | **未提供** | 当前没有分布式分片、共识、自动故障转移或多写集群 |
 
-### 验证与规模快照（2026-12-18）
+### 验证与规模快照（2026-12-21）
 
-- 开发仓库最新记录的测试基线（提交 `2e81aba6`）：默认工作区 **6,962 通过 / 183 忽略**；全特性 **7,283 通过 / 198 忽略**，均无失败。测试记录不等于生产认证。
-- 开发仓库规模：workspace 共 **96 个成员**（95 个 crates 目录 + 根包）；`src/` 与 `crates/` 下 **3,259 个 `.rs` 文件、约 102 万行 Rust**；`docs/adr/` 下 **1,058 篇 ADR**；`docs/` 下 **1,565 个 Markdown 文档**（以上为当日静态统计；公开仓库为部分导出）。
+- 开发仓库本批次（2026-12-21）默认工作区 **7102 通过 / 194 忽略**，全特性 **7432 通过 / 209 忽略**，两轮均 0 失败。物理介质、规模及长期运行证据按独立门禁记录。
+- 公开源码包含 96 个工作区成员，`src/` 与 `crates/` 下 3314 个 Rust 文件、1035185 行。
 - CI 工作流定义了 x86-64 与原生 ARM64 的 quality jobs，以及跨架构备份/图/scrub 制品的互换验证；各领域在真实 ARM64、性能与介质上的认证仍按需求矩阵逐项跟踪。
 
 ### 性能与测试记录
@@ -186,7 +186,7 @@ CogniviumDB 的回答是：**把知识建模为带证据的 Claim，把变化记
 
 ### 已知边界与非目标
 
-- 不提供通用 SQL、Cypher 或 GQL 兼容；查询语言为项目自有 Query Language。
+- 项目提供原生 Query Language 和可选的 DataFusion 只读 SQL 接口，支持受控快照、显式预算、结构化过滤和检索下推。SQL 支持范围见 SDK 指南。
 - 当前不提供分布式分片、共识、自动 failover 或跨节点多写（静态单进程多库最多 32 个私有 catalog，且每个库独立监听器/配置）。
 - 内存治理覆盖许多关键 owner，但**不等于完整进程 RSS 硬上限**；部分临时集合、socket/TLS 与客户端缓冲仍可能位于父池之外。
 - 默认保守配置：Raw 页编码、精确向量 oracle、点查过滤默认关闭、高级持久索引需显式 build/activate、学习稀疏离线模型默认关闭。
@@ -274,6 +274,16 @@ export COGNIVIUM_API_TOKEN='replace-with-a-scoped-token'
 
 默认工具全部只读；写工具与治理/Retention 管理工具必须通过 `--tools` 显式 allowlist 启用，写操作按各自契约携带调用方生成的稳定 `idempotency_key`（部分只读管理工具不接受幂等键）。生产环境使用 HTTPS、显式 CA/mTLS 材料，不要传 `--allow-insecure-loopback`。
 
+### 可选只读 SQL 构建
+
+默认发布程序与公开 Docker 镜像使用项目原生查询。需要 SQL 时，在仓库的固定 GCC 14.2.0、Rust 1.98.1 构建环境启用 `sql` 特性。
+
+```bash
+cargo build --locked --profile production --features sql --bin cogniviumd
+```
+
+启用后支持 `POST /v1/query/sql` 和 gRPC `SqlService.Execute`，应用按原权限提交 SQL、`max_rows`、`max_scan_rows` 及 `deadline_ms`。调用样例见 [五语言 SDK 指南](sdk/README.md) 和 [SQL gRPC 合同](proto/cognivium/query/v1/sql.proto)。
+
 ### 5. 通过 Docker 运行
 
 [GitHub Releases](https://github.com/doiito/CogniviumDB/releases) 提供 Linux x64 和 ARM64 的服务程序与 `SHA256SUMS`。下载两份压缩包和校验文件后，运行 `sha256sum -c SHA256SUMS`。使用 Docker 时会自动选择主机架构。以下示例适用于 Linux Docker Engine，需要 OpenSSL 和 curl。端口 8080 应保持空闲。
@@ -281,7 +291,7 @@ export COGNIVIUM_API_TOKEN='replace-with-a-scoped-token'
 ```bash
 export COGNIVIUM_TOKEN="$(openssl rand -hex 32)"
 export COGNIVIUM_API_KEYS="${COGNIVIUM_TOKEN}=tenant-a"
-image=ghcr.io/doiito/cogniviumdb:v0.1.0-preview.1
+image=ghcr.io/doiito/cogniviumdb:preview
 docker pull "$image"
 docker run -d --name cogniviumdb --network host \
   --read-only --cap-drop ALL --security-opt no-new-privileges:true \
@@ -311,13 +321,13 @@ curl --fail --retry 10 --retry-connrefused --retry-delay 1 http://localhost:8080
 - 完成 24h / 7d / 30d 长稳、真实断电/ENOSPC/硬件故障矩阵与独立安全审计。
 - 收口加密复制与 Retention 全生命周期（完整 retained inventory、retention/ack/reclaim、外部备份证明、KMS 运维边界）。
 - 继续把 Engine State 与剩余 owner 纳入统一父内存预算，推进完整 typed columnar projection 与 JSON-LD/RDF 标准覆盖。
-- 在开发分支继续推进冷读、首次时间桶、精确回退、SQL/分析下推与混合负载长尾优化等方向（相关实现与专项记录位于开发仓库，不在本次公开源码导出中；未做端到端普遍提速承诺）。
+- 继续优化冷读、首次时间桶、精确回退、SQL/分析下推与混合负载的长尾延迟，扩大真实物理介质与规模验收。
 
 ### 中期：检索、图分析与知识演化效率
 
 - 围绕大规模知识图谱的分层混合索引与统计加速方案（开发仓库 `proposal/` 中的 **KG-PathBWT** 技术方案：路径索引、统计物化、动态更新与查询路由）进行独立原型与门禁验证。
 - 探索多向量字段、多模态扩展与图—向量融合存储等提案方向；任何候选优化都必须先通过正确性 oracle、资源守恒、物理介质与双架构门禁，才能成为默认路径。
-- 在开发分支继续完善普通库检索分析、命名图、原生接口与会话能力等方向（不在本次公开源码导出中）。
+- 持续验证公开实现中的普通库查询分析、命名图、原生接口与会话，以及中文稠密/稀疏/全文多路检索。
 
 ### 长期：生态与多节点能力
 

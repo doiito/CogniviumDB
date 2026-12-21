@@ -3,8 +3,9 @@ use super::*;
 mod access;
 mod authority_scan;
 mod evidence;
-mod evidence_memory;
+pub(super) mod evidence_memory;
 mod failure;
+mod keys;
 pub(super) mod ordered_identity;
 pub(crate) mod page;
 mod planning;
@@ -16,6 +17,8 @@ mod route;
 mod scalar_access;
 mod secured;
 mod storage_typed;
+#[cfg(feature = "sql")]
+pub(super) mod temporal;
 
 use access::*;
 use cognivium_scalar::{OrderedNumber, OrderedScalar};
@@ -36,8 +39,21 @@ impl Database {
         tenant: &str,
         request: &QueryRequest,
     ) -> std::result::Result<QueryResponse, QueryFailure> {
-        validate_query_request(tenant, request).map_err(QueryFailure::without_receipt)?;
-        self.query_validated(tenant, request)
+        let observation = self.observe_query(query_observation::Operation::Query, Instant::now());
+        let result = validate_query_request(tenant, request)
+            .map_err(QueryFailure::without_receipt)
+            .and_then(|()| self.query_validated(tenant, request));
+        observation.complete(
+            result
+                .as_ref()
+                .map(|reply| query_observation::Work {
+                    output: reply.rows.len(),
+                    scanned: reply.plan.scanned_rows.unwrap_or_default(),
+                    ..Default::default()
+                })
+                .map_err(|failure| &failure.error),
+        );
+        result
     }
 
     fn query_validated(
@@ -2134,8 +2150,10 @@ pub(super) fn consume_query_scan(scanned: &mut usize, limit: usize) -> Result<()
     }
 }
 
+pub(super) const BUDGET_MESSAGE: &str = "query execution budget exceeded";
+
 pub(super) fn query_budget_exceeded() -> Error {
-    Error::InvalidInput("query execution budget exceeded".into())
+    Error::InvalidInput(BUDGET_MESSAGE.into())
 }
 
 pub(super) fn query_deadline(started: Instant, deadline: Duration) -> Result<()> {
@@ -2147,6 +2165,9 @@ pub(super) fn query_deadline(started: Instant, deadline: Duration) -> Result<()>
 }
 
 pub(super) fn claim_predicate_matches(claim: &Claim, predicate: &BoundPredicate) -> bool {
+    if let Some(key) = predicate.field.strip_prefix("attr.") {
+        return predicate_matches(claim.attributes.get(key), predicate);
+    }
     predicate_matches(claim_field(claim, &predicate.field).as_ref(), predicate)
 }
 
@@ -2154,6 +2175,9 @@ pub(super) fn resource_predicate_matches(
     resource: &ResourceObject,
     predicate: &BoundPredicate,
 ) -> bool {
+    if let Some(key) = predicate.field.strip_prefix("attr.") {
+        return predicate_matches(resource.attributes.get(key), predicate);
+    }
     predicate_matches(
         resource_field(resource, &predicate.field).as_ref(),
         predicate,

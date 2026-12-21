@@ -19,6 +19,14 @@
       "response": "json"
     },
     {
+      "name": "query_sql",
+      "method": "POST",
+      "path": "/v1/query/sql",
+      "body": "required",
+      "requires_idempotency": false,
+      "response": "json"
+    },
+    {
       "name": "query_page",
       "method": "POST",
       "path": "/v1/query/pages",

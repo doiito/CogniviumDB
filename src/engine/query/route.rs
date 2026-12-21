@@ -16,6 +16,19 @@ pub(super) fn execute(
     (QueryExecution, Option<StorageTypedScanTrace>),
     super::failure::ExecutionFailure,
 > {
+    if physical.operators.first() == Some(&PhysicalOperator::AuthorityKeyLookup) {
+        let head = state.commit_seq;
+        let authority = crate::engine::authority::AuthorityRepository::capture_authority(
+            &database.storage,
+            head,
+            query.snapshot,
+        )
+        .map_err(super::failure::ExecutionFailure::plain)?;
+        drop(state);
+        return keys::execute(authority.as_ref(), tenant, query, context)
+            .map(|execution| (execution, None))
+            .map_err(super::failure::ExecutionFailure::plain);
+    }
     if query
         .relationship
         .as_ref()

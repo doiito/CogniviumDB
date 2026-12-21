@@ -1,13 +1,55 @@
 #![forbid(unsafe_code)]
 
 pub mod api;
+pub use cognivium_common::{
+    ResourceBudget as CandidateBudget, StableError as CandidateFilterError,
+};
+pub use cognivium_index_api::CandidateEligibility;
+pub use cognivium_index_api::sparse::{
+    SparseEmbedding, SparseEntry, SparseInferenceUsage, SparseModelIdentity,
+};
+pub use cognivium_learned_sparse_fastembed::bge_m3::{BgeM3Batch, BgeM3Row, BgeM3Tokenizer};
+pub use cognivium_learned_sparse_model::bge_m3::{
+    BGE_M3_DIMENSIONS, BgeM3, BgeM3Precision, BgeM3SparseRow,
+};
+pub use cognivium_semantic::GraphPattern;
+pub use cognivium_types::ScoredId;
+pub use cognivium_types::{ResourceId as CandidateId, TenantId as CandidateTenant};
+pub use engine::{
+    BGE_M3_ATTRIBUTE, BGE_M3_PAIR_ATTRIBUTE, BgeM3ProjectionFormat, BgeM3ProjectionMigration,
+    BgeM3ProjectionProgress, CommitActivity, CommitWait, PrecomputedSparseConfig,
+};
+pub use engine::{
+    ClaimFieldMaintenanceControl, ClaimFieldMaintenanceReceipt, ClaimFieldReadPage,
+    ClaimFieldRebuildError, FrozenClaimFields,
+};
+pub use engine::{
+    ClaimMetadata, ClaimPointReadRequest, ClaimPointReadResponse, FrozenClaimIndex,
+    FrozenClaimProjection, FrozenClaimQuery, FrozenClaimResponse, FrozenProjectedResponse,
+    FrozenResourceSnapshot, IndexedCandidateChannel, IndexedCandidatesRequest,
+    IndexedCandidatesResponse, ResourceIdentityRangeRequest, ResourceIdentityRangeResponse,
+    ResourcePointReadRequest, ResourcePointReadResponse,
+};
+pub use engine::{
+    FrozenHybridClaims, HybridAssignment, HybridAttributePredicate, HybridAuthorityStats,
+    HybridChannel, HybridChannelCost, HybridClaimFilter, HybridClaimQuery, HybridClaimResponse,
+    HybridCost, HybridExplanation, HybridGenerations, HybridOptimizer, HybridPolicy,
+    HybridPredicateOperator, HybridRank, HybridRerank, HybridRerankBudget, HybridRerankContext,
+    HybridReranker, HybridRole, HybridRoute, HybridSearchOptions, HybridText, PreparedHybridFilter,
+    PreparedHybridSparse, RrfContribution, SparsePreparationStats, SparseRankMode, SparseRankStats,
+};
 pub mod config;
 pub mod device_io;
 pub mod engine;
 pub mod error;
 #[cfg(feature = "hdd-benchmark")]
 pub mod hdd_benchmark;
+/// Canonical request identities, bounds and replay verification for native publication.
+pub mod knowledge_batch;
 pub mod model;
+pub use engine::{
+    IngestReceipt, IngestReceiptRequest, IngestReceiptResponse, ObservationBatchReceiptRead,
+};
 pub mod retrieval;
 mod security_wire;
 pub(crate) mod statistics;
@@ -69,7 +111,7 @@ pub use cognivium_resource_governor::{
 pub use cognivium_retention_runtime::RetentionBuildPhysicalObservation;
 pub use cognivium_storage_api::{CheckpointRange, RangeCheckpoint, RangeCheckpointStats};
 pub use cognivium_storage_columnar::PayloadCompression;
-pub use cognivium_storage_local::LocalStorageConfig;
+pub use cognivium_storage_local::{LocalStorageConfig, OnlineMergeFailure, OnlineWriteActivity};
 pub use cognivium_wal::WalConfig;
 pub use device_io::{
     DEVICE_IDENTITY_RESOLUTION_RECEIPT_VERSION, DatabaseRuntime, DeviceIdentityResolutionContext,
@@ -80,8 +122,9 @@ pub use engine::QUERY_FAILURE_RECEIPT_VERSION;
 pub use engine::database_root_format_digest;
 pub use engine::{
     ArtifactPurgeConfig, AuthorizedQueryBatch, AuthorizedQueryPageResponse, BackupFile,
-    BackupManifest, DEFAULT_ENCRYPTED_REPLICATION_BACKUP_MEMORY_HARD_BYTES, Database,
-    DatabaseAccessMode, DatabaseConfig, DatabaseEncryptionConfig, DeletionGovernanceApproval,
+    BackupInstallMode, BackupInstallReceipt, BackupManifest,
+    DEFAULT_ENCRYPTED_REPLICATION_BACKUP_MEMORY_HARD_BYTES, Database, DatabaseAccessMode,
+    DatabaseConfig, DatabaseEncryptionConfig, DeletionGovernanceApproval,
     DeletionHoldReleaseRequest, DeletionHoldRequest, DeletionReconcileReceipt,
     DeletionReconcileRequest, DeletionScheduleCandidate, DeletionScheduleCursor,
     DeletionSchedulePage, DeletionSchedulePageRequest, DeletionSweepReceipt, DeletionSweepRequest,
@@ -134,3 +177,8 @@ pub use engine::{
     ObjectPolicyFilePublishOptions, ObjectSecurityAnchorControl, ObjectSecurityAnchorControlReport,
 };
 pub use error::{Error, Result};
+
+#[cfg(feature = "sql")]
+pub use engine::{
+    SqlAttribute, SqlGraphScope, SqlRequest, SqlResponse, SqlRetrievalInfo, SqlScanMetrics,
+};

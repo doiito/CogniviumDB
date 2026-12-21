@@ -1,8 +1,12 @@
 #![forbid(unsafe_code)]
 
+mod base_rewrite;
+pub use base_rewrite::{BaseRewriteCursor, BaseRewriteReport, ReversibleBaseCodec};
 mod checkpoint;
 mod checkpoint_writer;
 mod config;
+mod deadline_snapshot;
+pub use deadline_snapshot::SnapshotPair;
 mod encrypted_runtime;
 mod encrypted_source;
 mod historical_keys;
@@ -39,6 +43,9 @@ mod snapshot;
 mod source_policy;
 pub use source_policy::RangeSourceMetrics;
 mod transaction;
+pub use transaction::online::{
+    OnlineMergeFailure, OnlineStorage, OnlineWrite, OnlineWriteActivity,
+};
 pub use transaction::{
     DetachedPreparedWrite, EncryptedPrepare, EncryptedPreparePressure, EncryptedPublishedCommit,
 };
@@ -1556,22 +1563,7 @@ impl LocalStorage {
 impl StorageEngine for LocalStorage {
     fn snapshot(&self, seq: CommitSeq) -> Result<Box<dyn SnapshotReader>> {
         let state = self.read_state()?;
-        if seq > state.head {
-            return Err(StableError::new(
-                "SNAPSHOT_TOO_NEW",
-                "snapshot is newer than storage head",
-            ));
-        }
-        Ok(Box::new(LocalSnapshot {
-            seq,
-            files: state.file_view.clone(),
-            delta: state.delta.snapshot(),
-            point: self.point.clone(),
-            max_point_batch_rows: self.config.max_point_batch_rows,
-            max_point_batch_materialized_bytes: self.config.max_point_batch_materialized_bytes,
-            max_range_page_rows: self.config.max_range_page_rows,
-            max_range_page_materialized_bytes: self.config.max_range_page_materialized_bytes,
-        }))
+        self.snapshot_from_state(&state, seq)
     }
 
     fn prepare(&self, batch: &MutationBatch) -> Result<Box<dyn PreparedWrite>> {

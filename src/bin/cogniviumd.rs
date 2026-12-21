@@ -526,6 +526,33 @@ mod cli_tests {
     }
 
     #[test]
+    fn ordinary_install_commands_require_source_and_new_output() {
+        for name in ["restore", "migrate"] {
+            let command = Cli::try_parse_from([
+                "cogniviumd",
+                name,
+                "--source",
+                "backup",
+                "--output",
+                "restored",
+                "--expected-commit-seq",
+                "23",
+            ])
+            .unwrap()
+            .command;
+            let install = match command {
+                Command::Restore(args) if name == "restore" => args,
+                Command::Migrate(args) if name == "migrate" => args,
+                _ => panic!("unexpected command"),
+            };
+            assert_eq!(install.expected_commit_seq, Some(23));
+            assert_eq!(install.source, PathBuf::from("backup"));
+            assert_eq!(install.output, PathBuf::from("restored"));
+            assert!(Cli::try_parse_from(["cogniviumd", name, "--source", "backup"]).is_err());
+        }
+    }
+
+    #[test]
     fn replica_seed_requires_explicit_source_and_new_output() {
         let command = Cli::try_parse_from([
             "cogniviumd",
@@ -642,6 +669,8 @@ mod cli_tests {
             "218103808",
             "--query-page-maximum-sessions",
             "37",
+            "--slow-query-millis",
+            "1234",
             "--query-page-maximum-rows",
             "73",
             "--query-page-session-ttl-millis",
@@ -729,6 +758,7 @@ mod cli_tests {
         assert_eq!(config.replication_transfer_memory_hard_bytes, 201_326_592);
         assert_eq!(config.replication_transfer_max_concurrent_requests, 7);
         assert_eq!(config.query_pages.maximum_sessions, 37);
+        assert_eq!(config.slow_query_millis, 1234);
         assert_eq!(config.query_pages.maximum_page_rows, 73);
         assert_eq!(config.query_pages.session_ttl_millis, 4_567);
         assert_eq!(config.query_pages.maximum_token_bytes, 48);
@@ -1125,6 +1155,9 @@ struct StorageTuning {
         default_value_t = 256_usize * 1024 * 1024
     )]
     query_wire_memory_bytes: usize,
+    /// Slow query threshold in milliseconds, zero disables the warnings.
+    #[arg(long, env = "COGNIVIUM_SLOW_QUERY_MILLIS", default_value_t = 1000)]
+    slow_query_millis: u64,
     #[arg(
         long,
         env = "COGNIVIUM_QUERY_PAGE_MAXIMUM_SESSIONS",
@@ -1476,6 +1509,28 @@ impl From<PointFilterMode> for PointFilterPolicy {
     }
 }
 
+#[derive(Debug, Args)]
+struct InstallBackup {
+    #[arg(long)]
+    source: PathBuf,
+    #[arg(long)]
+    output: PathBuf,
+    #[arg(long)]
+    expected_commit_seq: Option<u64>,
+    #[command(flatten)]
+    storage: StorageTuning,
+}
+
+impl InstallBackup {
+    fn run(self, mode: cogniviumdb::BackupInstallMode) -> Result<(), Box<dyn std::error::Error>> {
+        let config = database_config(self.output, &self.storage)?;
+        let receipt =
+            Database::install_backup(config, &self.source, mode, self.expected_commit_seq)?;
+        println!("{}", serde_json::to_string_pretty(&receipt)?);
+        Ok(())
+    }
+}
+
 #[derive(Debug, Subcommand)]
 enum Command {
     Serve {
@@ -1598,6 +1653,10 @@ enum Command {
         #[arg(long)]
         directory: PathBuf,
     },
+    /// Verify and reopen an ordinary physical backup in a new directory.
+    Restore(InstallBackup),
+    /// Restore, checkpoint and reopen a supported ordinary backup format in a new directory.
+    Migrate(InstallBackup),
     /// Copy a verified physical backup into a new durable replica generation.
     ReplicaSeed {
         #[arg(long)]
@@ -1650,6 +1709,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     tracing_subscriber::fmt()
         .json()
+        .event_format(cogniviumdb::engine::QuerySafeJson)
         .with_env_filter(
             EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
         )
@@ -1928,6 +1988,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 })?;
             println!("{}", serde_json::to_string_pretty(&receipt)?);
         }
+        Command::Restore(args) => args.run(cogniviumdb::BackupInstallMode::Restore)?,
+        Command::Migrate(args) => args.run(cogniviumdb::BackupInstallMode::Migrate)?,
         Command::VerifyBackup { directory } => {
             let report = cognivium_backup_local::verify(&directory, &Default::default())?;
             println!("{}", serde_json::to_string_pretty(&report)?);
@@ -2010,6 +2072,7 @@ fn database_config_with_hook_trust(
     config.ordered_identity_provider = tuning.ordered_identity_provider.clone();
     config.resources.query_wire_memory_hard_bytes = tuning.query_wire_memory_bytes;
     config.query_pages.maximum_sessions = tuning.query_page_maximum_sessions;
+    config.slow_query_millis = tuning.slow_query_millis;
     config.query_pages.maximum_page_rows = tuning.query_page_maximum_rows;
     config.query_pages.session_ttl_millis = tuning.query_page_session_ttl_millis;
     config.query_pages.maximum_token_bytes = tuning.query_page_maximum_token_bytes;

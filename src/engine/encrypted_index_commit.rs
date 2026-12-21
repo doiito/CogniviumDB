@@ -1029,6 +1029,7 @@ impl EncryptedCommitCoordinator {
                         hook,
                         hook_trust,
                         semantic_document,
+                        batch_admissions: None,
                         projection_rows: Some(projection_rows),
                         memory_state,
                         resource_catalog,

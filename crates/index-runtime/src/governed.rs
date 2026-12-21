@@ -7,7 +7,9 @@ use cognivium_index_api::memory::{
     INDEX_OWNER_OVERHEAD_V1, IndexMemoryEstimate, artifact_file_map_memory_bytes, checked_add,
     to_usize,
 };
-use cognivium_index_api::sparse::{SparseIndexQuery, SparseMutation};
+use cognivium_index_api::sparse::{
+    PreparedSparse, SparseIndexQuery, SparseMutation, SparseRankMode, SparseRankStats,
+};
 use cognivium_index_api::{
     ArtifactManifest, ArtifactManifestSeed, ArtifactStore, Index, IndexBuildOutput, IndexDelta,
     IndexDescriptor, IndexQuery, IndexScrubReport, IndexStatistics, IndexVerificationReport,
@@ -283,7 +285,43 @@ impl GovernedMutableIndex {
     }
 }
 
+#[derive(Debug)]
+struct GovernedSparse<'a> {
+    owner: &'a GovernedMutableIndex,
+    inner: Box<dyn PreparedSparse + 'a>,
+}
+
+impl PreparedSparse for GovernedSparse<'_> {
+    fn retained_bytes(&self) -> usize {
+        self.inner.retained_bytes()
+    }
+
+    fn search(
+        &self,
+        query: &SparseIndexQuery,
+        mode: SparseRankMode,
+        eligibility: Option<&mut dyn cognivium_index_api::CandidateEligibility>,
+        budget: &mut ResourceBudget,
+    ) -> Result<(CandidateSet, SparseRankStats)> {
+        self.owner.ensure_healthy()?;
+        let result = self.inner.search(query, mode, eligibility, budget)?;
+        self.owner.ensure_healthy()?;
+        Ok(result)
+    }
+}
+
 impl Index for GovernedMutableIndex {
+    fn prepare_sparse<'a>(
+        &'a self,
+        query: &SparseIndexQuery,
+        budget: &mut ResourceBudget,
+    ) -> Result<Box<dyn PreparedSparse + 'a>> {
+        self.ensure_healthy()?;
+        let inner = self.inner.prepare_sparse(query, budget)?;
+        self.ensure_healthy()?;
+        Ok(Box::new(GovernedSparse { owner: self, inner }))
+    }
+
     fn descriptor(&self) -> &IndexDescriptor {
         self.inner.descriptor()
     }
@@ -295,6 +333,16 @@ impl Index for GovernedMutableIndex {
     fn search(&self, query: &IndexQuery, budget: &mut ResourceBudget) -> Result<CandidateSet> {
         self.ensure_healthy()?;
         self.inner.search(query, budget)
+    }
+
+    fn search_filtered(
+        &self,
+        query: &IndexQuery,
+        eligibility: &mut dyn cognivium_index_api::CandidateEligibility,
+        budget: &mut ResourceBudget,
+    ) -> Result<CandidateSet> {
+        self.ensure_healthy()?;
+        self.inner.search_filtered(query, eligibility, budget)
     }
 
     fn statistics(&self) -> Result<IndexStatistics> {
@@ -327,6 +375,17 @@ impl Index for GovernedMutableIndex {
     ) -> Result<CandidateSet> {
         self.ensure_healthy()?;
         self.inner.search_sparse(query, budget)
+    }
+
+    fn search_sparse_filtered(
+        &self,
+        query: &SparseIndexQuery,
+        eligibility: &mut dyn cognivium_index_api::CandidateEligibility,
+        budget: &mut ResourceBudget,
+    ) -> Result<CandidateSet> {
+        self.ensure_healthy()?;
+        self.inner
+            .search_sparse_filtered(query, eligibility, budget)
     }
 
     fn scrub(&self, budget: &mut ResourceBudget) -> Result<IndexScrubReport> {

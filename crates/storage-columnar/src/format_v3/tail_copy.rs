@@ -3,22 +3,19 @@ use super::*;
 use crate::column_codec::CODEC_MEMBERSHIP;
 use crate::metadata_tail::{FOOTER_BYTES, METADATA_HEADER_BYTES, RECORD_HEADER_BYTES, TailSpool};
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn encode_group_into_tail<S: Read + Write + Seek>(
+pub(crate) fn write_group_into_tail<S: Read + Write + Seek>(
     sink: &mut S,
     spool: &mut TailSpool,
     entries: &mut Vec<EncodedGroupEntry>,
-    rows: &[PhysicalRow],
+    block: EncodedGroupParts,
     first_row: usize,
     region_start: u64,
     limits: &ColumnarLimits,
-    codecs: &ColumnCodecRegistry,
-) -> Result<GroupEncodeUsage> {
+) -> Result<()> {
     if spool.io.len() != spool.records_bytes {
         return Err(limit("metadata spool length changed before group"));
     }
     let offset = relative_position(sink, region_start)?;
-    let (block, usage) = prepare_group(rows, limits, codecs)?;
     let prefix = read_u32_at(&block.header, 60)? as usize;
     if prefix < BLOCK_HEADER_LEN + block.descriptors.len()
         || prefix > block.total_len - BLOCK_FOOTER_LEN
@@ -70,7 +67,7 @@ pub(crate) fn encode_group_into_tail<S: Read + Write + Seek>(
     put_u64(&mut record, 0, to_u64(offset)?);
     put_u64(&mut record, 8, to_u64(block.total_len)?);
     put_u64(&mut record, 16, to_u64(first_row)?);
-    put_u32(&mut record, 24, to_u32(rows.len())?);
+    put_u32(&mut record, 24, to_u32(block.row_count)?);
     put_u32(&mut record, 28, block.block_crc);
     put_u32(&mut record, 32, to_u32(prefix)?);
     put_u32(&mut record, 36, u32::from(membership.is_some()));
@@ -104,12 +101,12 @@ pub(crate) fn encode_group_into_tail<S: Read + Write + Seek>(
         offset,
         length: block.total_len,
         first_row,
-        row_count: rows.len(),
+        row_count: block.row_count,
         block_crc: block.block_crc,
         minor: block.minor,
     };
     block.write_into(sink)?;
     spool.records_bytes = next_spool;
     entries.push(entry);
-    Ok(usage)
+    Ok(())
 }

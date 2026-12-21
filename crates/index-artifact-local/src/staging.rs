@@ -20,6 +20,7 @@ pub(crate) const LAYOUT_MARKER_DIRECTORY: &str = ".layout-v1";
 const MAX_STAGING_DIRECTORIES: usize = 4_096;
 const MAX_STAGING_MEMBER_ENTRIES: usize = MAX_ARTIFACT_FILES + 1;
 
+pub(crate) mod metrics;
 mod reconcile;
 #[cfg(test)]
 use reconcile::validate_candidate_name;
@@ -95,6 +96,7 @@ impl<'a> OwnedStaging<'a> {
         cleanup_directory(
             &self.path,
             self.store,
+            &self.store.capacity_counters.staging.discard,
             self.context,
             &self.cleanup_memory,
             |_| Ok(()),
@@ -112,6 +114,7 @@ impl Drop for OwnedStaging<'_> {
         let _ = cleanup_directory(
             &self.path,
             self.store,
+            &self.store.capacity_counters.staging.drop_guard,
             self.context,
             &self.cleanup_memory,
             |_| Ok(()),
@@ -191,30 +194,33 @@ fn staging_corrupt(message: impl Into<String>) -> cognivium_common::StableError 
 fn cleanup_directory(
     path: &Path,
     store: &LocalArtifactStore,
+    counters: &metrics::CleanupCounters,
     context: IoContext,
     memory: &SharedMemoryBudget,
     event: impl FnMut(CleanupEvent) -> Result<()>,
 ) -> Result<()> {
-    remove_flat_directory(
-        path,
-        &store.device_io,
-        context,
-        memory,
-        FlatCleanupPolicy {
-            maximum_entries: MAX_STAGING_MEMBER_ENTRIES,
-            marker_last: None,
-        },
-        event,
-    )
-    .map_err(|mut error| {
-        if error.code == "IO_ERROR" {
-            error.code = "ARTIFACT_IO".into();
-        } else if error.code == "DIRECTORY_CLEANUP_INVALID" {
-            error.code = "ARTIFACT_STAGING_CORRUPT".into();
-        }
-        error
-    })?;
-    Ok(())
+    counters
+        .track(|| {
+            remove_flat_directory(
+                path,
+                &store.device_io,
+                context,
+                memory,
+                FlatCleanupPolicy {
+                    maximum_entries: MAX_STAGING_MEMBER_ENTRIES,
+                    marker_last: None,
+                },
+                event,
+            )
+        })
+        .map_err(|mut error| {
+            if error.code == "IO_ERROR" {
+                error.code = "ARTIFACT_IO".into();
+            } else if error.code == "DIRECTORY_CLEANUP_INVALID" {
+                error.code = "ARTIFACT_STAGING_CORRUPT".into();
+            }
+            error
+        })
 }
 
 #[cfg(test)]
@@ -268,12 +274,45 @@ mod tests {
         fs::write(first.join(".scratch-00000000000000000001.run"), b"partial").unwrap();
         fs::write(second.join(MANIFEST_FILE), b"partial").unwrap();
 
-        drop(LocalArtifactStore::open(root.path()).unwrap());
+        let reopened = LocalArtifactStore::open(root.path()).unwrap();
+        let stats = reopened.staging_cleanup_snapshot();
+        assert_eq!(stats.reclamation.attempts, 2);
+        assert_eq!(stats.reclamation.failures, 0);
+        assert_eq!(stats.reclamation.removed_directories, 2);
+        assert_eq!(stats.reclamation.removed_members, 2);
+        assert_eq!(stats.discard.attempts + stats.drop_guard.attempts, 0);
         assert!(
             fs::read_dir(root.path().join(DIRECTORY))
                 .unwrap()
                 .all(|entry| entry.unwrap().file_name() == LAYOUT_MARKER_DIRECTORY)
         );
+    }
+
+    #[test]
+    fn private_cleanup_accounts_for_discard_drop_and_protected_entries() {
+        let root = persistent_root();
+        let store = LocalArtifactStore::open(root.path()).unwrap();
+        let context = IoContext::maintenance();
+        let first = OwnedStaging::create(&store, context).unwrap();
+        fs::write(first.path.join("data.bin"), b"payload").unwrap();
+        first.discard().unwrap();
+        let second = OwnedStaging::create(&store, context).unwrap();
+        drop(second);
+        let third = OwnedStaging::create(&store, context).unwrap();
+        let protected = third.path.join("unexpected");
+        fs::create_dir(&protected).unwrap();
+        assert!(third.discard().is_err());
+        assert!(protected.is_dir());
+        let stats = store.staging_cleanup_snapshot();
+        assert_eq!(stats.discard.attempts, 2);
+        assert_eq!(stats.discard.failures, 1);
+        assert_eq!(stats.discard.removed_directories, 1);
+        assert_eq!(stats.discard.removed_members, 1);
+        assert_eq!(stats.drop_guard.attempts, 2);
+        assert_eq!(stats.drop_guard.failures, 1);
+        assert_eq!(stats.drop_guard.removed_directories, 1);
+        assert_eq!(stats.drop_guard.removed_members, 0);
+        assert_eq!(stats.reclamation.attempts, 0);
     }
 
     #[test]

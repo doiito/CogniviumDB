@@ -18,9 +18,36 @@ use std::{
 use tokio::sync::mpsc;
 use zeroize::Zeroizing;
 
+#[cfg(feature = "sql")]
+mod sql;
+#[cfg(feature = "sql")]
+use crate::engine::AuthorizedPointWire;
+#[cfg(feature = "sql")]
+pub(super) use sql::execute_sql_rpc;
+
+#[cfg(feature = "sql")]
+pub(super) const SQL_PATH: &str = "/cognivium.query.v1.SqlService/Execute";
+
+pub(super) fn is_query_rpc(path: &str) -> bool {
+    #[cfg(feature = "sql")]
+    if path == SQL_PATH {
+        return true;
+    }
+    path == "/cognivium.query.v1.QueryService/StreamPages"
+}
+
 const CONTENT_TYPE_GRPC: &str = "application/grpc+proto";
 const FRAME_OWNER_BYTES: usize = 256;
 const AUTHORITY_CONTENTION_RETRIES: u8 = 16;
+const MAX_PAGE_WORKERS: usize = 16;
+
+pub(super) fn page_worker_gate() -> Arc<tokio::sync::Semaphore> {
+    // Reserve execution capacity for transport, other queries and maintenance.
+    let parallelism = std::thread::available_parallelism()
+        .map_or(1, |available| available.get().div_ceil(2))
+        .min(MAX_PAGE_WORKERS);
+    Arc::new(tokio::sync::Semaphore::new(parallelism))
+}
 
 fn authority_contention_retry(
     error: &Error,
@@ -314,16 +341,50 @@ fn reject_failure(failure: Failure) -> Response {
     response
 }
 
-struct FrameOwner {
+trait Wire: Send + Sync + Unpin + 'static {
+    fn verify(&self, db: &Database) -> crate::Result<()>;
+    fn encoded(&self) -> &[u8];
+    fn has_continuation(&self) -> bool {
+        false
+    }
+    fn rollback(&self, _db: &Database) {}
+}
+
+impl Wire for crate::engine::AuthorizedQueryPageWire {
+    fn verify(&self, db: &Database) -> crate::Result<()> {
+        self.verify(db)
+    }
+    fn encoded(&self) -> &[u8] {
+        self.encoded()
+    }
+    fn has_continuation(&self) -> bool {
+        self.continuation().is_some()
+    }
+    fn rollback(&self, db: &Database) {
+        self.rollback(db);
+    }
+}
+
+#[cfg(feature = "sql")]
+impl Wire for crate::engine::SqlWire {
+    fn verify(&self, db: &Database) -> crate::Result<()> {
+        AuthorizedPointWire::verify(self, db)
+    }
+    fn encoded(&self) -> &[u8] {
+        AuthorizedPointWire::encoded(self)
+    }
+}
+
+struct FrameOwner<W: Wire> {
     db: Arc<Database>,
     readiness: Option<Arc<AtomicBool>>,
-    wire: crate::engine::AuthorizedQueryPageWire,
+    wire: W,
     bytes: Vec<u8>,
     deadline: Deadline,
     _reservation: MemoryReservation,
 }
 
-impl FrameOwner {
+impl<W: Wire> FrameOwner<W> {
     fn verify(&self) -> crate::Result<()> {
         query_body::check_readiness(self.readiness.as_ref())?;
         self.wire.verify(&self.db)?;
@@ -331,14 +392,14 @@ impl FrameOwner {
     }
 }
 
-impl AsRef<[u8]> for FrameOwner {
+impl<W: Wire> AsRef<[u8]> for FrameOwner<W> {
     fn as_ref(&self) -> &[u8] {
         &self.bytes
     }
 }
 
-struct PendingFrame(Option<FrameOwner>);
-impl Drop for PendingFrame {
+struct PendingFrame<W: Wire = crate::engine::AuthorizedQueryPageWire>(Option<FrameOwner<W>>);
+impl<W: Wire> Drop for PendingFrame<W> {
     fn drop(&mut self) {
         if let Some(owner) = &self.0 {
             owner.wire.rollback(&owner.db);
@@ -346,19 +407,19 @@ impl Drop for PendingFrame {
     }
 }
 
-struct GrpcBody {
-    frames: mpsc::Receiver<Result<PendingFrame, Failure>>,
-    verification_retry: Option<FrameVerificationRetry>,
+struct GrpcBody<W: Wire> {
+    frames: mpsc::Receiver<Result<PendingFrame<W>, Failure>>,
+    verification_retry: Option<FrameVerificationRetry<W>>,
     done: bool,
 }
 
-struct FrameVerificationRetry {
-    owner: FrameOwner,
+struct FrameVerificationRetry<W: Wire> {
+    owner: FrameOwner<W>,
     completed_retries: u8,
     delay: Pin<Box<tokio::time::Sleep>>,
 }
 
-impl HttpBody for GrpcBody {
+impl<W: Wire> HttpBody for GrpcBody<W> {
     type Data = Bytes;
     type Error = Infallible;
 
@@ -389,7 +450,7 @@ impl HttpBody for GrpcBody {
             Ok(()) => {
                 owner.db.record_query_egress_handoff(
                     owner.wire.encoded().len(),
-                    owner.wire.continuation().is_some(),
+                    owner.wire.has_continuation(),
                 );
                 Poll::Ready(Some(Ok(Frame::data(Bytes::from_owner(owner)))))
             }
@@ -423,7 +484,7 @@ impl HttpBody for GrpcBody {
     }
 }
 
-impl GrpcBody {
+impl<W: Wire> GrpcBody<W> {
     fn finish(
         mut self: Pin<&mut Self>,
         status: Failure,
@@ -437,7 +498,9 @@ impl GrpcBody {
     }
 }
 
-fn stream_response(receiver: mpsc::Receiver<Result<PendingFrame, Failure>>) -> Response {
+fn stream_response<W: Wire>(
+    receiver: mpsc::Receiver<Result<PendingFrame<W>, Failure>>,
+) -> Response {
     let mut response = Response::new(Body::new(GrpcBody {
         frames: receiver,
         verification_retry: None,
@@ -473,7 +536,7 @@ fn timeout(headers: &HeaderMap) -> Result<Option<Duration>, Code> {
     Ok(Some(duration))
 }
 
-fn decode_request(bytes: &[u8]) -> Result<QueryPageRequest, Code> {
+fn validate_frame(bytes: &[u8]) -> Result<(), Code> {
     if bytes.len() < 5 || bytes[0] != 0 {
         return Err(Code::InvalidArgument);
     }
@@ -482,6 +545,11 @@ fn decode_request(bytes: &[u8]) -> Result<QueryPageRequest, Code> {
     if size != bytes.len() - 5 {
         return Err(Code::InvalidArgument);
     }
+    Ok(())
+}
+
+fn decode_request(bytes: &[u8]) -> Result<QueryPageRequest, Code> {
+    validate_frame(bytes)?;
     let message = StreamPagesRequest::decode(&bytes[5..]).map_err(|_| Code::InvalidArgument)?;
     let query = serde_json::from_slice(&message.query_json).map_err(|_| Code::InvalidArgument)?;
     let execution =
@@ -507,12 +575,12 @@ fn push_varint(mut n: usize, bytes: &mut Vec<u8>) {
     bytes.push(n as u8);
 }
 
-fn build_frame(
+fn build_frame<W: Wire>(
     db: Arc<Database>,
     readiness: Option<Arc<AtomicBool>>,
-    wire: crate::engine::AuthorizedQueryPageWire,
+    wire: W,
     deadline: Deadline,
-) -> crate::Result<PendingFrame> {
+) -> crate::Result<PendingFrame<W>> {
     let encoded = (|| -> crate::Result<(Vec<u8>, MemoryReservation)> {
         let json_len = wire.encoded().len();
         let varint_len = ((usize::BITS - json_len.max(1).leading_zeros()) as usize).div_ceil(7);
@@ -571,7 +639,7 @@ struct StreamAuthority {
     context: RequestSecurityContext,
     session: Option<TransportSession>,
     deadline: Deadline,
-    principal: crate::SecurityQueryPrincipal,
+    principal: Option<crate::SecurityQueryPrincipal>,
 }
 
 pub(super) struct GrpcQueryPageExecute(QueryPageExecute);
@@ -607,28 +675,22 @@ impl Drop for StreamSession {
     }
 }
 
-fn run_pages(
+struct PageProduction {
     state: AppState,
     authority: StreamAuthority,
-    mut page: QueryPageRequest,
-    sender: mpsc::Sender<Result<PendingFrame, Failure>>,
-) {
-    let mut initial = Some(authority.principal);
-    let mut completed_retries = 0;
-    let mut session = StreamSession {
-        db: state.db.clone(),
-        latest: None,
-        predecessor: None,
-    };
-    loop {
-        if sender.is_closed() {
-            return;
-        }
+    page: QueryPageRequest,
+}
+
+impl PageProduction {
+    fn produce(&mut self) -> Result<(PendingFrame, Option<String>), (Error, &'static str)> {
+        let state = &self.state;
+        let authority = &mut self.authority;
+        let page = &self.page;
         let mut failure_stage = "readiness";
         let result = (|| -> crate::Result<(PendingFrame, Option<String>)> {
             query_body::check_readiness(state.readiness.as_ref())?;
             failure_stage = "authorization";
-            let principal = if let Some(principal) = initial.take() {
+            let principal = if let Some(principal) = authority.principal.take() {
                 principal
             } else {
                 let transport = match &state.transport {
@@ -672,7 +734,7 @@ fn run_pages(
                 ),
             )?;
             failure_stage = "query_page";
-            let result = state.db.query_page_with_security_context(context, &page)?;
+            let result = state.db.query_page_with_security_context(context, page)?;
             failure_stage = "query_wire";
             let wire = state.db.encode_authorized_query_page(result)?;
             let next = wire.continuation().map(str::to_owned);
@@ -685,18 +747,81 @@ fn run_pages(
             )?;
             Ok((frame, next))
         })();
+        result.map_err(|error| (error, failure_stage))
+    }
+}
+
+async fn run_pages(
+    state: AppState,
+    authority: StreamAuthority,
+    page: QueryPageRequest,
+    sender: mpsc::Sender<Result<PendingFrame, Failure>>,
+) {
+    let mut completed_retries = 0;
+    let mut session = StreamSession {
+        db: state.db.clone(),
+        latest: None,
+        predecessor: None,
+    };
+    let mut production = PageProduction {
+        state,
+        authority,
+        page,
+    };
+    loop {
+        // Obtain transport capacity before scheduling synchronous page work.
+        let Ok(permit) = sender.reserve().await else {
+            return;
+        };
+        let remaining = production.authority.deadline.remaining();
+        if remaining.is_zero() {
+            permit.send(Err(Failure::simple(Code::DeadlineExceeded)));
+            return;
+        }
+        let worker = tokio::select! {
+            _ = sender.closed() => return,
+            admission = tokio::time::timeout(
+                remaining,
+                production.state.grpc_page_workers.clone().acquire_owned(),
+            ) => match admission {
+                Ok(Ok(worker)) => worker,
+                Ok(Err(_)) => {
+                    permit.send(Err(Failure::simple(Code::Unavailable)));
+                    return;
+                }
+                Err(_) => {
+                    permit.send(Err(Failure::simple(Code::DeadlineExceeded)));
+                    return;
+                }
+            },
+        };
+        let Ok((returned, result, worker)) = tokio::task::spawn_blocking(move || {
+            let result = production.produce();
+            (production, result, worker)
+        })
+        .await
+        else {
+            permit.send(Err(Failure::simple(Code::Internal)));
+            return;
+        };
+        drop(worker);
+        production = returned;
+
         let (frame, next) = match result {
             Ok(value) => value,
-            Err(error) => {
-                if let Some(delay) =
-                    authority_contention_retry(&error, completed_retries, authority.deadline)
-                {
+            Err((error, failure_stage)) => {
+                if let Some(delay) = authority_contention_retry(
+                    &error,
+                    completed_retries,
+                    production.authority.deadline,
+                ) {
                     completed_retries = completed_retries.saturating_add(1);
-                    std::thread::sleep(delay);
+                    drop(permit);
+                    tokio::time::sleep(delay).await;
                     continue;
                 }
                 observe_terminal_failure(&error, failure_stage);
-                let _ = sender.blocking_send(Err(Failure::from_error(&error)));
+                permit.send(Err(Failure::from_error(&error)));
                 return;
             }
         };
@@ -704,14 +829,12 @@ fn run_pages(
         if let Some(token) = &next {
             session.predecessor = session.latest.replace(token.clone());
         }
-        if sender.blocking_send(Ok(frame)).is_err() {
-            return;
-        }
+        permit.send(Ok(frame));
         let Some(token) = next else {
-            let _ = sender.blocking_send(Err(Failure::simple(Code::Ok)));
+            let _ = sender.send(Err(Failure::simple(Code::Ok))).await;
             return;
         };
-        page = QueryPageRequest {
+        production.page = QueryPageRequest {
             query: None,
             continuation: Some(token),
             page_rows: None,
@@ -720,14 +843,9 @@ fn run_pages(
     }
 }
 
-pub(super) async fn stream_pages(
-    State(state): State<AppState>,
-    auth: GrpcQueryPageExecute,
-    request: Request,
-) -> Response {
-    let (parts, body) = request.into_parts();
+fn transport(parts: &axum::http::request::Parts) -> Result<Option<Duration>, Code> {
     if parts.version != Version::HTTP_2 {
-        return reject(Code::Unimplemented);
+        return Err(Code::Unimplemented);
     }
     let content_type_ok = parts
         .headers
@@ -739,9 +857,18 @@ pub(super) async fn stream_pages(
             .get("grpc-encoding")
             .is_some_and(|v| v != "identity")
     {
-        return reject(Code::Unimplemented);
+        return Err(Code::Unimplemented);
     }
-    let timeout = match timeout(&parts.headers) {
+    timeout(&parts.headers)
+}
+
+pub(super) async fn stream_pages(
+    State(state): State<AppState>,
+    auth: GrpcQueryPageExecute,
+    request: Request,
+) -> Response {
+    let (parts, body) = request.into_parts();
+    let timeout = match transport(&parts) {
         Ok(timeout) => timeout,
         Err(code) => return reject(code),
     };
@@ -800,10 +927,10 @@ pub(super) async fn stream_pages(
         context,
         session,
         deadline,
-        principal,
+        principal: Some(principal),
     };
     let (sender, receiver) = mpsc::channel(1);
-    tokio::task::spawn_blocking(move || run_pages(state, authority, page, sender));
+    tokio::spawn(run_pages(state, authority, page, sender));
     stream_response(receiver)
 }
 

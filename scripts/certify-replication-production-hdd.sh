@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
+source ./scripts/lib/gates.sh
+configure_native_gcc_14_2
 
 required=(
   COGNIVIUM_REPLICATION_HDD_X86_64_REPORT

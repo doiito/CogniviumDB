@@ -46,6 +46,44 @@ fn golden() -> Value {
 }
 
 #[tokio::test]
+async fn sql_preserves_the_shared_fixed_snapshot_and_result() {
+    let sample: Value =
+        serde_json::from_str(include_str!("../../../sdk/contract/v1-sql.json")).unwrap();
+    let observed = Arc::new(Mutex::new(Vec::new()));
+    let transport = GoldenTransport {
+        status: 200,
+        body: serde_json::to_vec(&sample["response"]).unwrap(),
+        observed: observed.clone(),
+    };
+    let config = ClientConfig::builder("https://db.example", "reader-key")
+        .build()
+        .unwrap();
+    let client = Client::with_transport(config, Arc::new(transport)).unwrap();
+    let result: Value = client.query_sql(&sample["request"]).await.unwrap();
+    assert_eq!(result, sample["response"]);
+    let requests = observed.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    let sent = &requests[0];
+    assert_eq!(sent.method, cognivium_client::HttpMethod::Post);
+    assert_eq!(sample["http"]["method"], "POST");
+    assert_eq!(
+        sent.url,
+        format!(
+            "https://db.example{}",
+            sample["http"]["path"].as_str().unwrap()
+        )
+    );
+    assert!(
+        !sent
+            .headers
+            .iter()
+            .any(|h| h.name().eq_ignore_ascii_case("idempotency-key"))
+    );
+    let body: Value = serde_json::from_slice(sent.body.as_deref().unwrap()).unwrap();
+    assert_eq!(body, sample["request"]);
+}
+
+#[tokio::test]
 async fn shared_golden_contract_matches_paths_headers_and_server_errors() {
     let golden = golden();
     assert_eq!(golden["protocol_version"], PROTOCOL_VERSION);

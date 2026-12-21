@@ -51,13 +51,7 @@ pub(super) fn apply(
         state.knowledge.claim_versions[index].system_to = Some(seq);
     }
     for dependency in &application.claims {
-        state
-            .knowledge
-            .append_claim_version(dependency.claim.clone())?;
-        state
-            .knowledge
-            .claims
-            .insert(dependency.claim.id.clone(), dependency.claim.clone());
+        state.knowledge.install_claim(dependency.claim.clone())?;
     }
     state.catalog.statistics = plan.statistics;
     Ok((

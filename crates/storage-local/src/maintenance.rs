@@ -10,6 +10,7 @@ use cognivium_storage_delta::{
 use cognivium_types::CommitSeq;
 
 use crate::source_policy::{self, MergeKind, MergePlan};
+use crate::transaction::online::BuildGate;
 use crate::{LocalStorage, corrupt, lifecycle, limit};
 use crate::{manifest, publisher, run_writer};
 
@@ -152,11 +153,19 @@ impl LocalStorage {
     }
 
     pub(crate) fn compact_until_stable_locked(&self) -> Result<usize> {
+        self.compact_locked(None)
+    }
+
+    pub(crate) fn compact_online_locked(&self, gate: &mut BuildGate<'_>) -> Result<usize> {
+        self.compact_locked(Some(gate))
+    }
+
+    fn compact_locked(&self, mut gate: Option<&mut BuildGate<'_>>) -> Result<usize> {
         self.require_plaintext_maintenance()?;
         let _io_context = cognivium_resource_governor::IoContext::maintenance().enter()?;
         self.best_effort_reclaim_locked();
         let mut compacted = 0usize;
-        while self.compact_once_locked()? {
+        while self.compact_once_locked(gate.as_deref_mut())? {
             compacted = compacted
                 .checked_add(1)
                 .ok_or_else(|| limit("compaction count overflow"))?;
@@ -166,8 +175,13 @@ impl LocalStorage {
         Ok(compacted)
     }
 
-    fn compact_once_locked(&self) -> Result<bool> {
+    fn compact_once_locked(&self, mut gate: Option<&mut BuildGate<'_>>) -> Result<bool> {
         let started = Instant::now();
+        if let Some(gate) = gate.as_deref_mut() {
+            gate.attempted.stage = "plan";
+            gate.attempted.input_bytes = 0;
+            gate.attempted.durable = CommitSeq(0);
+        }
         let capture = {
             let state = self.read_state()?;
             let Some(plan) = self.select_compaction(&state)? else {
@@ -181,6 +195,11 @@ impl LocalStorage {
             )
         };
         let (old_manifest, old_bases, old_runs, plan) = capture;
+        if let Some(gate) = gate.as_deref_mut() {
+            gate.attempted.durable = old_manifest.durable_delta_watermark;
+            gate.attempted.stage = "inventory";
+            gate.open();
+        }
         let MergePlan { start, end, kind } = plan;
         let mut inventory = self.output_inventory(old_manifest.generation)?;
         let generation = inventory.next_generation();
@@ -193,12 +212,19 @@ impl LocalStorage {
                 .checked_add(run.encoded_len())
                 .ok_or_else(|| limit("compaction input byte count overflow"))
         })?;
+        if let Some(gate) = gate.as_deref_mut() {
+            gate.attempted.input_bytes = input_total;
+            gate.attempted.stage = "stage";
+        }
         let inputs = old_runs[start..end]
             .iter()
             .map(Arc::as_ref)
             .collect::<Vec<_>>();
         let name = publisher::run_name(generation, 0);
         let staged = publisher::stage_immutable_governed(&self.directory, &name, &self.device_io)?;
+        if let Some(gate) = gate.as_deref_mut() {
+            gate.attempted.stage = "encode";
+        }
         let (staged, build, encoded) = match kind {
             MergeKind::Promote(output_level) => compact_run_into_with_codecs_and_memory(
                 &inputs,
@@ -216,6 +242,9 @@ impl LocalStorage {
                 self.row_group_cache.encode_memory_pool(),
             )?,
         };
+        if let Some(gate) = gate.as_deref_mut() {
+            gate.attempted.stage = "capacity";
+        }
         if build.input_bytes != input_total || build.output_bytes != encoded.encoded_bytes {
             return Err(corrupt("compaction byte accounting is inconsistent"));
         }
@@ -239,6 +268,9 @@ impl LocalStorage {
                 "compaction output exceeds active run byte limit",
             ));
         }
+        if let Some(gate) = gate.as_deref_mut() {
+            gate.attempted.stage = "run";
+        }
         let published = run_writer::publish(
             staged,
             encoded,
@@ -257,6 +289,9 @@ impl LocalStorage {
             self.column_codecs.as_ref(),
         )?;
         drop(admission);
+        if let Some(gate) = gate.as_deref_mut() {
+            gate.attempted.stage = "view";
+        }
         let mut next_manifest = old_manifest.clone();
         next_manifest.generation = generation;
         next_manifest.runs.splice(start..end, [binding]);
@@ -268,6 +303,12 @@ impl LocalStorage {
         let mut next_runs = old_runs;
         next_runs.splice(start..end, [Arc::new(published.run)]);
         let next_view = self.next_file_view(next_manifest, old_bases, next_runs)?;
+        // No state lock is held while draining an in-flight writer. The
+        // original file view is still protected by maintenance.
+        if let Some(gate) = gate {
+            gate.attempted.stage = "install";
+            gate.close()?;
+        }
         let mut state = self
             .state
             .write()

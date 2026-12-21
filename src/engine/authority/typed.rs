@@ -249,7 +249,8 @@ impl TypedColumnProjector for ClaimProjector {
         _: &TypedProjectionSchema,
         output: &mut Vec<Option<TypedColumnValue>>,
     ) -> StableResult<()> {
-        let stored: StoredObject<Claim> = decode(source.payload)?;
+        let stored: StoredObject<Claim> = super::paired::decode(source.payload)
+            .map_err(|_| invalid("invalid claim authority envelope"))?;
         if stored.version != 1 {
             return Err(invalid("claim authority envelope version is unsupported"));
         }

@@ -66,6 +66,25 @@ pub(crate) fn read_source(
         budget.check_deadline()?;
         return Ok(Vec::new());
     }
+    let mut output = allocate_range(source, offset, length, budget)?;
+    source
+        .read_exact_at(offset, &mut output)
+        .map_err(source_error)?;
+    Ok(output)
+}
+
+impl PagedSparseReadBudget<'_> {
+    pub(crate) fn deadline(&self) -> cognivium_common::Deadline {
+        self.caller.deadline()
+    }
+}
+
+pub(crate) fn allocate_range(
+    source: &dyn ArtifactByteSource,
+    offset: u64,
+    length: usize,
+    budget: &mut PagedSparseReadBudget<'_>,
+) -> Result<Vec<u8>> {
     let length_u64 =
         u64::try_from(length).map_err(|_| limit("artifact range length does not fit u64"))?;
     let end = offset
@@ -80,9 +99,6 @@ pub(crate) fn read_source(
         .map_err(|_| limit("artifact range allocation failed"))?;
     output.resize(length, 0);
     budget.consume_io(length_u64)?;
-    source
-        .read_exact_at(offset, &mut output)
-        .map_err(source_error)?;
     Ok(output)
 }
 

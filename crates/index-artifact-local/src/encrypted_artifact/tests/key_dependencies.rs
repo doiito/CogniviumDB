@@ -157,3 +157,41 @@ fn short_work_wrong_physical_binding_expiry_and_validator_unwind_never_return_de
         );
     });
 }
+
+#[test]
+fn expired_generation_inventory_deadline_preserves_the_valid_directory() {
+    run(|store, physical, _| {
+        let directory = physical_binding::directory_path(&store.store, &key(), physical).unwrap();
+        let context = store.store.io_context();
+        let (manifest, _) = store
+            .load_authenticated_manifest(&directory, &key(), physical, root(&[]), context, None)
+            .unwrap();
+        let baseline = store.load_memory_snapshot().memory.used;
+        let error = store
+            .validate_generation_inventory(
+                &directory,
+                &manifest,
+                context,
+                Some(Deadline::after(Duration::ZERO)),
+            )
+            .unwrap_err();
+        assert_eq!(error.code, "DEADLINE_EXCEEDED");
+        assert_eq!(store.load_memory_snapshot().memory.used, baseline);
+        store
+            .validate_generation_inventory(&directory, &manifest, context, None)
+            .unwrap();
+        assert_eq!(store.load_memory_snapshot().memory.used, baseline);
+    });
+}
+
+#[test]
+fn directory_timeouts_keep_their_original_retry_policy() {
+    for code in ["IO_ADMISSION_TIMEOUT", "IO_OPERATION_DEADLINE"] {
+        let error = StableError {
+            code: code.into(),
+            message: "device wait expired".into(),
+            retryable: true,
+        };
+        assert_eq!(directory_error(error.clone()), error);
+    }
+}

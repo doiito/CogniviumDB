@@ -1,4 +1,4 @@
-//! Prepaid immutable Evidence points under one original query work account.
+//! Prepaid Evidence and current Claim points under one query work account.
 use super::*;
 
 // Local bounded points own one payload Vec plus fixed-size internal identity
@@ -21,6 +21,25 @@ impl LocalAuthoritySnapshot {
                 "retrieval Evidence payload limit must be positive".into(),
             ));
         }
+        self.read_retrieval_points::<Evidence>(
+            tenant,
+            ids,
+            maximum_payload_bytes,
+            options,
+            memory,
+            visitor,
+        )
+    }
+
+    pub(super) fn read_retrieval_points<T: AuthorityObject>(
+        &self,
+        tenant: &str,
+        ids: &[String],
+        maximum_payload_bytes: usize,
+        options: &cognivium_storage_api::TypeScanOptions,
+        memory: &SharedMemoryBudget,
+        visitor: &mut dyn FnMut(T, cognivium_common::MemoryReservation) -> Result<bool>,
+    ) -> Result<()> {
         let deadline = options
             .work
             .with_budget(|work| Ok(options.deadline.min(work.deadline())))
@@ -51,12 +70,14 @@ impl LocalAuthoritySnapshot {
                 .and_then(|n| n.checked_add(RAW_FIXED))
                 .ok_or_else(memory_limit)?;
             let raw_owner = memory.reserve(raw_bytes).map_err(|_| memory_limit())?;
-            let key = object_key::<Evidence>(tenant, id);
+            let key = object_key::<T>(tenant, id);
             let requested = options
                 .work
                 .with_budget(|work| {
                     #[cfg(test)]
-                    super::evidence_probe::note();
+                    if T::TYPE_URL == Evidence::TYPE_URL {
+                        super::evidence_probe::note();
+                    }
                     cognivium_storage_api::read_point_with_budget_at(
                         self.objects.as_ref(),
                         &key,
@@ -83,12 +104,12 @@ impl LocalAuthoritySnapshot {
             let owner = reserve_retrieval_decoder(memory, requested.payload.len())?;
             // Rebind after the decoder owner for data-before-owner unwinding.
             let row = requested;
-            let evidence = self.decode_requested::<Evidence>(&row, tenant, id)?;
+            let object = self.decode_keyed::<T>(&row, tenant, id, &key)?;
             deadline.check().map_err(authority_read_error)?;
             drop(row);
             drop(key);
             drop(raw_owner);
-            if !visitor(evidence, owner)? {
+            if !visitor(object, owner)? {
                 break;
             }
         }
@@ -99,7 +120,7 @@ impl LocalAuthoritySnapshot {
 pub(super) fn memory_limit() -> Error {
     Error::Backpressure {
         code: "AUTHORITY_RETRIEVAL_MEMORY".into(),
-        message: "original query memory cannot admit Evidence input and decoder".into(),
+        message: "original query memory cannot admit authority input and decoder".into(),
     }
 }
 

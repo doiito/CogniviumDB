@@ -155,6 +155,7 @@ pub struct ArtifactCapacitySnapshot {
 
 #[derive(Debug, Default)]
 pub(crate) struct ArtifactCapacityCounters {
+    pub(crate) staging: crate::staging::metrics::StagingCounters,
     buffered_admissions: AtomicU64,
     streaming_admissions: AtomicU64,
     external_admissions: AtomicU64,

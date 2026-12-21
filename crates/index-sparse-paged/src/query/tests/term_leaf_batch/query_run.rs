@@ -143,6 +143,7 @@ fn candidate_headroom_includes_masked_records_and_overlay() {
             CommitSeq(11),
             &changed,
             &overlay,
+            None,
             &mut caller,
         );
         if cap == 4 {
@@ -213,6 +214,7 @@ fn missing_term_is_a_barrier_even_with_an_overlay_hit() {
             CommitSeq(11),
             &changed,
             &overlay,
+            None,
             &mut budget(100),
         )
         .unwrap();

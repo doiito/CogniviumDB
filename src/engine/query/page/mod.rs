@@ -72,3 +72,10 @@ fn invalid_request(message: impl Into<String>) -> Error {
         message: message.into(),
     }
 }
+
+#[cfg(feature = "sql")]
+pub(crate) use streaming::sql::SqlWire;
+#[cfg(feature = "sql")]
+pub use streaming::sql::{
+    SqlAttribute, SqlGraphScope, SqlRequest, SqlResponse, SqlRetrievalInfo, SqlScanMetrics,
+};

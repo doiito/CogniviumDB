@@ -349,7 +349,7 @@ fn persistent_maximum_cardinality_consolidation_pipeline() {
         },
         "oracle":"64 durable version-pinned sources, 16,384 durable feedback records, 524,288 Evidence references, unique transactions, idempotent replay, exact proof/derivation checks and 30+ complete reopens",
         "limitations":[
-            "the local test device is reported by the environment and must not be described as physical HDD when its model is virtual",
+            "the local /dev-data device is reported by the environment and must not be described as physical HDD when its model is virtual",
             "reopen samples do not evict shared-host page cache and therefore are not cold-read evidence",
             "process physical bytes are Linux task accounting, not RAID/controller/media write amplification or fsync latency histograms",
             "cgroup hard-limit, concurrent foreground interference, power-loss hardware testing and native ARM64 remain separate release gates",

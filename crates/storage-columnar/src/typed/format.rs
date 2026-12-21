@@ -63,6 +63,7 @@ pub(crate) struct DecodedProjectionPack {
 pub(crate) struct EncodedProjectionArtifacts {
     pub pack: Vec<u8>,
     pub statistics: Vec<u8>,
+    pub projected_value_bytes: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -208,13 +209,20 @@ pub(crate) fn encode_projection_artifacts(
         let encoded = encode_typed_column(builder.kind, &builder.values, &encoding_limits)?;
         columns.push((key, builder, encoded));
     }
-    encode_pack(rows.len(), columns, max_encoded_bytes).map(Some)
+    encode_pack(
+        rows.len(),
+        columns,
+        max_encoded_bytes,
+        projected_value_bytes,
+    )
+    .map(Some)
 }
 
 fn encode_pack(
     rows: usize,
     columns: Vec<(FieldKey, FieldBuilder, EncodedTypedColumn)>,
     maximum: usize,
+    projected_value_bytes: usize,
 ) -> Result<EncodedProjectionArtifacts> {
     let directory_bytes = columns
         .len()
@@ -322,6 +330,7 @@ fn encode_pack(
     Ok(EncodedProjectionArtifacts {
         pack: bytes,
         statistics,
+        projected_value_bytes,
     })
 }
 

@@ -2,6 +2,7 @@ use super::*;
 
 pub(in crate::engine) mod artifact_open;
 pub(in crate::engine) mod authority_external_source;
+mod build_projection;
 pub(in crate::engine) mod encrypted_active;
 pub(in crate::engine) mod encrypted_build;
 pub(in crate::engine) mod external_source;
@@ -488,6 +489,8 @@ impl Database {
         let mut eligible = Vec::new();
         let mut leased = Vec::new();
         let handles = self.retained_indexes.lock().map_err(lock_error)?;
+        let frozen = self.frozen_claim_indexes.lock().map_err(lock_error)?;
+        let hybrid = self.frozen_hybrid_claims.lock().map_err(lock_error)?;
         for record in retired.into_iter().skip(request.retain_retired_generations) {
             let retired_at = record
                 .retired_at
@@ -502,12 +505,18 @@ impl Database {
             if handles
                 .get(&key)
                 .is_some_and(|handle| Arc::strong_count(handle) > 1)
+                || hybrid.pinned(index_id.as_str(), record.descriptor.generation.0)
+                || frozen
+                    .get(&key)
+                    .is_some_and(|handle| handle.strong_count() > 0)
             {
                 leased.push(record.descriptor.generation.0);
             } else {
                 eligible.push(record.descriptor.generation);
             }
         }
+        drop(hybrid);
+        drop(frozen);
         drop(handles);
         let commit_seq = next_sequence(&state)?;
         drop(state);
@@ -1038,6 +1047,7 @@ impl Database {
     }
 
     pub(super) fn synchronize_indexes_after_commit(&self, state: &State, seq: u64) -> Result<()> {
+        claim_fields::directory::warm(self, state);
         if let Err(error) = query::ordered_identity::synchronize(
             self.ordered_identities.as_ref(),
             &self.config.ordered_identity_provider,
@@ -1281,6 +1291,11 @@ pub(in crate::engine) fn build_index_registry(
         .register(Arc::new(DeterministicLayeredGraph::new(
             ProviderId::parse("builtin.vector.graph").map_err(index_error)?,
         )))
+        .map_err(index_error)?;
+    vector_algorithms
+        .register(Arc::new(
+            DeterministicLayeredGraph::stratified().map_err(index_error)?,
+        ))
         .map_err(index_error)?;
     let vector_quantizers = VectorQuantizerRegistry::default();
     for quantizer in [
@@ -1868,13 +1883,7 @@ pub(super) fn build_shadow_index(
         | "claim-fulltext"
         | "claim-vector"
         | "claim-graph"
-        | "claim-graph-analytics" => state
-            .knowledge
-            .claims
-            .values()
-            .filter(|claim| matches!(claim.status, ClaimStatus::Verified | ClaimStatus::Contested))
-            .map(|claim| claim_index_delta(claim, state.commit_seq, DeltaOperation::Upsert))
-            .collect::<Result<Vec<_>>>()?,
+        | "claim-graph-analytics" => build_projection::claim_deltas(state, &descriptor)?,
         "resource-current" => state
             .resource
             .resources
@@ -2353,14 +2362,14 @@ pub(super) fn claim_index_delta(
     })
 }
 
-fn claim_vector_presence_at(state: &State, claim_id: &str, snapshot: u64) -> bool {
-    state.knowledge.claim_versions.iter().rev().any(|claim| {
-        claim.id == claim_id
-            && claim.system_from <= snapshot
-            && claim.system_to.is_none_or(|end| snapshot < end)
-            && matches!(claim.status, ClaimStatus::Verified | ClaimStatus::Contested)
-            && !claim.embedding.is_empty()
-    })
+fn claim_vector_presence_at(state: &State, claim: &Claim, snapshot: u64) -> Result<bool> {
+    let previous = state
+        .knowledge
+        .claim_version_at(&claim.tenant_id, &claim.id, snapshot)?;
+    Ok(previous.is_some_and(|row| {
+        matches!(row.status, ClaimStatus::Verified | ClaimStatus::Contested)
+            && !row.embedding.is_empty()
+    }))
 }
 
 pub(super) fn noop_index_delta(seq: u64) -> Result<IndexDelta> {

@@ -279,3 +279,40 @@ fn distinct_chinese_bm25_build_publishes_and_reopens_under_udkp_quotas() {
         }
     }
 }
+
+#[test]
+fn live_hybrid_growth_preserves_exact_claim_seeks_after_bm25_activation() {
+    use super::query_tests::{query_request, resource_request};
+    let dir = tempfile::tempdir().unwrap();
+    let db = Database::open(DatabaseConfig::new(dir.path())).unwrap();
+    build_and_activate_bm25(&db, "growth");
+    let mut q = query_request(
+        "MATCH (c:Claim) WHERE c.subject = 'entity:provider-memory-a' AND c.status = 'verified' RETURN c LIMIT 2",
+        0,
+    );
+    q.max_scan_rows = 8;
+    for i in 0..257 {
+        let mut row = input();
+        if i != 0 {
+            row.subject = format!("urn:noise:{i}");
+        }
+        db.ingest("t", &format!("claim-{i}"), row).unwrap();
+        db.upsert_resource(
+            "t",
+            &format!("res-{i}"),
+            &resource_request(i, Default::default()),
+        )
+        .unwrap();
+        if matches!(i, 111 | 112 | 224 | 256) {
+            let metrics = db.metrics().unwrap();
+            assert_eq!(metrics.index_provider_memory_contract_violations, 0);
+            let result = db.query("t", &q).unwrap();
+            assert_eq!(result.rows.len(), 1);
+            assert_eq!(result.plan.scanned_rows, Some(1));
+            assert_eq!(
+                result.plan.index_watermarks["claim-scalar"],
+                metrics.commit_seq
+            );
+        }
+    }
+}

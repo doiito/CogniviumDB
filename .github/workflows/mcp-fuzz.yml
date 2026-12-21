@@ -23,12 +23,13 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-native-gcc
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.98.1
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: nightly-2026-09-03
+          toolchain: nightly-2026-09-04
           components: rustfmt,clippy
       - name: Prove native runner architecture
         env:
@@ -37,11 +38,11 @@ jobs:
       - name: Install pinned fuzz runner
         run: cargo install cargo-fuzz --version 0.13.2 --locked --root target/fuzz-tools
       - name: Fetch locked fuzz dependencies
-        run: cargo +nightly-2026-09-03 fetch --locked --manifest-path fuzz/Cargo.toml
+        run: cargo +nightly-2026-09-04 fetch --locked --manifest-path fuzz/Cargo.toml
       - name: Verify fuzz harness quality
         run: |
-          cargo +nightly-2026-09-03 fmt --manifest-path fuzz/Cargo.toml -- --check
-          cargo +nightly-2026-09-03 clippy --locked --manifest-path fuzz/Cargo.toml --all-targets -- -D warnings
+          cargo +nightly-2026-09-04 fmt --manifest-path fuzz/Cargo.toml -- --check
+          cargo +nightly-2026-09-04 clippy --locked --manifest-path fuzz/Cargo.toml --all-targets -- -D warnings
       - name: Run bounded ASan coverage campaign
         env:
           COGNIVIUM_MCP_FUZZ_ROOT: ${{ runner.temp }}/cognivium-mcp-fuzz
@@ -49,7 +50,7 @@ jobs:
           COGNIVIUM_MCP_FUZZ_RUNS: '10000000'
           COGNIVIUM_MCP_FUZZ_SEED: '20260930'
           COGNIVIUM_MCP_FUZZ_DETECT_LEAKS: '1'
-          COGNIVIUM_MCP_FUZZ_TOOLCHAIN: nightly-2026-09-03
+          COGNIVIUM_MCP_FUZZ_TOOLCHAIN: nightly-2026-09-04
         run: ./scripts/test-mcp-server-fuzz.sh
       - name: Upload successful fuzz evidence
         uses: actions/upload-artifact@v4

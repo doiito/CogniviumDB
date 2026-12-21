@@ -15,7 +15,7 @@ pub mod tree_cleanup;
 use cognivium_common::{Digest, MemoryUsage, Result, SharedMemoryBudget, StableError};
 use serde::Serialize;
 
-pub use capacity::{DeviceCapacityPermit, DeviceCapacitySnapshot};
+pub use capacity::{DeviceCapacityPermit, DeviceCapacityPressure, DeviceCapacitySnapshot};
 pub use config::{
     DEFAULT_IO_DEADLINE_SLACK_MILLIS, DEFAULT_MEMORY_CONSOLIDATION_MEMORY_HARD_BYTES,
     DEFAULT_ORDERED_IDENTITY_MEMORY_HARD_BYTES, DEFAULT_QUERY_RESULT_MEMORY_HARD_BYTES,

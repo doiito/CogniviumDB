@@ -175,7 +175,6 @@ fn finish_encoded_segment<S: Read + Write + Seek>(
     sink.flush().map_err(io_error)?;
 
     sink.seek(SeekFrom::Start(region_start)).map_err(io_error)?;
-    let mut content_hasher = blake3::Hasher::new();
     let mut file_hasher = blake3::Hasher::new();
     let mut file_crc = cognivium_common::checksum::Hasher::new();
     let mut remaining = footer_offset;
@@ -184,7 +183,6 @@ fn finish_encoded_segment<S: Read + Write + Seek>(
         let requested = buffer.len().min(remaining);
         sink.read_exact(&mut buffer[..requested])
             .map_err(io_error)?;
-        content_hasher.update(&buffer[..requested]);
         file_hasher.update(&buffer[..requested]);
         file_crc.update(&buffer[..requested]);
         remaining -= requested;
@@ -194,7 +192,7 @@ fn finish_encoded_segment<S: Read + Write + Seek>(
     footer[..8].copy_from_slice(FOOTER_MAGIC);
     put_u64(&mut footer, 8, to_u64(directory_offset)?);
     put_u64(&mut footer, 16, to_u64(total_length)?);
-    footer[24..56].copy_from_slice(content_hasher.finalize().as_bytes());
+    footer[24..56].copy_from_slice(file_hasher.finalize().as_bytes());
     let footer_crc = cognivium_common::checksum::hash(&footer[..56]);
     put_u32(&mut footer, 56, footer_crc);
     sink.write_all(&footer).map_err(io_error)?;
@@ -424,10 +422,8 @@ pub(crate) fn parse_source(
     let mut expected_offset = HEADER_LEN;
     let mut expected_first_row = 0usize;
     let mut previous_last = crate::parse_memory::PreviousKey::default();
-    let mut content_hasher = blake3::Hasher::new();
     let mut file_hasher = blake3::Hasher::new();
     let mut file_crc = cognivium_common::checksum::Hasher::new();
-    content_hasher.update(&header);
     file_hasher.update(&header);
     file_crc.update(&header);
     for index in 0..group_count {
@@ -454,7 +450,6 @@ pub(crate) fn parse_source(
             return Err(corrupt("row group is truncated"));
         }
         let block = read_region(source, &region, offset, length, memory)?;
-        content_hasher.update(&block);
         file_hasher.update(&block);
         file_crc.update(&block);
         if read_u32_at(&block, length - 4)? != declared_crc
@@ -511,10 +506,9 @@ pub(crate) fn parse_source(
     if expected_offset != directory_offset || expected_first_row != row_count {
         return Err(corrupt("row groups do not cover the declared segment"));
     }
-    content_hasher.update(&directory);
     file_hasher.update(&directory);
     file_crc.update(&directory);
-    if content_hasher.finalize().as_bytes() != &content_digest {
+    if file_hasher.finalize().as_bytes() != &content_digest {
         return Err(corrupt("segment strong digest is invalid"));
     }
     file_hasher.update(&footer);

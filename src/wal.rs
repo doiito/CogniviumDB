@@ -226,6 +226,9 @@ impl Wal {
         self.inner.recovery_memory()
     }
 
+    pub(crate) fn durable_head(&self) -> u64 {
+        self.inner.head()
+    }
     pub fn snapshot(&self) -> WalSnapshot {
         WalSnapshot {
             publication: self.health().status(),

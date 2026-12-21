@@ -22,6 +22,7 @@ import {
   INGEST,
   QUERY,
   QUERY_PAGE,
+  QUERY_SQL,
   REAP_EXPIRED_MEMORIES,
   RECORD_MEMORY_FEEDBACK,
   RECORD_REVIEWED_MEMORY_FEEDBACK,
@@ -380,6 +381,10 @@ export class Client {
 
   query(request: JsonObject, options: CallOptions = {}): Promise<JsonValue> {
     return this.#json(QUERY, request, call(options));
+  }
+
+  querySql(request: JsonObject, options: CallOptions = {}): Promise<JsonValue> {
+    return this.#json(QUERY_SQL, request, call(options));
   }
 
   queryPage(request: JsonObject, options: CallOptions = {}): Promise<JsonValue> {

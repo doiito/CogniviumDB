@@ -178,6 +178,34 @@ fn observe(snapshot: LocalAuthoritySnapshot) -> (LocalAuthoritySnapshot, Arc<Pro
 }
 
 #[test]
+fn batch_key_reuse_still_checks_physical_and_logical_identity_and_version() {
+    let root = tempfile::tempdir().unwrap();
+    let db = Database::open(test_config::bounded_database_fixture(root.path())).unwrap();
+    seed(&db, 1);
+    let reader = snapshot(&db, 2);
+    let id = Kind::Resource.id();
+    let key = object_key::<ResourceObject>("tenant-a", id);
+    let mut row = reader.objects.get_row(&key).unwrap().unwrap();
+    let decode = |r: &SnapshotRow, tenant: &str, id: &str| {
+        reader.decode_keyed::<ResourceObject>(
+            r,
+            tenant,
+            id,
+            &object_key::<ResourceObject>(tenant, id),
+        )
+    };
+    assert_eq!(decode(&row, "tenant-a", id).unwrap().id, id);
+    row.resource_id = object_key::<ResourceObject>("tenant-b", id);
+    assert!(decode(&row, "tenant-a", id).is_err());
+    assert!(decode(&row, "tenant-b", id).is_err());
+    row.resource_id = object_key::<ResourceObject>("tenant-a", "other");
+    assert!(decode(&row, "tenant-a", "other").is_err());
+    row.resource_id = key;
+    row.commit_seq = CommitSeq(2);
+    assert!(decode(&row, "tenant-a", id).is_err());
+}
+
+#[test]
 fn current_resource_and_memory_zero_io_do_not_enter_real_provider() {
     let root = tempfile::tempdir().unwrap();
     let db = Database::open(test_config::bounded_database_fixture(root.path())).unwrap();

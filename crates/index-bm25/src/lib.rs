@@ -102,11 +102,12 @@ impl Bm25Index {
         &self,
         tenant: &str,
         terms: &[String],
-        mode: FullTextMode,
-        limit: usize,
+        mode_limit: (FullTextMode, usize),
+        eligibility: Option<&mut dyn cognivium_index_api::CandidateEligibility>,
         snapshot: CommitSeq,
         budget: &mut ResourceBudget,
     ) -> Result<CandidateSet> {
+        let (mode, limit) = mode_limit;
         let watermark = self.watermark();
         if snapshot != watermark.delta_seq {
             return Err(StableError::new(
@@ -159,9 +160,9 @@ impl Bm25Index {
         let candidate_keys = candidate_keys(&postings_by_term, mode);
         budget.consume_candidates(candidate_keys.len())?;
         let mut ranked = Vec::new();
-        for key in candidate_keys {
+        let mut score_candidate = |key: DocumentKey, id: Option<ResourceId>| -> Result<()> {
             if mode == FullTextMode::Phrase && !matches_phrase(&key, &postings_by_term) {
-                continue;
+                return Ok(());
             }
             let document_length = live_document_length(&self.base, &overlay, tenant, &key.id)
                 .ok_or_else(|| StableError::new("INDEX_CORRUPT", "candidate document is missing"))?
@@ -189,7 +190,39 @@ impl Bm25Index {
                     "BM25 produced a non-finite score",
                 ));
             }
-            ranked.push((resource_id(&key.id)?, score));
+            let id = match id {
+                Some(id) => id,
+                None => resource_id(&key.id)?,
+            };
+            ranked.push((id, score));
+            Ok(())
+        };
+        if let Some(filter) = eligibility {
+            let tenant_id = cognivium_types::TenantId::parse(tenant)?;
+            let candidates = candidate_keys.into_iter().map(|key| {
+                Ok((
+                    std::borrow::Cow::Owned(ResourceId::parse(key.id.clone())?),
+                    key,
+                ))
+            });
+            cognivium_index_api::visit_filtered(
+                &tenant_id,
+                candidates,
+                usize::MAX,
+                filter,
+                budget,
+                |id, key, allowed, _| {
+                    if allowed {
+                        score_candidate(key, Some(id.into_owned()))?;
+                    }
+                    Ok(())
+                },
+            )?;
+        } else {
+            for key in candidate_keys {
+                budget.check_deadline()?;
+                score_candidate(key, None)?;
+            }
         }
         sort_ranked(&mut ranked);
         ranked.truncate(limit);
@@ -220,10 +253,45 @@ impl Index for Bm25Index {
                 mode,
                 limit,
                 snapshot,
-            } => self.search_full_text(tenant.as_str(), terms, *mode, *limit, *snapshot, budget),
+            } => self.search_full_text(
+                tenant.as_str(),
+                terms,
+                (*mode, *limit),
+                None,
+                *snapshot,
+                budget,
+            ),
             _ => Err(StableError::new(
                 "UNSUPPORTED_CAPABILITY",
                 "BM25 provider only supports full-text queries",
+            )),
+        }
+    }
+
+    fn search_filtered(
+        &self,
+        query: &IndexQuery,
+        eligibility: &mut dyn cognivium_index_api::CandidateEligibility,
+        budget: &mut ResourceBudget,
+    ) -> Result<CandidateSet> {
+        match query {
+            IndexQuery::FullText {
+                tenant,
+                terms,
+                mode,
+                limit,
+                snapshot,
+            } => self.search_full_text(
+                tenant.as_str(),
+                terms,
+                (*mode, *limit),
+                Some(eligibility),
+                *snapshot,
+                budget,
+            ),
+            _ => Err(StableError::new(
+                "UNSUPPORTED_CAPABILITY",
+                "full-text query required",
             )),
         }
     }

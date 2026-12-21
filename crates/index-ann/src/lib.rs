@@ -95,6 +95,7 @@ impl AnnIndex {
         query: &[f32],
         limit: usize,
         snapshot: CommitSeq,
+        mut eligibility: Option<&mut dyn cognivium_index_api::CandidateEligibility>,
         budget: &mut ResourceBudget,
     ) -> Result<CandidateSet> {
         if snapshot != self.watermark().delta_seq {
@@ -116,13 +117,24 @@ impl AnnIndex {
                 .min(u32::MAX as usize),
         )
         .unwrap_or(u32::MAX);
-        let base_candidates = self.graph.search(
-            tenant,
-            &query,
-            self.config.max_visits,
-            candidate_limit,
-            budget,
-        )?;
+        let base_candidates = if let Some(filter) = eligibility.as_deref_mut() {
+            self.graph.search_filtered(
+                tenant,
+                &query,
+                self.config.max_visits,
+                candidate_limit,
+                filter,
+                budget,
+            )?
+        } else {
+            self.graph.search(
+                tenant,
+                &query,
+                self.config.max_visits,
+                candidate_limit,
+                budget,
+            )?
+        };
         let overlay = self.overlay()?;
         let mut candidates = BTreeSet::new();
         for id in base_candidates {
@@ -134,10 +146,28 @@ impl AnnIndex {
                 candidates.insert(key);
             }
         }
-        for (key, record) in &overlay.changes {
-            if key.tenant == tenant.as_str() && record.is_some() {
-                candidates.insert(key.clone());
-            }
+        let changes = overlay.changes.iter().filter_map(|(key, record)| {
+            (key.tenant == tenant.as_str() && record.is_some()).then_some(key)
+        });
+        if let Some(filter) = eligibility {
+            let rows = changes.map(|key| Ok((std::borrow::Cow::Owned(resource_id(&key.id)?), key)));
+            cognivium_index_api::visit_filtered(
+                tenant,
+                rows,
+                usize::MAX,
+                filter,
+                budget,
+                |_, key, accepted, budget| {
+                    if accepted {
+                        candidates.insert(key.clone());
+                    } else {
+                        budget.consume_candidates(1)?;
+                    }
+                    Ok(())
+                },
+            )?;
+        } else {
+            candidates.extend(changes.cloned());
         }
         budget.consume_candidates(candidates.len())?;
         let vector_bytes = candidates
@@ -203,10 +233,30 @@ impl Index for AnnIndex {
                 vector,
                 limit,
                 snapshot,
-            } => self.search_vector(tenant, vector, *limit, *snapshot, budget),
+            } => self.search_vector(tenant, vector, *limit, *snapshot, None, budget),
             _ => Err(StableError::new(
                 "UNSUPPORTED_CAPABILITY",
                 "ANN provider only supports vector queries",
+            )),
+        }
+    }
+
+    fn search_filtered(
+        &self,
+        query: &IndexQuery,
+        eligibility: &mut dyn cognivium_index_api::CandidateEligibility,
+        budget: &mut ResourceBudget,
+    ) -> Result<CandidateSet> {
+        match query {
+            IndexQuery::VectorKnn {
+                tenant,
+                vector,
+                limit,
+                snapshot,
+            } => self.search_vector(tenant, vector, *limit, *snapshot, Some(eligibility), budget),
+            _ => Err(StableError::new(
+                "UNSUPPORTED_CAPABILITY",
+                "vector query required",
             )),
         }
     }
@@ -449,6 +499,7 @@ impl IndexBuilder for Builder {
         let spec = self.config.spec();
         let points = vector_points(&self.vectors)?;
         let graph_bytes = self.algorithm.build(&spec, &points)?;
+        drop(points);
         let graph = self.algorithm.open(&spec, &graph_bytes)?;
         let recall = recall_report(&self.config, graph.as_ref(), &self.vectors)?;
         if recall.recall_at_k < self.config.min_recall {
@@ -937,6 +988,9 @@ mod tests {
     fn setup(config: &[u8]) -> (AnnIndexProvider, IndexDescriptor, Vec<u8>) {
         let algorithms = Arc::new(VectorAlgorithmRegistry::default());
         algorithms
+            .register(Arc::new(DeterministicLayeredGraph::stratified().unwrap()))
+            .unwrap();
+        algorithms
             .register(Arc::new(DeterministicLayeredGraph::new(
                 ProviderId::parse("builtin.vector.graph").unwrap(),
             )))
@@ -1274,8 +1328,75 @@ mod tests {
     }
 
     #[test]
-    fn artifact_round_trip_is_deterministic_and_query_equivalent() {
+    fn hundred_thousand_known_graph_keys_fit_default_index_budget() {
+        let (provider, descriptor, config) = setup(br#"{"dimension":64}"#);
+        let deltas: Vec<_> = (0..100_000)
+            .map(|i| {
+                delta(
+                    1,
+                    "tenant-a",
+                    &format!("claim-{i:032x}"),
+                    Some(vec![1.; 64]),
+                )
+            })
+            .collect();
+        let estimate = provider
+            .build_memory(&descriptor, &config, &deltas)
+            .unwrap();
+        eprintln!(
+            "ANN_KEYS count={} peak={} retained={}",
+            deltas.len(),
+            estimate.peak_bytes,
+            estimate.retained_bytes
+        );
+        assert!(estimate.peak_bytes < 2 * 1024 * 1024 * 1024);
+    }
+
+    #[test]
+    fn keyed_plan_covers_replaced_and_deleted_vectors_across_tenants() {
         let (provider, descriptor, config) = setup(CONFIG);
+        let mut values = fixture();
+        let both = provider
+            .build_memory(&descriptor, &config, &values)
+            .unwrap();
+        let mut deletion = delta(2, "tenant-b", "point-01", None);
+        deletion.operation = DeltaOperation::Delete;
+        values.extend([
+            delta(2, "tenant-a", "point-01", Some(vec![0.0, 1.0])),
+            deletion,
+            delta(3, "tenant-a", "point-02", None),
+        ]);
+        let plan = provider
+            .build_memory(&descriptor, &config, &values)
+            .unwrap();
+        assert!(plan.retained_bytes > both.retained_bytes);
+        let output = build(&provider, descriptor, &config, &values);
+        let actual = output.index.resident_memory_bytes().unwrap();
+        assert!(actual <= plan.retained_bytes);
+        let files = cognivium_index_api::memory::artifact_file_map_memory_bytes(
+            output
+                .artifact_files
+                .iter()
+                .map(|(name, bytes)| (name.len(), bytes.capacity())),
+        )
+        .unwrap();
+        assert!(actual + files <= plan.peak_bytes);
+    }
+
+    #[test]
+    fn artifact_round_trip_is_deterministic_and_query_equivalent() {
+        check_artifact_round_trip(CONFIG);
+    }
+
+    #[test]
+    fn stratified_round_trip_verifies_recall_and_preserves_rankings() {
+        check_artifact_round_trip(
+            br#"{"algorithm_id":"builtin.vector.graph.stratified","dimension":2}"#,
+        );
+    }
+
+    fn check_artifact_round_trip(requested: &[u8]) {
+        let (provider, descriptor, config) = setup(requested);
         let values = fixture();
         let build_plan = provider
             .build_memory(&descriptor, &config, &values)

@@ -9,6 +9,8 @@ use cognivium_common::{
     Deadline, MemoryReservation, ResourceBudget, SharedMemoryBudget, SharedResourceBudget,
 };
 
+mod claims;
+mod ranking_memory;
 mod source;
 #[cfg(test)]
 pub(super) mod source_probe;
@@ -63,22 +65,17 @@ impl RetrievalAuthority<'_> {
             work,
         };
         let valid_time = request.valid_time.unwrap_or_else(now_millis);
-        let mut claims = AdmittedSources::new(self.memory)?;
-        #[cfg(test)]
-        before_reads();
-        self.probe("before_claims");
-        self.authority.visit_retrieval_claims(
+        let mut source = claims::Sources {
+            claims: AdmittedSources::new(self.memory)?,
+            ranking: ranking_memory::RankingMemory::new(self.memory, request.max_candidates)?,
+            reader: self,
             tenant,
             valid_time,
-            &options,
-            self.memory,
-            &mut |claim, owner| {
-                claims.push(claim, owner)?;
-                Ok(true)
-            },
-        )?;
-        self.probe("claims_complete");
-        let visible = claims.values().collect::<Vec<_>>();
+            options: &options,
+            limit: request.max_candidates,
+        };
+        #[cfg(test)]
+        before_reads();
         let mut contradiction_memory = Vec::new();
         let mut load_conflicts = |ids: &HashSet<&str>, maximum: usize| {
             if ids.is_empty() {
@@ -150,7 +147,7 @@ impl RetrievalAuthority<'_> {
         frozen.valid_time = Some(valid_time);
         let mut result = retrieval::retrieve_visible(
             self.head,
-            &visible,
+            &mut source,
             self.indexes,
             self.sparse,
             tenant,
@@ -170,15 +167,22 @@ impl RetrievalAuthority<'_> {
             .map(|fact| (fact.claim.id.as_str(), fact.claim.system_from))
             .collect::<Vec<_>>();
         selected.sort_unstable();
-        drop(visible);
-        claims.release_to(
-            |claim| {
-                selected
-                    .binary_search(&(claim.id.as_str(), claim.system_from))
-                    .is_ok()
-            },
+        let claims::Sources {
+            claims, ranking, ..
+        } = source;
+        let is_selected = |(claim, _): &(crate::model::Claim, usize)| {
+            selected
+                .binary_search(&(claim.id.as_str(), claim.system_from))
+                .is_ok()
+        };
+        ranking.transfer(
+            claims
+                .values()
+                .filter(|row| is_selected(row))
+                .map(|row| row.1),
             &mut result_owner,
         )?;
+        claims.release_to(is_selected, &mut result_owner)?;
         for mut owner in contradiction_memory.into_iter().chain(evidence_memory) {
             result_owner.absorb_from(&mut owner).map_err(memory_error)?;
         }

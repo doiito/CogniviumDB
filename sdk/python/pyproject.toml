@@ -51,6 +51,8 @@ ignore_missing_imports = true
 module = [
   "cognivium.query.v1.query_pb2",
   "cognivium.query.v1.query_pb2_grpc",
+  "cognivium.query.v1.sql_pb2",
+  "cognivium.query.v1.sql_pb2_grpc",
 ]
 follow_imports = "skip"
 ignore_errors = true
@@ -62,6 +64,9 @@ extend-exclude = [
   "src/cognivium/query/v1/query_pb2.py",
   "src/cognivium/query/v1/query_pb2.pyi",
   "src/cognivium/query/v1/query_pb2_grpc.py",
+  "src/cognivium/query/v1/sql_pb2.py",
+  "src/cognivium/query/v1/sql_pb2.pyi",
+  "src/cognivium/query/v1/sql_pb2_grpc.py",
 ]
 
 [tool.ruff.lint]

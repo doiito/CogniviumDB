@@ -10,6 +10,42 @@ pub(super) struct PreparedSourceOpen {
 }
 
 impl SegmentReader {
+    /// Full V3 verification for a freshly written, embedded segment. The observer
+    /// receives bytes in file order. Discard its state if the open fails.
+    #[doc(hidden)]
+    pub fn open_v3_observed(
+        source: Arc<dyn ByteSource>,
+        region: Range<u64>,
+        limits: ColumnarLimits,
+        cache: RowGroupCachePool,
+        codecs: Arc<ColumnCodecRegistry>,
+        observe: &mut dyn FnMut(&[u8]),
+    ) -> Result<Self> {
+        validate_source_region(source.as_ref(), &region).map_err(columnar_source_error)?;
+        let memory = cache.read_memory();
+        let parsed = crate::read_scope::with_read_scope(source.as_ref(), memory, |view| {
+            format_v3::parse_source_observed(
+                view,
+                region.clone(),
+                &limits,
+                &codecs,
+                memory,
+                observe,
+            )
+        })?;
+        Self::from_parsed(
+            source,
+            region,
+            limits,
+            cache,
+            codecs,
+            parsed,
+            3,
+            SegmentIntegrityState::FullyVerified,
+            format_v3::DeferredParseUsage::default(),
+        )
+    }
+
     pub(super) fn prepare_source_open(
         source: &dyn ByteSource,
         region: &Range<u64>,

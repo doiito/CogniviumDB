@@ -1,0 +1,38 @@
+{
+  "http": {
+    "method": "POST",
+    "path": "/v1/query/sql"
+  },
+  "rpc": "/cognivium.query.v1.SqlService/Execute",
+  "request": {
+    "sql": "SELECT subject, valid_to, confidence FROM claims WHERE subject='知识库' ORDER BY confidence LIMIT 2",
+    "valid_time": 1000,
+    "snapshot_seq": 37,
+    "max_scan_rows": 128,
+    "max_rows": 2,
+    "deadline_ms": 1000
+  },
+  "response": {
+    "snapshot_seq": 37,
+    "valid_time": 1000,
+    "columns": [
+      "subject",
+      "valid_to",
+      "confidence"
+    ],
+    "rows": [
+      [
+        "知识库",
+        null,
+        0.9375
+      ],
+      [
+        "知识库",
+        null,
+        0.9375
+      ]
+    ]
+  },
+  "request_proto_hex": "0ac8017b2273716c223a2253454c454354207375626a6563742c2076616c69645f746f2c20636f6e666964656e63652046524f4d20636c61696d73205748455245207375626a6563743d27e79fa5e8af86e5ba9327204f5244455220425920636f6e666964656e6365204c494d49542032222c2276616c69645f74696d65223a313030302c22736e617073686f745f736571223a33372c226d61785f7363616e5f726f7773223a3132382c226d61785f726f7773223a322c22646561646c696e655f6d73223a313030307d",
+  "response_proto_hex": "0a90017b22736e617073686f745f736571223a33372c2276616c69645f74696d65223a313030302c22636f6c756d6e73223a5b227375626a656374222c2276616c69645f746f222c22636f6e666964656e6365225d2c22726f7773223a5b5b22e79fa5e8af86e5ba93222c6e756c6c2c302e393337355d2c5b22e79fa5e8af86e5ba93222c6e756c6c2c302e393337355d5d7d"
+}

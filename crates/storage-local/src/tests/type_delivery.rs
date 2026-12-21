@@ -139,8 +139,13 @@ fn unique_base_and_merged_versions_keep_old_rows_and_type_boundaries() {
     let dir = tempfile::tempdir().unwrap();
     let storage = LocalStorage::open(dir.path()).unwrap();
     populate(&storage);
+    let delta = storage.snapshot(CommitSeq(1)).unwrap();
+    assert!(delta.definitely_excludes_type("other"));
+    assert!(!delta.definitely_excludes_type(KIND));
     storage.checkpoint(CommitSeq(1)).unwrap();
     let old = storage.snapshot(CommitSeq(1)).unwrap();
+    assert!(old.definitely_excludes_type("other"));
+    assert!(!old.definitely_excludes_type(KIND));
     check_delivery(old.as_ref());
     publish(
         &storage,
@@ -153,6 +158,9 @@ fn unique_base_and_merged_versions_keep_old_rows_and_type_boundaries() {
     publish(&storage, 3, &key(1), KIND, MutationOperation::Delete, b"");
     publish(&storage, 4, &key(2), KIND, MutationOperation::Put, b"");
     let current = storage.snapshot(CommitSeq(4)).unwrap();
+    assert!(old.definitely_excludes_type("other"));
+    assert!(!current.definitely_excludes_type("other"));
+    assert!(!current.definitely_excludes_type(KIND));
     let mut sizes = Vec::new();
     current
         .scan_type_batches(KIND, 10, &mut |batch| {

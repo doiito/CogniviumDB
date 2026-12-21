@@ -1,0 +1,17 @@
+[package]
+name = "cognivium-sql-datafusion"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98.1"
+license = "Apache-2.0"
+
+[dependencies]
+async-trait = "0.1.92"
+arrow-array = "=60.2.0"
+arrow-schema = "=60.2.0"
+datafusion = { version = "=56.0.0", default-features = false, features = ["sql", "recursive_protection"] }
+futures = "0.3.34"
+tokio = { version = "1.53.1", features = ["macros", "rt", "time"] }
+
+[lints]
+workspace = true

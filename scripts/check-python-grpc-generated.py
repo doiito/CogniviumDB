@@ -32,7 +32,11 @@ def main() -> None:
 
     relative = Path("cognivium/query/v1/query.proto")
     committed = root / "sdk/python/src/cognivium/query/v1"
-    names = ("query_pb2.py", "query_pb2.pyi", "query_pb2_grpc.py")
+    names = [
+        f"{service}_pb2{suffix}"
+        for service in ("query", "sql")
+        for suffix in (".py", ".pyi", "_grpc.py")
+    ]
     with tempfile.TemporaryDirectory(prefix="cognivium-python-grpc-") as temporary:
         output = Path(temporary)
         subprocess.run(
@@ -46,6 +50,7 @@ def main() -> None:
                 f"--pyi_out={output}",
                 f"--grpc_python_out={output}",
                 str(root / "proto" / relative),
+                str(root / "proto" / relative.with_name("sql.proto")),
             ],
             check=True,
         )

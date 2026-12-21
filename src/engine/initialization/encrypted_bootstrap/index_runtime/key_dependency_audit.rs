@@ -332,6 +332,18 @@ fn allowed_replication_key_ids(root: &super::super::EncryptedBootstrapRoot) -> R
     Ok(allowed)
 }
 
+fn audit_artifact_error(error: cognivium_common::StableError, deadline: Deadline) -> Error {
+    // A tighter device wait can expire while the audit still has time left.
+    if matches!(
+        error.code.as_str(),
+        "IO_ADMISSION_TIMEOUT" | "IO_OPERATION_DEADLINE"
+    ) && deadline.check().is_err()
+    {
+        return Error::DeadlineExceeded;
+    }
+    super::super::encrypted_index_artifact_error(error)
+}
+
 fn summarize_key_dependencies(
     captured: &CapturedLocalDependencies,
     store: &cognivium_index_artifact_local::EncryptedLocalArtifactStore,
@@ -350,7 +362,7 @@ fn summarize_key_dependencies(
                 work,
                 |body, digest| binding.validate(body, digest),
             )
-            .map_err(super::super::encrypted_index_artifact_error)?;
+            .map_err(|error| audit_artifact_error(error, work.deadline()))?;
         let (generations, files) = match binding.kind {
             artifact_inputs::Kind::Index => (
                 &mut index_historical_generations,
@@ -506,6 +518,32 @@ fn allocation_failed(owner: &str) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn audit_distinguishes_device_wait_from_request_expiry_and_corruption() {
+        let expired = Deadline::after(Duration::ZERO);
+        for code in ["IO_ADMISSION_TIMEOUT", "IO_OPERATION_DEADLINE"] {
+            let error = cognivium_common::StableError {
+                code: code.into(),
+                message: "I/O timed out".into(),
+                retryable: true,
+            };
+            assert!(matches!(
+                audit_artifact_error(error.clone(), Deadline::unbounded()),
+                Error::Backpressure { code: actual, .. } if actual == code
+            ));
+            assert!(matches!(
+                audit_artifact_error(error, expired),
+                Error::DeadlineExceeded
+            ));
+        }
+        let corruption =
+            cognivium_common::StableError::new("ARTIFACT_CORRUPT", "invalid inventory");
+        assert!(matches!(
+            audit_artifact_error(corruption, expired),
+            Error::Corruption { .. }
+        ));
+    }
 
     fn captured() -> CapturedLocalDependencies {
         CapturedLocalDependencies {

@@ -1545,6 +1545,7 @@ impl Database {
                 projection_rows: projection_rows_admission,
                 memory_state: memory_state_admission,
                 resource_catalog: resource_catalog_admission,
+                batch_admissions: None,
                 consolidation_prevalidated: false,
             },
         ) {
@@ -1670,7 +1671,8 @@ pub(super) fn validate_integration_identity(tenant: &str, idempotency_key: &str)
             "tenant and idempotency key are required; key max is 512 bytes".into(),
         ));
     }
-    if idempotency_key.starts_with(memory_ttl::internal_ttl_idempotency_prefix())
+    if knowledge_batch::reserved_key(idempotency_key)
+        || idempotency_key.starts_with(memory_ttl::internal_ttl_idempotency_prefix())
         || idempotency_key.starts_with(artifact_retention::internal_retention_idempotency_prefix())
     {
         return Err(Error::InvalidInput(

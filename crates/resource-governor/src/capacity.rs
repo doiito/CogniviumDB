@@ -3,6 +3,18 @@ use std::sync::{Arc, Mutex};
 use cognivium_common::{Result, StableError};
 use serde::Serialize;
 
+/// Outcome of the most recent capacity admission, independent of later releases.
+#[derive(Debug, Clone, Copy, Default, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DeviceCapacityPressure {
+    #[default]
+    Unknown,
+    Normal,
+    /// Admitted, but the same observation cannot cover another equal request.
+    Low,
+    Rejected,
+}
+
 #[derive(Debug, Clone, Copy, Default, Serialize, PartialEq, Eq)]
 pub struct DeviceCapacitySnapshot {
     pub reserved_bytes: u64,
@@ -13,6 +25,11 @@ pub struct DeviceCapacitySnapshot {
     pub last_available_bytes: u64,
     pub last_required_bytes: u64,
     pub last_emergency_reserve_bytes: u64,
+    /// Headroom after all permits, this request and its emergency reserve.
+    /// None before the first sample or if the last admission failed.
+    pub last_headroom_bytes: Option<u64>,
+    pub last_pressure: DeviceCapacityPressure,
+    pub low_headroom_admissions: u64,
 }
 
 #[derive(Debug, Default)]
@@ -46,7 +63,11 @@ impl DeviceCapacityGovernor {
             .reserved_bytes
             .checked_add(requested_bytes)
             .and_then(|bytes| bytes.checked_add(emergency_reserve_bytes));
-        if required_free.is_none_or(|required| required > available_bytes) {
+        let Some(headroom) =
+            required_free.and_then(|required| available_bytes.checked_sub(required))
+        else {
+            state.snapshot.last_pressure = DeviceCapacityPressure::Rejected;
+            state.snapshot.last_headroom_bytes = None;
             state.snapshot.rejections = state.snapshot.rejections.saturating_add(1);
             return Err(retryable(
                 "DEVICE_CAPACITY",
@@ -55,7 +76,15 @@ impl DeviceCapacityGovernor {
                     state.snapshot.reserved_bytes
                 ),
             ));
-        }
+        };
+        state.snapshot.last_headroom_bytes = Some(headroom);
+        state.snapshot.last_pressure = if headroom < requested_bytes {
+            state.snapshot.low_headroom_admissions =
+                state.snapshot.low_headroom_admissions.saturating_add(1);
+            DeviceCapacityPressure::Low
+        } else {
+            DeviceCapacityPressure::Normal
+        };
         state.snapshot.reserved_bytes = state
             .snapshot
             .reserved_bytes
@@ -135,6 +164,57 @@ mod tests {
     use super::*;
 
     #[test]
+    fn warning_uses_concurrent_reservations_and_the_same_sample_as_admission() {
+        use DeviceCapacityPressure::*;
+        let governor = DeviceCapacityGovernor::default();
+        let other = DeviceCapacityGovernor::default();
+        let initial = governor.snapshot().unwrap();
+        assert_eq!(initial.last_pressure, Unknown);
+        assert_eq!(initial.last_headroom_bytes, None);
+        let first = governor.reserve(1_000, 300, 100).unwrap();
+        std::thread::scope(|s| {
+            let shared = governor.clone();
+            s.spawn(move || {
+                let exact = shared.reserve(1_000, 300, 100).unwrap();
+                let sample = shared.snapshot().unwrap();
+                assert_eq!(
+                    (sample.last_pressure, sample.last_headroom_bytes),
+                    (Normal, Some(300))
+                );
+                drop(exact);
+                let low = shared.reserve(999, 300, 100).unwrap();
+                let sample = shared.snapshot().unwrap();
+                assert_eq!(
+                    (sample.last_pressure, sample.last_headroom_bytes),
+                    (Low, Some(299))
+                );
+                drop(low);
+            });
+        });
+        drop(first);
+        let sample = governor.snapshot().unwrap();
+        assert_eq!(sample.reserved_bytes, 0);
+        assert_eq!(sample.low_headroom_admissions, 1);
+        assert_eq!(sample.last_headroom_bytes, Some(299));
+        assert_eq!(other.snapshot().unwrap(), initial);
+        assert!(governor.reserve(399, 300, 100).is_err());
+        let rejected = governor.snapshot().unwrap();
+        assert_eq!(
+            (rejected.last_pressure, rejected.last_headroom_bytes),
+            (Rejected, None)
+        );
+        let _permit = governor.reserve(400, 300, 100).unwrap();
+        let full = governor.snapshot().unwrap();
+        assert_eq!(
+            (full.last_pressure, full.last_headroom_bytes),
+            (Low, Some(0))
+        );
+        assert_eq!(full.low_headroom_admissions, 2);
+        drop(governor.reserve(2_000, 300, 100).unwrap());
+        assert_eq!(governor.snapshot().unwrap().last_pressure, Normal);
+    }
+
+    #[test]
     fn shared_reservations_enforce_exact_free_boundary_and_release() {
         let governor = DeviceCapacityGovernor::default();
         let first = governor.reserve(1_000, 400, 100).unwrap();
@@ -167,6 +247,9 @@ mod tests {
             governor.reserve(u64::MAX, u64::MAX, 1).unwrap_err().code,
             "DEVICE_CAPACITY"
         );
+        let overflow = governor.snapshot().unwrap();
+        assert_eq!(overflow.last_pressure, DeviceCapacityPressure::Rejected);
+        assert_eq!(overflow.last_headroom_bytes, None);
         let unwind = catch_unwind(AssertUnwindSafe(|| {
             let _permit = governor.reserve(10, 10, 0).unwrap();
             panic!("injected unwind");

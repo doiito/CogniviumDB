@@ -1133,6 +1133,31 @@ impl Database {
         id: &str,
         request: &SemanticExportRequest,
     ) -> Result<SemanticDocumentExport> {
+        self.read_semantic_dataset(tenant, id, request, None)
+    }
+
+    /// Select default or named RDF graph statements from one pinned document.
+    /// The original dataset digest and the selected content digest are distinct.
+    pub fn query_semantic_graph(
+        &self,
+        tenant: &str,
+        id: &str,
+        request: &SemanticExportRequest,
+        pattern: crate::GraphPattern<'_>,
+    ) -> Result<SemanticDocumentExport> {
+        if request.format != SemanticExportFormat::NQuads {
+            return Err(Error::InvalidInput("graph queries require N-Quads".into()));
+        }
+        self.read_semantic_dataset(tenant, id, request, Some(pattern))
+    }
+
+    fn read_semantic_dataset(
+        &self,
+        tenant: &str,
+        id: &str,
+        request: &SemanticExportRequest,
+        pattern: Option<crate::GraphPattern<'_>>,
+    ) -> Result<SemanticDocumentExport> {
         let duration = export::validate(tenant, request)?;
         let deadline = Deadline::after(duration);
         let (document, context, snapshot) = {
@@ -1141,7 +1166,7 @@ impl Database {
                 export::inputs(&state, tenant, id, request, deadline)?;
             (document.clone(), context.clone(), snapshot)
         };
-        export::render(document, context, snapshot, request, deadline, Ok)
+        export::render_selected(document, context, snapshot, request, deadline, pattern, Ok)
     }
 
     fn commit_context_registration(

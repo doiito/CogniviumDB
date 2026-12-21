@@ -78,6 +78,7 @@ members = [
     "crates/index-scalar",
     "crates/index-ordered",
     "crates/query",
+    "crates/sql-datafusion",
     "crates/semantic",
     "crates/soak-certification",
     "crates/soak-process",
@@ -241,15 +242,19 @@ required-features = ["hdd-benchmark"]
 
 [features]
 default = []
+sql = ["dep:cognivium-sql-datafusion"]
 fault-injection = ["cognivium-policy-floor/fault-injection", "cognivium-external-sort/fault-injection", "cognivium-storage-local/fault-injection", "cognivium-index-artifact-local/fault-injection", "cognivium-wal/fault-injection", "cognivium-backup-local/fault-injection", "cognivium-recovery-pack-local/fault-injection", "cognivium-replication-local/fault-injection", "cognivium-replication-encrypted-local/fault-injection", "cognivium-soak-certification/fault-injection", "dep:cognivium-testkit"]
 hdd-benchmark = ["cognivium-replication-local/fault-injection", "dep:cognivium-testkit"]
 musl-mimalloc = ["cognivium-process-allocator/musl-mimalloc"]
 
 [dependencies]
+cognivium-sql-datafusion = { path = "crates/sql-datafusion", optional = true }
 arrow-array = "=60.2.0"
 arrow-schema = "=60.2.0"
 axum = "0.8.9"
 aws-config = "=1.12.0"
+# Keep set_protocol compatible when a downstream workspace resolves its own lockfile.
+aws-types = { version = "=1.6.0", default-features = false }
 aws-sdk-kms = { version = "=1.120.0", default-features = false, features = ["behavior-version-latest", "default-https-client", "rt-tokio"] }
 blake3 = "1.8.5"
 bytes = "1.12.1"

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 source ./scripts/lib/gates.sh
+configure_native_gcc_14_2
 require_gate_tools cargo find sort wc python3
 
 if require_gate_tools cognivium_intentionally_missing_gate_tool_0051 2>/dev/null; then
@@ -63,10 +64,38 @@ for publication_gate_case in healthy dependency command_failure; do
 done
 unset -f cargo
 python3 ./scripts/tests/test_cargo_artifacts.py
+python3 ./scripts/tests/test_cargo_target_owner.py
+python3 ./scripts/tests/test_cargo_target_owner_real.py
+bash ./scripts/tests/test_gate_initial_ownership.sh
+python3 ./scripts/tests/test_build_target_owner.py
 python3 ./scripts/tests/test_cargo_artifacts_real.py
+python3 ./scripts/tests/test_cargo_bundles.py
+python3 ./scripts/tests/test_cargo_bundles_real.py
+python3 ./scripts/tests/test_retention_control_gate.py
+python3 ./scripts/tests/test_tls_performance_acceptance.py
 python3 ./scripts/tests/test_capacity_guard.py
+python3 ./scripts/tests/test_allocator_identity.py
+python3 ./scripts/tests/test_reproducible_c_clock.py
+python3 ./scripts/tests/test_sealed_artifacts.py
+python3 ./scripts/tests/test_production_supply_chain.py
+python3 ./scripts/tests/test_allocator_correctness.py
+python3 ./scripts/tests/test_allocator_performance.py
+python3 ./scripts/tests/test_allocator_performance_cgroup_runner.py
+python3 ./scripts/tests/test_grpc_performance.py
+python3 ./scripts/tests/test_grpc_performance_runner.py
+python3 ./scripts/tests/test_allocator_cgroup.py
+python3 ./scripts/tests/test_allocator_cgroup_exec.py
+python3 ./scripts/tests/test_allocator_pressure.py
+python3 ./scripts/tests/test_musl_allocator_pressure_workload.py
+python3 ./scripts/tests/test_allocator_pressure_runner.py
 python3 ./scripts/tests/test_sparse_pair_launch.py
 python3 ./scripts/tests/test_sparse_pair_acceptance.py
+./scripts/tests/test_native_gcc_root.sh
+./scripts/tests/test_musl_mimalloc_gate.sh
+./scripts/tests/test_java_source_encoding.sh
+./scripts/tests/test_pinned_source.sh
+./scripts/tests/test_product_artifacts.sh
+./scripts/tests/test_sealed_product_flow.sh
 python3 ./scripts/check-page-codec-dependency.py --self-test
 ./scripts/test-native-architecture.sh
 if ./scripts/run-generation-scrub-native-interchange.sh unknown >/dev/null 2>&1; then

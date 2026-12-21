@@ -4,8 +4,10 @@ use super::{
     RootEntry, TenantId, TermDirectory, TermDirectoryLimits, TermKey, corrupt, leaf_payload, limit,
     validate_entry,
 };
+use crate::range_reuse::Cache;
 
 pub(crate) struct QueryCursor<'a> {
+    cache: Option<&'a Cache>,
     directory: &'a TermDirectory,
     key: TermKey,
     leaf: Option<QueryLeaf>,
@@ -21,6 +23,7 @@ struct QueryLeaf {
 impl TermDirectory {
     pub(crate) fn query_cursor(&self, tenant: &TenantId) -> QueryCursor<'_> {
         QueryCursor {
+            cache: None,
             directory: self,
             key: TermKey {
                 tenant: tenant.clone(),
@@ -31,7 +34,11 @@ impl TermDirectory {
     }
 }
 
-impl QueryCursor<'_> {
+impl<'source> QueryCursor<'source> {
+    pub(crate) fn with_cache(mut self, cache: Option<&'source Cache>) -> Self {
+        self.cache = cache;
+        self
+    }
     pub(crate) fn key(&self) -> &TermKey {
         &self.key
     }
@@ -86,8 +93,18 @@ impl QueryCursor<'_> {
         }
 
         self.leaf = None;
-        let bytes = self.directory.read_leaf(root, budget)?;
+        let (bytes, pending) = match self.cache.filter(|c| c.fits(root.length as usize)) {
+            Some(cache) => {
+                let read = cache.read(root.offset, root.length as usize, budget)?;
+                super::verify_leaf_checksum(&read.0, root)?;
+                read
+            }
+            None => (self.directory.read_leaf(root, budget)?, None),
+        };
         let (leaf, first) = QueryLeaf::scan(bytes, root, self.directory.limits, &self.key)?;
+        if let Some(pending) = pending {
+            pending.publish();
+        }
         self.leaf = Some(leaf);
         Ok(first)
     }

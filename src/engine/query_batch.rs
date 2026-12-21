@@ -1,5 +1,5 @@
 //! Stable, typed Arrow batches from governed Query Language pages.
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use arrow_array::builder::{
@@ -10,6 +10,11 @@ use arrow_schema::{DataType, Field, Schema, SchemaRef};
 use cognivium_common::MemoryReservation;
 use cognivium_query::{BoundProjection, ClaimQueryFieldType, EntityKind, claim_query_field_type};
 use serde_json::Value;
+
+#[cfg(feature = "sql")]
+mod direct;
+#[cfg(feature = "sql")]
+pub(super) use direct::DirectBatch;
 
 use super::query::page::QueryPageRegistry;
 use super::*;
@@ -42,6 +47,7 @@ struct Column {
     name: String,
     kind: ColumnType,
     whole_row: bool,
+    typed_attribute: bool,
 }
 
 /// A schema fixed by the bound query, never inferred from an arbitrary page.
@@ -57,6 +63,14 @@ impl QueryBatchSchema {
     }
 
     fn from_bound(query: &BoundQuery) -> Result<Self> {
+        Self::with_attributes(query, &BTreeMap::new())
+    }
+
+    pub(super) fn with_attributes(
+        query: &BoundQuery,
+        attributes: &BTreeMap<String, DataType>,
+    ) -> Result<Self> {
+        let mut matched = 0;
         let mut columns = Vec::new();
         let mut seen = BTreeSet::new();
         for projection in &query.output {
@@ -99,12 +113,42 @@ impl QueryBatchSchema {
                 BoundProjection::Count => ("count".to_owned(), ColumnType::UInt64, false),
             };
             if seen.insert(name.clone()) {
+                let typed = attributes.get(&name);
+                let kind = if let Some(ty) = typed {
+                    if !matches!(projection, BoundProjection::Field { field, .. } if field.starts_with("attr."))
+                    {
+                        return Err(Error::InvalidInput(
+                            "only projected attributes can declare an Arrow type".into(),
+                        ));
+                    }
+                    matched += 1;
+                    match ty {
+                        DataType::Utf8 => ColumnType::Utf8,
+                        DataType::Int64 => ColumnType::Int64,
+                        DataType::UInt64 => ColumnType::UInt64,
+                        DataType::Float64 => ColumnType::Float64,
+                        DataType::Boolean => ColumnType::Boolean,
+                        _ => {
+                            return Err(Error::InvalidInput(
+                                "unsupported Arrow attribute type".into(),
+                            ));
+                        }
+                    }
+                } else {
+                    kind
+                };
                 columns.push(Column {
+                    typed_attribute: typed.is_some(),
                     name,
                     kind,
                     whole_row,
                 });
             }
+        }
+        if matched != attributes.len() {
+            return Err(Error::InvalidInput(
+                "Arrow attribute must be projected by name".into(),
+            ));
         }
         if columns.is_empty() {
             return Err(Error::InvalidInput(
@@ -120,7 +164,7 @@ impl QueryBatchSchema {
         Ok(Self { schema, columns })
     }
 
-    fn encode(&self, rows: &[Value]) -> Result<RecordBatch> {
+    pub(super) fn encode(&self, rows: &[Value]) -> Result<RecordBatch> {
         let mut builders = self
             .columns
             .iter()
@@ -137,9 +181,17 @@ impl QueryBatchSchema {
                 } else {
                     object.get(&column.name)
                 };
-                builder.append(value)?;
+                if column.typed_attribute {
+                    builder.append_attribute(column.kind, value)?;
+                } else {
+                    builder.append(value)?;
+                }
             }
         }
+        self.finish_builders(builders)
+    }
+
+    fn finish_builders(&self, builders: Vec<ColumnBuilder>) -> Result<RecordBatch> {
         let arrays: Vec<ArrayRef> = builders.into_iter().map(ColumnBuilder::finish).collect();
         RecordBatch::try_new(self.schema(), arrays).map_err(|error| Error::Corruption {
             offset: 0,
@@ -196,6 +248,22 @@ impl ColumnBuilder {
         }
     }
 
+    fn append_attribute(&mut self, kind: ColumnType, value: Option<&Value>) -> Result<()> {
+        // Never silently round large integer identifiers into floating point.
+        if matches!(kind, ColumnType::Float64)
+            && let Some(Value::Number(n)) = value
+            && !n.is_f64()
+            && n.as_i64().is_none_or(|n| n.unsigned_abs() > (1_u64 << 53))
+        {
+            return Err(Error::InvalidInput(
+                "integer attribute exceeds the exact Float64 range".into(),
+            ));
+        }
+        self.append(value).map_err(|_| {
+            Error::InvalidInput("attribute value does not match the declared Arrow type".into())
+        })?;
+        Ok(())
+    }
     fn append(&mut self, value: Option<&Value>) -> Result<()> {
         let Some(value) = value.filter(|v| !v.is_null()) else {
             match self {
@@ -371,7 +439,28 @@ impl Database {
         page_rows: usize,
         execution: QueryPageExecution,
     ) -> Result<GovernedQueryBatchCursor> {
-        let schema = self.prepare_query_batch_schema(&query)?;
+        self.governed_query_batch_cursor_with_attributes(
+            query,
+            page_rows,
+            execution,
+            &BTreeMap::new(),
+        )
+    }
+
+    /// Fix the Arrow types of projected dynamic attributes for every page.
+    /// Name keys as returned by the query (e.g. `attr.price` or `r.attr.price`
+    /// for a relationship). Missing or null values yield NULL. Only Utf8,
+    /// Boolean, Int64, UInt64 and Float64 are supported. Integer inputs to
+    /// Float64 must be in the inclusive range -2^53 through 2^53.
+    /// Undeclared attributes keep the existing LargeBinary JSON encoding.
+    pub fn governed_query_batch_cursor_with_attributes(
+        &self,
+        query: QueryRequest,
+        page_rows: usize,
+        execution: QueryPageExecution,
+        attributes: &BTreeMap<String, DataType>,
+    ) -> Result<GovernedQueryBatchCursor> {
+        let schema = QueryBatchSchema::with_attributes(&self.bind_batch(&query)?, attributes)?;
         Ok(GovernedQueryBatchCursor {
             schema,
             request: QueryPageRequest {
@@ -389,6 +478,10 @@ impl Database {
         })
     }
     pub fn prepare_query_batch_schema(&self, request: &QueryRequest) -> Result<QueryBatchSchema> {
+        QueryBatchSchema::from_bound(&self.bind_batch(request)?)
+    }
+
+    fn bind_batch(&self, request: &QueryRequest) -> Result<BoundQuery> {
         let snapshot = self.metrics()?.commit_seq;
         let (query, _) = cognivium_query::compile(
             &request.cypher,
@@ -398,7 +491,7 @@ impl Database {
             request.max_rows,
         )
         .map_err(|error| Error::InvalidInput(error.to_string()))?;
-        QueryBatchSchema::from_bound(&query)
+        Ok(query)
     }
 
     fn query_page_batch_with_security_context(
@@ -682,3 +775,6 @@ mod tests {
         ));
     }
 }
+
+#[cfg(test)]
+mod attribute_tests;

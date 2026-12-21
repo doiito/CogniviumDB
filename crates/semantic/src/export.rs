@@ -176,17 +176,105 @@ pub fn export_nquads(
     maximum_output_bytes: usize,
     deadline: Deadline,
 ) -> Result<String> {
-    require_output_limit(maximum_output_bytes)?;
-    validate_source(processed, context, limits, deadline)?;
-    let mut writer = QuadWriter::new(maximum_output_bytes, deadline);
-    // Only the document root may wrap the default graph in a lone @graph entry.
-    let dataset = processed
-        .expanded
-        .as_object()
-        .filter(|root| root.len() == 1)
-        .and_then(|root| root.get("@graph"))
-        .unwrap_or(&processed.expanded);
-    writer.collect_dataset(dataset, None)?;
+    render_quads(
+        processed,
+        context,
+        None,
+        limits,
+        maximum_output_bytes,
+        deadline,
+    )
+}
+
+/// Exact RDF terms scoped to one graph in a single expanded document.
+/// Omit graph for the default graph. Omit subject or predicate for a wildcard.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct GraphPattern<'a> {
+    pub graph: Option<&'a str>,
+    pub subject: Option<&'a str>,
+    pub predicate: Option<&'a str>,
+}
+
+/// Return matching statements as sorted, duplicate-free N-Quads.
+pub fn query_graph(
+    processed: &ProcessedDocument,
+    context: &ActiveContext,
+    pattern: GraphPattern<'_>,
+    limits: SemanticLimits,
+    maximum_output_bytes: usize,
+    deadline: Deadline,
+) -> Result<String> {
+    validate_graph_pattern(pattern, limits)?;
+    render_quads(
+        processed,
+        context,
+        Some(pattern),
+        limits,
+        maximum_output_bytes,
+        deadline,
+    )
+}
+
+/// Validate the exact graph and optional named-IRI restrictions before scanning.
+pub fn validate_graph_pattern(pattern: GraphPattern<'_>, limits: SemanticLimits) -> Result<()> {
+    for value in [pattern.graph, pattern.subject, pattern.predicate]
+        .into_iter()
+        .flatten()
+    {
+        if value.len() > limits.max_bytes
+            || validate_named_iri(value).is_err()
+            || value.chars().any(|ch| {
+                ch.is_whitespace()
+                    || ch.is_control()
+                    || matches!(ch, '<' | '>' | '"' | '{' | '}' | '|' | '^' | '`' | '\\')
+            })
+        {
+            return Err(export_error(
+                "INVALID_GRAPH_TERM",
+                "graph lookup requires absolute named IRIs",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// A named RDF edge in one graph. The lexical term preserves literal type and
+/// language. Only actual node references populate object_iri.
+#[derive(Clone, Debug, Eq, PartialEq, PartialOrd, Ord)]
+pub struct GraphEdge {
+    pub subject: String,
+    pub predicate: String,
+    pub object_term: String,
+    pub object_iri: Option<String>,
+}
+
+/// The caller supplies the document and graph provenance. The output budget
+/// also counts per-edge allocation overhead, including the ordered set.
+pub fn graph_edges(
+    processed: &ProcessedDocument,
+    context: &ActiveContext,
+    pattern: GraphPattern<'_>,
+    limits: SemanticLimits,
+    maximum_output_bytes: usize,
+    deadline: Deadline,
+) -> Result<BTreeSet<GraphEdge>> {
+    validate_graph_pattern(pattern, limits)?;
+    let mut writer = QuadWriter::new(maximum_output_bytes, deadline, Some(pattern));
+    writer.edges = Some(BTreeSet::new());
+    writer.collect_source(processed, context, limits)?;
+    Ok(writer.edges.unwrap_or_default())
+}
+
+fn render_quads(
+    processed: &ProcessedDocument,
+    context: &ActiveContext,
+    pattern: Option<GraphPattern<'_>>,
+    limits: SemanticLimits,
+    maximum_output_bytes: usize,
+    deadline: Deadline,
+) -> Result<String> {
+    let mut writer = QuadWriter::new(maximum_output_bytes, deadline, pattern);
+    writer.collect_source(processed, context, limits)?;
     writer.finish()
 }
 
@@ -603,23 +691,48 @@ fn insert_unique(output: &mut BTreeMap<String, Value>, key: String, value: Value
     }
 }
 
-struct QuadWriter {
+struct QuadWriter<'a> {
+    pattern: Option<GraphPattern<'a>>,
     lines: BTreeSet<String>,
+    edges: Option<BTreeSet<GraphEdge>>,
     encoded_bytes: usize,
     maximum_output_bytes: usize,
     deadline: Deadline,
 }
 
-impl QuadWriter {
-    fn new(maximum_output_bytes: usize, deadline: Deadline) -> Self {
+impl<'a> QuadWriter<'a> {
+    fn new(
+        maximum_output_bytes: usize,
+        deadline: Deadline,
+        pattern: Option<GraphPattern<'a>>,
+    ) -> Self {
         Self {
+            pattern,
             lines: BTreeSet::new(),
+            edges: None,
             encoded_bytes: 0,
             maximum_output_bytes,
             deadline,
         }
     }
 
+    fn collect_source(
+        &mut self,
+        processed: &ProcessedDocument,
+        context: &ActiveContext,
+        limits: SemanticLimits,
+    ) -> Result<()> {
+        require_output_limit(self.maximum_output_bytes)?;
+        validate_source(processed, context, limits, self.deadline)?;
+        // Only the document root may wrap the default graph in a lone @graph entry.
+        let dataset = processed
+            .expanded
+            .as_object()
+            .filter(|root| root.len() == 1)
+            .and_then(|root| root.get("@graph"))
+            .unwrap_or(&processed.expanded);
+        self.collect_dataset(dataset, None)
+    }
     fn collect_dataset(&mut self, value: &Value, graph: Option<&str>) -> Result<()> {
         self.deadline.check()?;
         match value {
@@ -664,7 +777,7 @@ impl QuadWriter {
                     let object = object
                         .as_str()
                         .ok_or_else(|| nquads_unsupported("node @type is not a string"))?;
-                    self.insert_quad(subject, RDF_TYPE, &iri_term(object)?, graph)?;
+                    self.insert_quad(subject, RDF_TYPE, &iri_term(object)?, Some(object), graph)?;
                 }
             }
             for (predicate, values) in node {
@@ -680,7 +793,8 @@ impl QuadWriter {
                     .ok_or_else(|| nquads_unsupported("expanded property value is not an array"))?;
                 for value in values {
                     let object = self.object_term(value, graph)?;
-                    self.insert_quad(subject, predicate, &object, graph)?;
+                    let reference = value.get("@id").and_then(Value::as_str);
+                    self.insert_quad(subject, predicate, &object, reference, graph)?;
                 }
             }
         }
@@ -713,9 +827,43 @@ impl QuadWriter {
         subject: &str,
         predicate: &str,
         object: &str,
+        reference: Option<&str>,
         graph: Option<&str>,
     ) -> Result<()> {
         self.deadline.check()?;
+        // Descendants may enter a different graph. Never prune the traversal
+        // of a parent node solely because its own statements do not match.
+        if let Some(pattern) = self.pattern
+            && (graph != pattern.graph
+                || pattern.subject.is_some_and(|id| id != subject)
+                || pattern.predicate.is_some_and(|id| id != predicate))
+        {
+            return Ok(());
+        }
+        if let Some(edges) = &mut self.edges {
+            let edge = GraphEdge {
+                subject: subject.to_owned(),
+                predicate: predicate.to_owned(),
+                object_term: object.to_owned(),
+                object_iri: reference.map(str::to_owned),
+            };
+            if !edges.contains(&edge) {
+                let next = [
+                    384,
+                    subject.len(),
+                    predicate.len(),
+                    object.len(),
+                    reference.map_or(0, str::len),
+                ]
+                .into_iter()
+                .try_fold(self.encoded_bytes, usize::checked_add)
+                .ok_or_else(export_limit)?;
+                enforce_output_bytes(next, self.maximum_output_bytes)?;
+                edges.insert(edge);
+                self.encoded_bytes = next;
+            }
+            return Ok(());
+        }
         let mut line = String::new();
         write!(
             line,
@@ -1077,6 +1225,86 @@ mod tests {
         assert!(first.contains(
             "<https://id.example/alice> <https://schema.example/name> \"Alice\"@en <https://example.test/graph> ."
         ));
+    }
+
+    #[test]
+    fn quad_selection_distinguishes_named_default_nested_and_empty() {
+        let (_, context, _) = fixture();
+        let limits = SemanticLimits::default();
+        let source = serde_json::json!({"@graph":[
+            {"@id":"urn:x","urn:p":"value"},
+            {"@id":"urn:one","urn:p":"description","@graph":[
+                {"@id":"urn:x","urn:p":["value","value"]},
+                {"@id":"urn:two","urn:p":"nested","@graph":[
+                    {"@id":"urn:x","urn:p":"value"}
+                ]}
+            ]}
+        ]});
+        let processed = process_document(&source, &context, limits, deadline()).unwrap();
+        let select = |graph, subject, predicate, cap| {
+            let pattern = GraphPattern {
+                graph,
+                subject,
+                predicate,
+            };
+            query_graph(&processed, &context, pattern, limits, cap, deadline())
+        };
+        let value = "<urn:x> <urn:p> \"value\" <urn:one> .\n";
+        assert_eq!(
+            select(Some("urn:one"), Some("urn:x"), Some("urn:p"), value.len()).unwrap(),
+            value
+        );
+        assert!(select(Some("urn:one"), Some("urn:x"), None, value.len() - 1).is_err());
+        assert_eq!(
+            select(Some("urn:two"), None, None, 1024).unwrap(),
+            "<urn:x> <urn:p> \"value\" <urn:two> .\n"
+        );
+        assert_eq!(
+            select(None, Some("urn:x"), None, 1024).unwrap(),
+            "<urn:x> <urn:p> \"value\" .\n"
+        );
+        assert_eq!(
+            select(Some("urn:one"), Some("urn:two"), None, 1024).unwrap(),
+            "<urn:two> <urn:p> \"nested\" <urn:one> .\n"
+        );
+        assert_eq!(select(Some("urn:absent"), None, None, 1).unwrap(), "");
+        assert_eq!(
+            select(Some("urn:one"), None, Some("urn:absent"), 1).unwrap(),
+            ""
+        );
+        for bad in ["", "_:blank", "relative"] {
+            assert!(select(Some(bad), None, None, 1024).is_err());
+            assert!(select(None, Some(bad), None, 1024).is_err());
+            assert!(select(None, None, Some(bad), 1024).is_err());
+        }
+    }
+
+    #[test]
+    fn graph_edges_keep_reference_identity_and_literal_language_separate() {
+        let (_, context, _) = fixture();
+        let limits = SemanticLimits::default();
+        let doc = serde_json::json!({"@id":"urn:g","urn:label":"outside","@graph":[
+            {"@id":"urn:a","urn:p":[{"@id":"urn:b"},{"@id":"urn:b"},{"@value":"urn:b","@language":"en"}]}
+        ]});
+        let processed = process_document(&doc, &context, limits, deadline()).unwrap();
+        let scope = GraphPattern {
+            graph: Some("urn:g"),
+            ..Default::default()
+        };
+        let select = |max| graph_edges(&processed, &context, scope, limits, max, deadline());
+        let edges = select(4096).unwrap();
+        assert_eq!(edges.len(), 2);
+        assert!(
+            edges
+                .iter()
+                .any(|e| e.object_iri.as_deref() == Some("urn:b") && e.object_term == "<urn:b>")
+        );
+        assert!(
+            edges
+                .iter()
+                .any(|e| e.object_iri.is_none() && e.object_term == r#""urn:b"@en"#)
+        );
+        assert!(select(10).is_err());
     }
 
     fn graph_export(source: &Value) -> Result<String> {

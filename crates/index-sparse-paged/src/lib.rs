@@ -14,6 +14,7 @@ mod posting_reader;
 mod provider;
 mod query;
 mod query_memory;
+mod range_reuse;
 mod raw_crc;
 mod semantic_scrub;
 mod source_io;

@@ -129,6 +129,7 @@ fn streaming_query_preserves_f64_bits_tenants_and_overlay() {
             CommitSeq(11),
             &changed,
             &overlay,
+            None,
             &mut budget(100),
         )
         .unwrap();

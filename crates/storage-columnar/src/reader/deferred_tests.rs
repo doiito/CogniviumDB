@@ -12,6 +12,7 @@ mod adjacent;
 mod layout;
 mod page_memory;
 mod probe;
+mod sparse;
 
 #[derive(Debug)]
 struct CountingSource {

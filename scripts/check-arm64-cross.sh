@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
+source ./scripts/lib/gates.sh
+configure_native_gcc_14_2
 
 # Keep local compiler selection explicit. The native GCC root is not an
 # AArch64 compiler and must never be passed to target C build scripts.
@@ -38,9 +40,9 @@ fi
 echo "ARM64 TOOLCHAIN PASS: ${target_machine} GCC ${target_version}"
 
 exec env \
-    CC_aarch64_unknown_linux_gnu="${target_cc}" \
-    CXX_aarch64_unknown_linux_gnu="${target_cxx}" \
-    AR_aarch64_unknown_linux_gnu="${target_ar}" \
-    CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER="${target_cc}" \
+    CC_aarch64_unknown_linux_musl="${target_cc}" \
+    CXX_aarch64_unknown_linux_musl="${target_cxx}" \
+    AR_aarch64_unknown_linux_musl="${target_ar}" \
+    CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER="${target_cc}" \
     cargo check --locked --offline --workspace --all-targets --all-features \
-        --target aarch64-unknown-linux-gnu "$@"
+        --target aarch64-unknown-linux-musl "$@"

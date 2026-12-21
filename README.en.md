@@ -164,10 +164,10 @@ The table summarizes the capabilities and limits of the public version.
 | SDKs / C ABI / MCP / gRPC | **Partial** | Five language SDKs, C ABI, MCP stdio, and gRPC streaming queries exist with layered gates; full typed coverage and long-term compatibility matrices are still growing |
 | Distributed systems and HA | **Not provided** | No distributed sharding, consensus, automatic failover, or multi-writer cluster |
 
-### Verification and scale snapshot (2026-12-18)
+### Verification and scale snapshot (2026-12-21)
 
-- Latest recorded test baseline in the development repository (commit `2e81aba6`): **6,962 passed / 183 ignored** for the default workspace; **7,283 passed / 198 ignored** with all features; zero failures in both. Test results are not production certification.
-- Development-repository scale: **96 workspace members** (95 crates directories plus the root package); **3,259 `.rs` files and ~1.02 million lines of Rust** under `src/` and `crates/`; **1,058 ADRs** under `docs/adr/`; **1,565 Markdown files** under `docs/` (static counts on that date; this public repository is a partial export).
+- Development batch verification (2026-12-21) recorded default workspace **7102 passed / 194 ignored**, all features **7432 passed / 209 ignored**, with zero failures in both. Physical-media, scale and long-running evidence have separate gates.
+- The public source includes 96 workspace members, 3314 Rust files and 1035185 lines under `src/` and `crates/`.
 - The CI workflow defines x86-64 and native ARM64 quality jobs plus cross-architecture interchange checks for backups, graph artifacts, and scrub artifacts. Per-domain native ARM64 runtime, performance, and media certification are still tracked item by item in the traceability matrix.
 
 ### Performance and test records
@@ -186,7 +186,7 @@ The table summarizes the capabilities and limits of the public version.
 
 ### Known boundaries and non-goals
 
-- No general-purpose SQL, Cypher, or GQL compatibility. The project has its own Query Language.
+- The project provides its native Query Language and an optional DataFusion-based read-only SQL interface with governed snapshots, explicit budgets, structured filters and retrieval pushdown. See the SDK guide for supported operations.
 - No distributed sharding, consensus, automatic failover, or multi-node multi-writer today (static single-process multi-database mode supports up to 32 private catalogs, each with its own listener/config).
 - Memory governance covers many critical owners but is **not a hard cap on total process RSS**; some temporary collections, socket/TLS buffers, and client buffers may still sit outside the parent pool.
 - Conservative defaults: Raw page codec, exact vector oracle, point-filter off by default, advanced persistent indexes require explicit build/activate, and offline learned-sparse models are off by default.
@@ -274,6 +274,16 @@ export COGNIVIUM_API_TOKEN='replace-with-a-scoped-token'
 
 All default tools are read-only. Write, governance, and Retention management tools must be enabled through an explicit `--tools` allowlist; write operations require a stable caller-generated `idempotency_key` according to their contracts (some read-only management tools do not accept idempotency keys). In production use HTTPS and explicit CA/mTLS material, and do not pass `--allow-insecure-loopback`.
 
+### Optional read-only SQL build
+
+The default release binary and public Docker images use the native query engine. For SQL, enable the `sql` feature with the repository's pinned GCC 14.2.0 and Rust 1.98.1 toolchain.
+
+```bash
+cargo build --locked --profile production --features sql --bin cogniviumd
+```
+
+SQL-enabled servers provide `POST /v1/query/sql` and gRPC `SqlService.Execute`. Submit the SQL statement, `max_rows`, `max_scan_rows` and `deadline_ms` using the existing authorized request context. See the [five-language SDK guide](sdk/README.md) and [SQL gRPC contract](proto/cognivium/query/v1/sql.proto).
+
 ### 5. Run with Docker
 
 [GitHub Releases](https://github.com/doiito/CogniviumDB/releases) provides Linux x64 and ARM64 archives and `SHA256SUMS`. Download both archives and verify them with `sha256sum -c SHA256SUMS`. Docker selects the host architecture automatically. This example uses Docker Engine on Linux, OpenSSL, curl and a free port 8080.
@@ -281,7 +291,7 @@ All default tools are read-only. Write, governance, and Retention management too
 ```bash
 export COGNIVIUM_TOKEN="$(openssl rand -hex 32)"
 export COGNIVIUM_API_KEYS="${COGNIVIUM_TOKEN}=tenant-a"
-image=ghcr.io/doiito/cogniviumdb:v0.1.0-preview.1
+image=ghcr.io/doiito/cogniviumdb:preview
 docker pull "$image"
 docker run -d --name cogniviumdb --network host \
   --read-only --cap-drop ALL --security-opt no-new-privileges:true \
@@ -311,13 +321,13 @@ The directions below are based on the repository's current state and on the deve
 - Complete **24h / 7d / 30d soak**, real power-loss/ENOSPC/hardware fault matrices, and an independent security audit.
 - Finish the **encrypted replication and Retention lifecycle** (complete retained inventory, retention/ack/reclaim, external backup proof, KMS operational boundaries).
 - Bring Engine State and remaining owners under the shared parent memory budget; advance complete typed columnar projection and full JSON-LD/RDF standards coverage.
-- On development branches, continue optimizing cold reads, first time buckets, exact fallback, SQL/analytics pushdown, and mixed-workload tail latency (related implementation and dedicated records live in the development repository and are not part of this public source export; no blanket end-to-end speedup claim is made).
+- Continue optimizing cold reads, first time buckets, exact fallback, SQL and analytics pushdown, and mixed-workload tail latency. Expand physical-media and scale validation.
 
 ### Mid term: retrieval, graph analytics, and knowledge evolution efficiency
 
 - Prototype and gate the layered hybrid indexing and statistics acceleration design in the development repository's `proposal/` (**KG-PathBWT**: path indexing, materialized statistics, dynamic updates, and query routing) for large-scale knowledge graphs.
 - Explore proposal directions such as multi-vector fields, multimodal extensions, and fused graph–vector storage. Any candidate optimization must pass correctness oracles, resource conservation, physical-media gates, and dual-architecture gates before becoming a default.
-- On development branches, continue refining ordinary-database analytics, named graphs, native embedding/session APIs, and controlled read-only SQL as directional work (not part of this public source export).
+- Continue validating ordinary database analytics, named graphs, native embedding and session APIs, and Chinese dense, sparse and full-text hybrid retrieval in the public implementation.
 
 ### Long term: ecosystem and multi-node capabilities
 

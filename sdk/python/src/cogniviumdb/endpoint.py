@@ -26,6 +26,7 @@ class Endpoint:
 
 INGEST = Endpoint("ingest", "POST", "/v1/knowledge/external-observations", "required", True)
 QUERY = Endpoint("query", "POST", "/v1/query", "required", False)
+QUERY_SQL = Endpoint("query_sql", "POST", "/v1/query/sql", "required", False)
 QUERY_PAGE = Endpoint("query_page", "POST", "/v1/query/pages", "required", False)
 GRAPH_RAG = Endpoint("graph_rag", "POST", "/v1/retrieval/graph-rag", "required", False)
 BUILD_INDEX_GENERATION = Endpoint(

@@ -53,6 +53,7 @@ mod reclamation_probe;
 mod reclamation_recovery;
 mod root_format;
 mod staging;
+pub use staging::metrics::{CleanupSnapshot, StagingCleanupSnapshot};
 mod stream_publish;
 pub use capacity::{ArtifactCapacityKind, ArtifactCapacityPlan, ArtifactCapacitySnapshot};
 pub use encrypted_artifact::{
@@ -299,6 +300,10 @@ impl LocalArtifactStore {
 
     pub fn capacity_snapshot(&self) -> ArtifactCapacitySnapshot {
         self.capacity_counters.snapshot()
+    }
+
+    pub fn staging_cleanup_snapshot(&self) -> StagingCleanupSnapshot {
+        self.capacity_counters.staging.snapshot()
     }
 
     pub fn range_read_snapshot(&self) -> ArtifactRangeReadSnapshot {

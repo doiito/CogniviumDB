@@ -15,7 +15,7 @@ impl Database {
     }
 }
 
-fn increment(counter: &std::sync::atomic::AtomicU64, amount: u64) {
+pub(super) fn increment(counter: &std::sync::atomic::AtomicU64, amount: u64) {
     if amount == 0 {
         return;
     }

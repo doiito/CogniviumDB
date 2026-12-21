@@ -36,6 +36,7 @@ function endpoint(
 
 export const INGEST = endpoint("ingest", "POST", "/v1/knowledge/external-observations", "required", true);
 export const QUERY = endpoint("query", "POST", "/v1/query", "required", false);
+export const QUERY_SQL = endpoint("query_sql", "POST", "/v1/query/sql", "required", false);
 export const QUERY_PAGE = endpoint("query_page", "POST", "/v1/query/pages", "required", false);
 export const GRAPH_RAG = endpoint("graph_rag", "POST", "/v1/retrieval/graph-rag", "required", false);
 export const REGISTER_CONTEXT = endpoint("register_context", "POST", "/v1/schema/contexts", "required", true);

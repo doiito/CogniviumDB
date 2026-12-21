@@ -1,8 +1,9 @@
 #![forbid(unsafe_code)]
 
 mod memory;
+mod topk;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 use std::sync::RwLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -29,7 +30,9 @@ struct Document {
 
 #[derive(Debug, Default)]
 struct Data {
-    documents: HashMap<DocumentKey, Document>,
+    // Growth is charged per entry. A hash table resize can otherwise
+    // exceed a small pre-admitted delta and permanently fence the index.
+    documents: BTreeMap<DocumentKey, Document>,
     exact: BTreeMap<ExactKey, BTreeSet<String>>,
     watermark: CommitSeq,
 }
@@ -110,7 +113,7 @@ impl Index for MemoryIndex {
                 "query snapshot is newer than index watermark",
             ));
         }
-        let mut ranked: Vec<(ResourceId, f32)> = match query {
+        let ranked: Vec<(ResourceId, f32)> = match query {
             IndexQuery::Exact { field, value, .. } => {
                 let posting = data
                     .exact
@@ -132,33 +135,22 @@ impl Index for MemoryIndex {
                     ));
                 }
                 let terms: Vec<_> = terms.iter().map(|term| term.to_lowercase()).collect();
-                let mut values: Vec<_> = data
-                    .documents
-                    .iter()
-                    .filter(|((owner, _), _)| owner == tenant)
-                    .filter_map(|((_, id), doc)| {
-                        let text = doc.text.to_lowercase();
-                        let matched = terms
-                            .iter()
-                            .filter(|term| text.contains(term.as_str()))
-                            .count();
-                        (matched > 0).then(|| (valid_id(id), matched as f32))
-                    })
-                    .collect();
-                rank_and_limit(&mut values, *limit);
-                values
+                topk::ranked(&data, tenant, *limit, budget, |_, doc| {
+                    let text = doc.text.to_lowercase();
+                    let matched = terms
+                        .iter()
+                        .filter(|term| text.contains(term.as_str()))
+                        .count();
+                    (matched > 0).then_some(matched as f32)
+                })?
             }
             IndexQuery::VectorKnn { vector, limit, .. } => {
-                let mut values: Vec<_> = data
-                    .documents
-                    .iter()
-                    .filter(|((owner, _), doc)| owner == tenant && doc.vector.len() == vector.len())
-                    .filter_map(|((_, id), doc)| {
-                        cosine(vector, &doc.vector).map(|score| (valid_id(id), score))
-                    })
-                    .collect();
-                rank_and_limit(&mut values, *limit);
-                values
+                topk::ranked(&data, tenant, *limit, budget, |_, doc| {
+                    if doc.vector.len() != vector.len() {
+                        return None;
+                    }
+                    cosine(vector, &doc.vector)
+                })?
             }
             IndexQuery::VectorRerank {
                 vector,
@@ -170,20 +162,12 @@ impl Index for MemoryIndex {
                     .iter()
                     .map(ResourceId::as_str)
                     .collect::<BTreeSet<_>>();
-                let mut values: Vec<_> = data
-                    .documents
-                    .iter()
-                    .filter(|((owner, id), document)| {
-                        owner == tenant
-                            && document.vector.len() == vector.len()
-                            && candidates.contains(id.as_str())
-                    })
-                    .filter_map(|((_, id), document)| {
-                        cosine(vector, &document.vector).map(|score| (valid_id(id), score))
-                    })
-                    .collect();
-                rank_and_limit(&mut values, *limit);
-                values
+                topk::ranked(&data, tenant, *limit, budget, |id, doc| {
+                    if doc.vector.len() != vector.len() || !candidates.contains(id) {
+                        return None;
+                    }
+                    cosine(vector, &doc.vector)
+                })?
             }
             IndexQuery::GraphExpand { .. } => {
                 return Err(StableError::new(
@@ -198,7 +182,6 @@ impl Index for MemoryIndex {
                 ));
             }
         };
-        rank_and_limit(&mut ranked, usize::MAX);
         drop(data);
         self.result(snapshot, ranked, budget)
     }
@@ -284,6 +267,12 @@ impl Index for MemoryIndex {
                 ));
             }
         }
+        if self.resident_memory_bytes()? != memory::resident(&data)? {
+            return Err(StableError::new(
+                "INDEX_MEMORY_CONTRACT",
+                "inconsistent memory index accounting",
+            ));
+        }
         Ok(())
     }
 
@@ -319,7 +308,7 @@ impl MutableIndex for MemoryIndex {
             return Ok(self.watermark());
         }
         let mut next_watermark = data.watermark;
-        let mut changed = false;
+        let mut resident = self.resident_bytes.load(Ordering::Acquire);
         for delta in deltas {
             if delta.commit_seq < next_watermark {
                 return Err(StableError::new(
@@ -330,38 +319,31 @@ impl MutableIndex for MemoryIndex {
             next_watermark = delta.commit_seq;
         }
         for delta in deltas {
-            let key = (
-                delta.tenant.as_str().to_owned(),
-                delta.resource_id.as_str().to_owned(),
-            );
-            match delta.operation {
-                DeltaOperation::Upsert => {
-                    changed = true;
-                    if let Some(previous) = data.documents.remove(&key) {
-                        remove_exact_postings(&mut data.exact, &key, &previous);
-                    }
+            if delta.operation != DeltaOperation::Noop {
+                let key = (
+                    delta.tenant.as_str().to_owned(),
+                    delta.resource_id.as_str().to_owned(),
+                );
+                if let Some((old_key, old)) = data.documents.remove_entry(&key) {
+                    let released = remove_exact_postings(&mut data.exact, &old_key, &old)?;
+                    resident = resident.checked_sub(released).ok_or_else(|| {
+                        StableError::new("INDEX_MEMORY_CONTRACT", "index memory underflow")
+                    })?;
+                }
+                if delta.operation == DeltaOperation::Upsert {
                     let document = Document {
                         fields: delta.fields.clone(),
                         text: delta.text.clone().unwrap_or_default(),
                         vector: delta.vector.clone().unwrap_or_default(),
                     };
-                    add_exact_postings(&mut data.exact, &key, &document);
+                    let added = add_exact_postings(&mut data.exact, &key, &document)?;
+                    resident = cognivium_index_api::memory::checked_add(resident, added)?;
                     data.documents.insert(key, document);
                 }
-                DeltaOperation::Delete => {
-                    changed = true;
-                    if let Some(previous) = data.documents.remove(&key) {
-                        remove_exact_postings(&mut data.exact, &key, &previous);
-                    }
-                }
-                DeltaOperation::Noop => {}
             }
             data.watermark = delta.commit_seq;
         }
-        if changed {
-            self.resident_bytes
-                .store(memory::resident(&data)?, Ordering::Release);
-        }
+        self.resident_bytes.store(resident, Ordering::Release);
         drop(data);
         Ok(self.watermark())
     }
@@ -375,33 +357,50 @@ fn add_exact_postings(
     exact: &mut BTreeMap<ExactKey, BTreeSet<String>>,
     key: &DocumentKey,
     document: &Document,
-) {
+) -> Result<u64> {
+    let mut bytes = memory::document(key, document)?;
     for (field, value) in &document.fields {
-        exact
-            .entry((key.0.clone(), field.clone(), value.clone()))
-            .or_default()
-            .insert(key.1.clone());
+        let ids = match exact.entry((key.0.clone(), field.clone(), value.clone())) {
+            Entry::Vacant(entry) => {
+                memory::posting_key(&mut bytes, entry.key())?;
+                entry.insert(BTreeSet::new())
+            }
+            Entry::Occupied(entry) => entry.into_mut(),
+        };
+        let id = key.1.clone();
+        memory::posting(&mut bytes, id.capacity())?;
+        if !ids.insert(id) {
+            return Err(StableError::new("INDEX_CORRUPT", "duplicate exact posting"));
+        }
     }
+    Ok(bytes.bytes())
 }
 
 fn remove_exact_postings(
     exact: &mut BTreeMap<ExactKey, BTreeSet<String>>,
     key: &DocumentKey,
     document: &Document,
-) {
-    let posting_keys: Vec<_> = document
-        .fields
-        .iter()
-        .map(|(field, value)| (key.0.clone(), field.clone(), value.clone()))
-        .collect();
-    for posting_key in posting_keys {
-        if let Some(ids) = exact.get_mut(&posting_key) {
-            ids.remove(&key.1);
-            if ids.is_empty() {
-                exact.remove(&posting_key);
-            }
+) -> Result<u64> {
+    let mut bytes = memory::document(key, document)?;
+    for (field, value) in &document.fields {
+        let Entry::Occupied(mut entry) = exact.entry((key.0.clone(), field.clone(), value.clone()))
+        else {
+            return Err(StableError::new(
+                "INDEX_CORRUPT",
+                "missing exact posting key",
+            ));
+        };
+        let id = entry
+            .get_mut()
+            .take(&key.1)
+            .ok_or_else(|| StableError::new("INDEX_CORRUPT", "missing exact posting ID"))?;
+        memory::posting(&mut bytes, id.capacity())?;
+        if entry.get().is_empty() {
+            memory::posting_key(&mut bytes, entry.key())?;
+            entry.remove();
         }
     }
+    Ok(bytes.bytes())
 }
 
 #[derive(Debug)]
@@ -541,11 +540,6 @@ fn valid_id(value: &str) -> ResourceId {
     ResourceId::parse(value.to_owned()).expect("stored IDs were validated")
 }
 
-fn rank_and_limit(values: &mut Vec<(ResourceId, f32)>, limit: usize) {
-    values.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-    values.truncate(limit);
-}
-
 fn cosine(left: &[f32], right: &[f32]) -> Option<f32> {
     let (mut dot, mut aa, mut bb) = (0.0_f32, 0.0_f32, 0.0_f32);
     for (a, b) in left.iter().zip(right) {
@@ -622,6 +616,42 @@ mod tests {
             .unwrap();
         assert!(found.ids.contains(&id));
         assert!(!found.authoritative_acl_checked);
+
+        let mut vector_work = ResourceBudget::new(2, 0, Deadline::unbounded());
+        for query in [
+            IndexQuery::VectorKnn {
+                tenant: tenant.clone(),
+                vector: vec![1.0, 0.0],
+                limit: 1,
+                snapshot: CommitSeq(1),
+            },
+            IndexQuery::VectorRerank {
+                tenant: tenant.clone(),
+                vector: vec![1.0, 0.0],
+                candidates: vec![id.clone(), id.clone()],
+                limit: 2,
+                snapshot: CommitSeq(1),
+            },
+        ] {
+            let hits = index.search(&query, &mut vector_work).unwrap();
+            assert_eq!(hits.scores.len(), 1);
+            assert_eq!(hits.scores[0].id, id);
+            assert_eq!(hits.scores[0].score, 1.0);
+        }
+        assert_eq!(vector_work.remaining_candidates(), 0);
+        let missing = index
+            .search(
+                &IndexQuery::VectorRerank {
+                    tenant: tenant.clone(),
+                    vector: vec![1.0, 0.0],
+                    candidates: vec![ResourceId::parse("other").unwrap()],
+                    limit: 2,
+                    snapshot: CommitSeq(1),
+                },
+                &mut vector_work,
+            )
+            .unwrap();
+        assert!(missing.ids.is_empty());
 
         let exact = index
             .search(
@@ -806,5 +836,64 @@ mod tests {
         let apply_plan = index.apply_memory(std::slice::from_ref(&update)).unwrap();
         index.apply(&[update]).unwrap();
         assert!(index.resident_memory_bytes().unwrap() <= apply_plan.retained_bytes);
+    }
+
+    #[test]
+    fn every_live_delta_fits_its_plan_across_growth_replacement_and_delete() {
+        let provider_id = ProviderId::parse("memory.hybrid").unwrap();
+        let provider = MemoryIndexProvider::new(provider_id.clone());
+        let descriptor = IndexDescriptor {
+            id: IndexId::parse("claims").unwrap(),
+            provider: provider_id,
+            domain: Domain::Claim,
+            capabilities: provider.capabilities(),
+            format: FormatVersion { major: 1, minor: 0 },
+            generation: Generation(1),
+            config_digest: Digest::blake3(b"{}"),
+        };
+        let value = IndexDelta {
+            commit_seq: CommitSeq(1),
+            tenant: TenantId::parse("tenant-a").unwrap(),
+            resource_id: ResourceId::parse("claim-1").unwrap(),
+            operation: DeltaOperation::Upsert,
+            fields: BTreeMap::from([("subject".into(), "entity:1".into())]),
+            ordered_fields: BTreeMap::new(),
+            text: Some("可验证 knowledge".into()),
+            vector: Some(vec![1.0, 2.0, 3.0]),
+            prior_vector_presence: None,
+            links: Vec::new(),
+            graph: None,
+        };
+
+        let index = MemoryIndex::empty(descriptor);
+        for seq in 1..=1025 {
+            let mut d = value.clone();
+            d.commit_seq = CommitSeq(seq);
+            let number = (seq - 1) % 512;
+            d.resource_id = ResourceId::parse(format!("claim-{number}")).unwrap();
+            if seq > 512 {
+                match seq % 4 {
+                    0 => d.operation = DeltaOperation::Noop,
+                    1 => d.operation = DeltaOperation::Delete,
+                    _ => {
+                        d.fields.insert("subject".into(), format!("updated-{seq}"));
+                    }
+                }
+            }
+            if seq == 1025 {
+                d.operation = DeltaOperation::Upsert;
+                d.resource_id = ResourceId::parse("x".repeat(4096)).unwrap();
+                d.fields = (0..48).map(|i| (format!("f{i}"), "value".into())).collect();
+            }
+            let plan = index.apply_memory(std::slice::from_ref(&d)).unwrap();
+            index.apply(&[d]).unwrap();
+            let actual = index.resident_memory_bytes().unwrap();
+            assert!(
+                actual <= plan.retained_bytes,
+                "seq {seq}: {actual} > {plan:?}"
+            );
+            assert_eq!(actual, memory::resident(&index.data().unwrap()).unwrap());
+        }
+        index.verify().unwrap();
     }
 }

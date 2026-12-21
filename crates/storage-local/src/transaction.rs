@@ -6,6 +6,7 @@ use cognivium_common::ExclusivePermit;
 use crate::*;
 
 mod detached;
+pub(crate) mod online;
 pub use detached::DetachedPreparedWrite;
 mod pressure;
 pub(crate) use pressure::stale as pressure_stale;
@@ -74,6 +75,9 @@ pub(crate) fn maintenance_lock_error<T>(error: std::sync::TryLockError<T>) -> St
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CandidateMode {
     DurableMaintenance,
+    // The typed online owner holds its writer gate across the WAL. A
+    // background builder owns maintenance but cannot publish its manifest.
+    ConcurrentAppend,
     DeferredMaintenance,
     HeldDeferredMaintenance,
     MemoryOnlyReplay,
@@ -113,7 +117,11 @@ impl LocalStorage {
         mode: CandidateMode,
         expected: Option<(CommitSeq, &Arc<FileReadView>)>,
     ) -> Result<EncryptedPrepare> {
-        let _maintenance = self.lock_maintenance()?;
+        let _maintenance = if mode == CandidateMode::ConcurrentAppend {
+            None
+        } else {
+            Some(self.lock_maintenance()?)
+        };
         if mode == CandidateMode::MemoryOnlyReplay
             && self.encrypted
             && !self.read_only
@@ -251,7 +259,9 @@ impl LocalStorage {
         // physical publisher excludes new admission with maintenance and checks
         // this gate; it cannot change a manifest until this writer releases it.
         // Waiting for maintenance here would invert that ordering after WAL.
-        let maintenance = if !self.encrypted || mode == CandidateMode::MemoryOnlyReplay {
+        let maintenance = if (!self.encrypted && mode != CandidateMode::ConcurrentAppend)
+            || mode == CandidateMode::MemoryOnlyReplay
+        {
             Some(self.lock_maintenance_raw()?)
         } else {
             None
@@ -297,8 +307,7 @@ impl LocalStorage {
         } = *prepared;
         state.delta = candidate;
         state.head = receipt.commit_seq;
-        let should_freeze = state.delta.len() >= self.config.freeze_rows
-            || state.delta.logical_bytes() >= self.config.freeze_bytes;
+        let should_freeze = self.should_freeze(&state.delta);
         drop(state);
         drop(permit);
         drop(maintenance);
@@ -319,6 +328,10 @@ impl LocalStorage {
             self.record_maintenance_error(&error)?;
         }
         Ok(None)
+    }
+
+    fn should_freeze(&self, delta: &DeltaMemTable) -> bool {
+        delta.len() >= self.config.freeze_rows || delta.logical_bytes() >= self.config.freeze_bytes
     }
 }
 

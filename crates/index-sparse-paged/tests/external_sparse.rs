@@ -327,18 +327,52 @@ fn multi_run_external_generation_is_byte_exact_queryable_and_fully_scrubbable() 
         64 * 1024 * 1024,
         Deadline::after(Duration::from_secs(30)),
     );
-    let hits = index
-        .search_sparse(
-            &SparseIndexQuery {
-                tenant: TenantId::parse("alpha").unwrap(),
-                embedding: query_embedding,
-                limit: 20,
-                snapshot: CommitSeq(41),
-            },
-            &mut query_budget,
-        )
-        .unwrap();
+    let query = SparseIndexQuery {
+        tenant: TenantId::parse("alpha").unwrap(),
+        embedding: query_embedding,
+        limit: 20,
+        snapshot: CommitSeq(41),
+    };
+    let before = store.range_read_snapshot();
+    let mut warm = query_budget.clone();
+    let hits = index.search_sparse(&query, &mut query_budget).unwrap();
     assert!(!hits.ids.is_empty());
+    let cold = store.range_read_snapshot();
+    let next = index.search_sparse(&query, &mut warm).unwrap();
+    let hot = store.range_read_snapshot();
+    assert_eq!(next.scores, hits.scores);
+    assert_eq!(query_budget.remaining_io_bytes(), warm.remaining_io_bytes());
+    assert_eq!(
+        query_budget.remaining_candidates(),
+        warm.remaining_candidates()
+    );
+    eprintln!(
+        "sparse backend cold={} hot={} logical={}",
+        cold.backend_calls - before.backend_calls,
+        hot.backend_calls - cold.backend_calls,
+        64 * 1024 * 1024 - warm.remaining_io_bytes()
+    );
+    assert!(cold.backend_calls > before.backend_calls);
+    assert_eq!(cold.backend_calls, hot.backend_calls);
+    let plan = index.prepare_sparse(&query, &mut warm).unwrap();
+    assert!(plan.retained_bytes() > 0);
+    for mode in [
+        cognivium_index_api::sparse::SparseRankMode::Exhaustive,
+        cognivium_index_api::sparse::SparseRankMode::MaxScore,
+        cognivium_index_api::sparse::SparseRankMode::BlockMaxWand,
+    ] {
+        let mut budget = ResourceBudget::new(100_000, 1, Deadline::after(Duration::from_secs(1)));
+        let (prepared, stats) = plan.search(&query, mode, None, &mut budget).unwrap();
+        assert_eq!(prepared.scores, hits.scores);
+        assert_eq!(prepared.filter_provenance, hits.filter_provenance);
+        assert!(!prepared.authoritative_acl_checked);
+        assert_eq!(
+            stats.candidates,
+            100_000 - query_budget.remaining_candidates()
+        );
+        assert_eq!(budget.remaining_io_bytes(), 1);
+    }
+    drop(plan);
     let mut scrub_budget = ResourceBudget::new(
         1_000_000,
         128 * 1024 * 1024,
@@ -347,6 +381,7 @@ fn multi_run_external_generation_is_byte_exact_queryable_and_fully_scrubbable() 
     let scrub = index.scrub(&mut scrub_budget).unwrap();
     assert_eq!(scrub.depth, IndexIntegrityDepth::FullArtifact);
     assert_eq!(scrub.checked_files, 4);
+    assert!(store.range_read_snapshot().backend_calls > hot.backend_calls);
     assert_eq!(runtime.snapshot().external_build_admissions, 1);
 }
 

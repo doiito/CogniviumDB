@@ -26,7 +26,7 @@ pub fn seed_verified_snapshot_with_io(
     limits: &BackupLimits,
     io: &BackupIo,
 ) -> Result<BackupManifest> {
-    seed_verified_snapshot_inner(source, output, limits, io, None)
+    seed_verified_snapshot_inner(source, output, limits, io, None).map(|pair| pair.0)
 }
 
 #[cfg(any(test, feature = "fault-injection"))]
@@ -38,19 +38,19 @@ pub fn seed_verified_snapshot_with_faults(
 ) -> Result<BackupManifest> {
     let governor = crate::default_governor()?;
     let io = BackupIo::shared(governor, IoContext::bulk());
-    seed_verified_snapshot_inner(source, output, limits, &io, Some(controller))
+    seed_verified_snapshot_inner(source, output, limits, &io, Some(controller)).map(|pair| pair.0)
 }
 
-fn seed_verified_snapshot_inner(
+pub(crate) fn seed_verified_snapshot_inner(
     source: &Path,
     output: &Path,
     limits: &BackupLimits,
     io: &BackupIo,
     #[cfg(any(test, feature = "fault-injection"))] controller: Option<FaultController>,
     #[cfg(not(any(test, feature = "fault-injection")))] _controller: Option<()>,
-) -> Result<BackupManifest> {
+) -> Result<(BackupManifest, crate::BackupVerification)> {
     validate_disjoint_roots(source, output)?;
-    let (source_manifest, _) =
+    let (source_manifest, verification) =
         verify_with_manifest_and_governor(source, limits, io.source(), io.context())?;
     let mut plan = BackupPlan::new(limits.clone())?;
     if let Some(digest) = source_manifest.hook_trust_snapshot_digest.clone() {
@@ -106,10 +106,10 @@ fn seed_verified_snapshot_inner(
     if verified != published || verified != source_manifest {
         return Err(corrupt("replica seed manifest changed after publication"));
     }
-    Ok(published)
+    Ok((published, verification))
 }
 
-fn validate_disjoint_roots(source: &Path, output: &Path) -> Result<()> {
+pub(crate) fn validate_disjoint_roots(source: &Path, output: &Path) -> Result<()> {
     paths::directory_chain(source)?;
     paths::directory(source)?;
     let output_parent = paths::parent(output)?;

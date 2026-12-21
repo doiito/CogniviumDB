@@ -27,6 +27,8 @@ pub enum SparseInputRole {
 #[serde(rename_all = "snake_case")]
 pub enum SparseOutputTransform {
     SpladeMaxLog1pRelu,
+    /// Non-negative per-position weights, deduplicated by vocabulary ordinal.
+    BgeM3TokenMax,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -222,6 +224,43 @@ pub struct SparseIndexQuery {
     /// their configured maximum.
     pub limit: u32,
     pub snapshot: CommitSeq,
+}
+
+/// Exact scoring strategies for an explicitly prepared, fixed sparse term set.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SparseRankMode {
+    #[default]
+    Exhaustive,
+    MaxScore,
+    BlockMaxWand,
+    /// Select an exact strategy from this query's weighted column statistics.
+    /// SparseRankStats::mode reports the chosen concrete mode.
+    Auto,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct SparseRankStats {
+    pub mode: SparseRankMode,
+    pub candidates: usize,
+    pub accepted: usize,
+    pub scored: usize,
+    pub contributions: usize,
+    pub skipped_blocks: usize,
+    pub numeric_fallback: bool,
+}
+
+/// A borrowed view of one immutable tenant and snapshot. No ACL or filter
+/// decisions are retained. Implementations must reject any term set change.
+pub trait PreparedSparse: Send + Sync + std::fmt::Debug {
+    fn retained_bytes(&self) -> usize;
+    fn search(
+        &self,
+        query: &SparseIndexQuery,
+        mode: SparseRankMode,
+        eligibility: Option<&mut dyn crate::CandidateEligibility>,
+        budget: &mut ResourceBudget,
+    ) -> Result<(cognivium_types::CandidateSet, SparseRankStats)>;
 }
 
 impl SparseEmbedding {

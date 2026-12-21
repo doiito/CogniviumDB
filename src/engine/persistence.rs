@@ -494,7 +494,24 @@ pub(super) fn apply_record_with_knowledge_predecessor(
     record: TransactionRecord,
     predecessor: Option<&Observation>,
 ) -> Result<()> {
-    validate_knowledge_sequence(state, &record)?;
+    apply_knowledge_entry(state, &record, predecessor)?;
+    state
+        .catalog
+        .statistics
+        .advance(record.commit_seq)
+        .map_err(integration_corruption)?;
+    state.commit_seq = record.commit_seq;
+    advance_replayable_index_catalog(state, CommitSeq(record.commit_seq))
+}
+
+// All children in a publication share the parent head. Advance the catalog
+// and statistics watermark exactly once, in the caller.
+pub(super) fn apply_knowledge_entry(
+    state: &mut State,
+    record: &TransactionRecord,
+    predecessor: Option<&Observation>,
+) -> Result<()> {
+    validate_knowledge_sequence(state, record)?;
     if state.knowledge.idempotency.contains_key(&(
         record.observation.tenant_id.clone(),
         record.observation.idempotency_key.clone(),
@@ -507,18 +524,18 @@ pub(super) fn apply_record_with_knowledge_predecessor(
     let observation_admission = state
         .knowledge
         .observations
-        .prepare_apply(state.commit_seq, &record)?;
+        .prepare_apply(state.commit_seq, record)?;
     hook_rules::validate_knowledge_promotion_with_projection(
         state,
-        &record,
+        record,
         predecessor,
         observation_admission.candidate_equality(),
     )?;
-    artifact_evidence::validate_record(state, &record)?;
+    artifact_evidence::validate_record(state, record)?;
     let evidence_admission = state
         .knowledge
         .evidence
-        .prepare_apply(state.commit_seq, &record)?;
+        .prepare_apply(state.commit_seq, record)?;
     state.knowledge.observations.finish(observation_admission)?;
     if let Some(admission) = evidence_admission {
         state.knowledge.evidence.finish(admission)?;
@@ -567,21 +584,14 @@ pub(super) fn apply_record_with_knowledge_predecessor(
             )
             .map_err(integration_corruption)?;
     }
-    if let Some(claim) = record.claim {
-        state.knowledge.append_claim_version(claim.clone())?;
-        state.knowledge.claims.insert(claim.id.clone(), claim);
+    if let Some(claim) = &record.claim {
+        state.knowledge.install_claim(claim.clone())?;
     }
-    state.delivery.audits.push(record.audit);
-    if let Some(outbox) = record.outbox {
-        state.delivery.outbox.push(outbox);
+    state.delivery.audits.push(record.audit.clone());
+    if let Some(outbox) = &record.outbox {
+        state.delivery.outbox.push(outbox.clone());
     }
-    state
-        .catalog
-        .statistics
-        .advance(record.commit_seq)
-        .map_err(integration_corruption)?;
-    state.commit_seq = record.commit_seq;
-    advance_replayable_index_catalog(state, CommitSeq(record.commit_seq))
+    Ok(())
 }
 
 fn validate_knowledge_sequence(state: &State, record: &TransactionRecord) -> Result<()> {
@@ -1024,8 +1034,7 @@ pub(super) fn apply_management_record_with_admissions(
                     after_statistics.as_ref(),
                 )
                 .map_err(integration_corruption)?;
-            state.knowledge.append_claim_version(next.clone())?;
-            state.knowledge.claims.insert(claim_id.clone(), next);
+            state.knowledge.install_claim(next)?;
         }
         ManagementOperation::RegisterContext { context } => {
             state.semantic.active_contexts.insert(
@@ -1566,6 +1575,7 @@ pub(super) fn apply_integration_record(state: &mut State, record: IntegrationRec
 
 #[derive(Default)]
 pub(super) struct IntegrationApplyAdmissions {
+    pub(super) batch_admissions: Option<knowledge_batch::BatchAdmissions>,
     pub(super) retention: Option<retention_catalog_admission::CatalogAdmission>,
     pub(super) policy: Option<object_policy::SecurityAdmission>,
     pub(super) resource_write: Option<object_policy::ResourceWriteAdmission>,
@@ -1699,6 +1709,7 @@ fn apply_integration_record_inner(
         IntegrationOperation::RebindIndexGenerationArtifact { .. }
     );
     let IntegrationApplyAdmissions {
+        batch_admissions,
         retention: mut admission,
         policy: mut policy_admission,
         resource_write: mut resource_write_admission,
@@ -2019,6 +2030,10 @@ fn apply_integration_record_inner(
         }
     };
     let (id, version) = match &record.operation {
+        IntegrationOperation::IngestObservationBatch { publication } => {
+            knowledge_batch::apply(state, &record, publication, batch_admissions)?;
+            (publication.receipt.batch_key.clone(), 1)
+        }
         IntegrationOperation::RecordQueryAudit { page } => {
             query_audit::validate(state, &record, page)?;
             (page.execution_id.clone(), u64::from(page.page_ordinal))
@@ -2156,39 +2171,7 @@ fn apply_integration_record_inner(
                     ));
                 }
             }
-            validate_owned(&record.tenant_id, &object.tenant_id, &object.id)?;
-            object
-                .payload
-                .validate_persisted()
-                .map_err(integration_corruption)?;
-            if !object.deleted {
-                validate_resource_references(state, &record.tenant_id, &object.payload)
-                    .map_err(as_corruption)?;
-            }
-            validate_entity_identity(state, &record.tenant_id, &object.id, &object.payload)
-                .map_err(as_corruption)?;
-            let before_statistics = state
-                .resource
-                .resources
-                .get(&object.id)
-                .and_then(resource_statistics_document);
-            let after_statistics = resource_statistics_document(object);
-            close_resource_version(state, object, record.commit_seq)?;
-            state.resource.resource_versions.push(object.clone());
-            state
-                .resource
-                .resources
-                .insert(object.id.clone(), object.clone());
-            state
-                .catalog
-                .statistics
-                .replace(
-                    &record.tenant_id,
-                    StatisticsDomain::Resource,
-                    before_statistics.as_ref(),
-                    after_statistics.as_ref(),
-                )
-                .map_err(integration_corruption)?;
+            install_resource_version(state, &record.tenant_id, record.commit_seq, object)?;
             (object.id.clone(), object.version)
         }
         IntegrationOperation::ApplyArtifactRetention { application } => {
@@ -2514,7 +2497,11 @@ fn apply_integration_record_inner(
                     CommitSeq(record.commit_seq),
                 )
                 .map_err(integration_corruption)?;
-            if actual != *reclamation {
+            // Legacy writers serialized policy order (newest first). The
+            // catalog has already rejected duplicates and illegal transitions.
+            let mut expected = reclamation.clone();
+            expected.generations.sort_unstable();
+            if actual != expected {
                 return Err(corrupt_message("index reclamation payload is inconsistent"));
             }
             (
@@ -2752,5 +2739,45 @@ pub(super) fn close_memory_version(state: &mut State, next: &MemoryRecord, seq: 
             })?;
         previous.system_to = Some(seq);
     }
+    Ok(())
+}
+
+pub(super) fn install_resource_version(
+    state: &mut State,
+    tenant: &str,
+    seq: u64,
+    object: &ResourceObject,
+) -> Result<()> {
+    validate_owned(tenant, &object.tenant_id, &object.id)?;
+    object
+        .payload
+        .validate_persisted()
+        .map_err(integration_corruption)?;
+    if !object.deleted {
+        validate_resource_references(state, tenant, &object.payload).map_err(as_corruption)?;
+    }
+    validate_entity_identity(state, tenant, &object.id, &object.payload).map_err(as_corruption)?;
+    let before_statistics = state
+        .resource
+        .resources
+        .get(&object.id)
+        .and_then(resource_statistics_document);
+    let after_statistics = resource_statistics_document(object);
+    close_resource_version(state, object, seq)?;
+    state.resource.resource_versions.push(object.clone());
+    state
+        .resource
+        .resources
+        .insert(object.id.clone(), object.clone());
+    state
+        .catalog
+        .statistics
+        .replace(
+            tenant,
+            StatisticsDomain::Resource,
+            before_statistics.as_ref(),
+            after_statistics.as_ref(),
+        )
+        .map_err(integration_corruption)?;
     Ok(())
 }

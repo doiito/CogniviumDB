@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
+source ./scripts/lib/gates.sh
+configure_native_gcc_14_2
 
 : "${COGNIVIUM_INTEGER_CODEC_ROOT:?set an existing benchmark root on persistent storage}"
 : "${COGNIVIUM_INTEGER_CODEC_REPORT:?set a new report path on persistent storage}"

@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 
 import grpc
 
-from cognivium.query.v1 import query_pb2, query_pb2_grpc
+from cognivium.query.v1 import query_pb2, query_pb2_grpc, sql_pb2, sql_pb2_grpc
 
 from .config import MAX_MESSAGE_BYTES, ClientConfig
 from .errors import (
@@ -201,6 +201,32 @@ class GrpcQueryClient:
         )
         self._stub = query_pb2_grpc.QueryServiceStub(self._channel)
 
+    def query_sql(
+        self,
+        request: Mapping[str, Any],
+        *,
+        purpose: str | None = None,
+        workspace: str | None = None,
+        timeout: float | None = None,
+    ) -> dict[str, Any]:
+        """Execute one bounded SQL query on a server built with SQL support."""
+        if self._closed:
+            raise TransportError("gRPC client is closed")
+        message, duration, bounds, metadata = _prepare_sql(
+            self._config, request, purpose, workspace, timeout
+        )
+        try:
+            result = sql_pb2_grpc.SqlServiceStub(self._channel).Execute(
+                message,
+                timeout=duration,
+                metadata=metadata,
+                wait_for_ready=False,
+                compression=grpc.Compression.NoCompression,
+            )
+        except grpc.RpcError as error:
+            raise _mapped_rpc_error(error) from None
+        return _decode_sql(result.result_json, self._config.max_response_bytes, bounds)
+
     def stream_pages(
         self,
         query: Mapping[str, Any],
@@ -269,6 +295,32 @@ class AsyncGrpcQueryClient:
         )
         self._stub = query_pb2_grpc.QueryServiceStub(self._channel)
 
+    async def query_sql(
+        self,
+        request: Mapping[str, Any],
+        *,
+        purpose: str | None = None,
+        workspace: str | None = None,
+        timeout: float | None = None,
+    ) -> dict[str, Any]:
+        """Execute one bounded SQL query on a server built with SQL support."""
+        if self._closed:
+            raise TransportError("gRPC client is closed")
+        message, duration, bounds, metadata = _prepare_sql(
+            self._config, request, purpose, workspace, timeout
+        )
+        try:
+            result = await sql_pb2_grpc.SqlServiceStub(self._channel).Execute(
+                message,
+                timeout=duration,
+                metadata=metadata,
+                wait_for_ready=False,
+                compression=grpc.Compression.NoCompression,
+            )
+        except grpc.RpcError as error:
+            raise _mapped_rpc_error(error) from None
+        return _decode_sql(result.result_json, self._config.max_response_bytes, bounds)
+
     def stream_pages(
         self,
         query: Mapping[str, Any],
@@ -323,6 +375,101 @@ class AsyncGrpcQueryClient:
         return f"AsyncGrpcQueryClient(base_url={self._config.base_url!r}, closed={self._closed!r})"
 
 
+def _metadata(config: ClientConfig, purpose: str | None, workspace: str | None) -> GrpcMetadata:
+    metadata: list[tuple[str, str]] = [
+        ("authorization", f"Bearer {config.bearer_token}"),
+    ]
+    if purpose is not None:
+        metadata.append(("x-cognivium-purpose", _context_value("purpose", purpose)))
+    if workspace is not None:
+        metadata.append(("x-cognivium-workspace", _context_value("workspace", workspace)))
+    return tuple(metadata)
+
+
+@dataclass(frozen=True)
+class _SqlBounds:
+    max_rows: int
+    snapshot_seq: int | None
+    valid_time: int | None
+
+
+def _prepare_sql(
+    config: ClientConfig,
+    request: Mapping[str, Any],
+    purpose: str | None,
+    workspace: str | None,
+    timeout: float | None,
+) -> tuple[sql_pb2.SqlRequest, float, _SqlBounds, GrpcMetadata]:
+    duration = config.request_timeout if timeout is None else timeout
+    if (
+        isinstance(duration, bool)
+        or not isinstance(duration, (float, int))
+        or not 0 < duration <= config.request_timeout
+    ):
+        raise InvalidRequestError("SQL timeout is outside the configured range")
+    data = _encode_query(request)
+    if len(data) > config.max_request_bytes:
+        raise RequestTooLargeError(config.max_request_bytes)
+    maximum = request.get("max_rows", 1000)
+    if type(maximum) is not int or not 1 <= maximum <= 10_000:
+        raise InvalidRequestError("SQL max_rows must be within 1..=10000")
+    snapshot = request.get("snapshot_seq")
+    valid_time = request.get("valid_time")
+    if snapshot is not None and (type(snapshot) is not int or not 0 <= snapshot < 2**64):
+        raise InvalidRequestError("SQL snapshot_seq must be an unsigned 64-bit integer")
+    if valid_time is not None and (
+        type(valid_time) is not int or not -(2**63) <= valid_time < 2**63
+    ):
+        raise InvalidRequestError("SQL valid_time must be a signed 64-bit integer")
+    bounds = _SqlBounds(maximum, snapshot, valid_time)
+    return (
+        sql_pb2.SqlRequest(request_json=data),
+        duration,
+        bounds,
+        _metadata(config, purpose, workspace),
+    )
+
+
+def _decode_sql(data: bytes, maximum: int, bounds: _SqlBounds) -> dict[str, Any]:
+    value = _decode_json(data, maximum)
+    if not isinstance(value, dict):
+        raise ProtocolError("invalid SQL response")
+    snapshot = value.get("snapshot_seq")
+    valid_time = value.get("valid_time")
+    rows = value.get("rows")
+    columns = value.get("columns")
+    if (
+        type(snapshot) is not int
+        or not 0 <= snapshot < 2**64
+        or type(valid_time) is not int
+        or not -(2**63) <= valid_time < 2**63
+        or (bounds.snapshot_seq is not None and snapshot != bounds.snapshot_seq)
+        or (bounds.valid_time is not None and valid_time != bounds.valid_time)
+        or not isinstance(columns, list)
+        or not all(isinstance(c, str) for c in columns)
+        or not isinstance(rows, list)
+        or len(rows) > bounds.max_rows
+        or any(
+            not isinstance(row, list)
+            or len(row) != len(columns)
+            or any(isinstance(cell, (list, dict)) for cell in row)
+            for row in rows
+        )
+    ):
+        raise ProtocolError("invalid SQL result shape")
+    if "retrieval" in value:
+        info = value["retrieval"]
+        counts = ("hits", "evidence", "links", "hits_without_evidence")
+        if (
+            not isinstance(info, dict)
+            or any(type(info.get(k)) is not int or not 0 <= info[k] < 2**64 for k in counts)
+            or info["hits_without_evidence"] > info["hits"]
+            or any(type(info.get(k)) is not bool for k in ("truncated", "degraded"))
+        ):
+            raise ProtocolError("invalid SQL retrieval receipt")
+    return value
+
+
 def _prepare_stream(
     config: ClientConfig,
     query: Mapping[str, Any],
@@ -351,20 +498,13 @@ def _prepare_stream(
     query_json = _encode_query(query)
     if len(query_json) > config.max_request_bytes:
         raise RequestTooLargeError(config.max_request_bytes)
-    metadata: list[tuple[str, str]] = [
-        ("authorization", f"Bearer {config.bearer_token}"),
-    ]
-    if purpose is not None:
-        metadata.append(("x-cognivium-purpose", _context_value("purpose", purpose)))
-    if workspace is not None:
-        metadata.append(("x-cognivium-workspace", _context_value("workspace", workspace)))
     return _PreparedStream(
         request=query_pb2.StreamPagesRequest(
             query_json=query_json,
             page_rows=page_rows,
             execution=cast(Any, _execution(execution)),
         ),
-        metadata=tuple(metadata),
+        metadata=_metadata(config, purpose, workspace),
         timeout=timeout,
         max_pages=max_pages,
         max_rows=max_rows,
@@ -403,7 +543,7 @@ def _context_value(name: str, value: str) -> str:
     if (
         not isinstance(value, str)
         or not value
-        or len(value.encode("utf-8")) > _MAX_CONTEXT_BYTES
+        or len(value) > _MAX_CONTEXT_BYTES
         or not value.isascii()
         or value.strip() != value
         or any(ord(character) < 0x20 or ord(character) == 0x7F for character in value)
@@ -413,6 +553,10 @@ def _context_value(name: str, value: str) -> str:
 
 
 def _decode_page(page_json: bytes, maximum: int) -> QueryPage:
+    return parse_query_page(_decode_json(page_json, maximum))
+
+
+def _decode_json(page_json: bytes, maximum: int) -> Any:
     if len(page_json) > maximum:
         raise ResponseTooLargeError(maximum)
     try:
@@ -423,9 +567,9 @@ def _decode_page(page_json: bytes, maximum: int) -> QueryPage:
             parse_constant=_reject_constant,
         )
         _validate_json_tree(value, maximum)
-    except (UnicodeError, ValueError, RecursionError) as error:
-        raise ProtocolError("gRPC query page is not bounded finite UTF-8 JSON") from error
-    return parse_query_page(value)
+    except (UnicodeError, ValueError, RecursionError):
+        raise ProtocolError("gRPC result is not bounded finite UTF-8 JSON") from None
+    return value
 
 
 def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:

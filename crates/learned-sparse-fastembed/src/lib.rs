@@ -21,6 +21,7 @@ use cognivium_learned_sparse_model::{
 };
 use fastembed::TokenizerFiles;
 
+pub mod bge_m3;
 mod deadline_watchdog;
 mod execution_metrics;
 pub use deadline_watchdog::CancellationSnapshot;

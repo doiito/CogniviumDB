@@ -18,6 +18,7 @@ pub(super) struct SecuredPlannedQuery {
 struct QueryIndexes {
     claim: Arc<dyn MutableIndex>,
     claim_vector: Arc<dyn MutableIndex>,
+    scalar: Arc<dyn MutableIndex>,
     resource: Arc<dyn MutableIndex>,
 }
 
@@ -35,9 +36,12 @@ pub(super) fn prepare(
         request.max_rows,
     )
     .map_err(query_error)?;
-    let indexes = indexes(database)?;
+    let indexes = indexes(database, state.commit_seq)?;
+    if let Some(statistics) = keys::statistics(&query) {
+        return finish(query, logical_plan, statistics, indexes);
+    }
     let index_watermark = indexes
-        .claim
+        .scalar
         .watermark()
         .delta_seq
         .0
@@ -46,7 +50,7 @@ pub(super) fn prepare(
         state,
         tenant,
         index_watermark,
-        QueryAccessCapabilities::from_indexes(indexes.claim.as_ref(), indexes.resource.as_ref()),
+        QueryAccessCapabilities::from_indexes(indexes.scalar.as_ref(), indexes.resource.as_ref()),
     )
     .statistics(&query)
     .map_err(query_error)?;
@@ -117,12 +121,35 @@ pub(super) fn prepare_secured(
         relationship_seeks: Vec::new(),
     };
     Ok(SecuredPlannedQuery {
-        planned: finish(query, logical_plan, statistics, indexes(database)?)?,
+        planned: finish(
+            query,
+            logical_plan,
+            statistics,
+            indexes(database, snapshot)?,
+        )?,
         authorization,
     })
 }
 
-fn indexes(database: &Database) -> Result<QueryIndexes> {
+/// Activating a dedicated text provider does not necessarily retire the
+/// shared hybrid index. Reuse only a live, synchronized Exact-capable handle.
+pub(super) fn scalar_claim_index<'a>(
+    claim: &'a Arc<dyn MutableIndex>,
+    vector: &'a Arc<dyn MutableIndex>,
+    head: u64,
+) -> &'a Arc<dyn MutableIndex> {
+    if capability_watermark(claim.as_ref(), Domain::Claim, QueryCapability::Exact).is_none()
+        && vector.descriptor().id.as_str() == "claim-current"
+        && capability_watermark(vector.as_ref(), Domain::Claim, QueryCapability::Exact)
+            == Some(head)
+    {
+        vector
+    } else {
+        claim
+    }
+}
+
+fn indexes(database: &Database, head: u64) -> Result<QueryIndexes> {
     let claim = database.claim_index.read().map_err(lock_error)?.clone();
     let claim_vector = database
         .claim_vector_index
@@ -130,7 +157,9 @@ fn indexes(database: &Database) -> Result<QueryIndexes> {
         .map_err(lock_error)?
         .clone();
     let resource = database.resource_index.read().map_err(lock_error)?.clone();
+    let scalar = scalar_claim_index(&claim, &claim_vector, head).clone();
     Ok(QueryIndexes {
+        scalar,
         claim,
         claim_vector,
         resource,
@@ -147,7 +176,7 @@ fn finish(
         .plan(&query, &logical_plan, &statistics)
         .map_err(query_error)?;
     let estimated_rows = usize::try_from(physical.estimated_rows).unwrap_or(usize::MAX);
-    let trace = QueryPlanTrace {
+    let mut trace = QueryPlanTrace {
         plan_digest: format!(
             "{}:{}",
             logical_plan.digest.algorithm, logical_plan.digest.value
@@ -196,11 +225,20 @@ fn finish(
         degraded: false,
         degradation_reason: None,
     };
+    if let Some(watermark) = capability_watermark(
+        indexes.scalar.as_ref(),
+        Domain::Claim,
+        QueryCapability::Exact,
+    ) {
+        trace
+            .index_watermarks
+            .insert("claim-scalar".into(), watermark);
+    }
     Ok(PlannedQuery {
         query,
         physical,
         trace,
-        claim_index: indexes.claim,
+        claim_index: indexes.scalar,
         resource_index: indexes.resource,
     })
 }

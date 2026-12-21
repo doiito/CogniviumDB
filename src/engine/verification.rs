@@ -106,6 +106,14 @@ pub(super) fn validate_open_policies(
     config.retention_runtime.validate()?;
     config.artifact_purge.validate()?;
     config.observation_quarantine.validate()?;
+    if let Some(external) = &config.precomputed_sparse {
+        if config.learned_sparse.is_some() {
+            return Err(Error::InvalidInput(
+                "select a single claim-sparse projection".into(),
+            ));
+        }
+        external.validate(&config.resources)?;
+    }
     learned_sparse::validate_config(config.learned_sparse.as_ref(), &config.resources)?;
     config
         .resources

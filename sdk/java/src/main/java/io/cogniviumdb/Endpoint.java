@@ -203,6 +203,10 @@ public final class Endpoint {
         return fixed("POST", "/v1/query", false, BodyPolicy.REQUIRED);
     }
 
+    public static Endpoint querySql() {
+        return fixed("POST", "/v1/query/sql", false, BodyPolicy.REQUIRED);
+    }
+
     public static Endpoint queryPage() {
         return fixed("POST", "/v1/query/pages", false, BodyPolicy.REQUIRED);
     }

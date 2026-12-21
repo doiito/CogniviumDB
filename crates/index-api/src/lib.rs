@@ -3,6 +3,7 @@
 mod artifact_build;
 mod artifact_scrub;
 mod artifact_source;
+mod eligibility;
 mod external_build;
 pub mod memory;
 pub mod partitioning;
@@ -25,6 +26,7 @@ pub use artifact_source::{
     ArtifactBufferedCursor, ArtifactByteSource, ArtifactOpenMode, ArtifactRangeFile,
     ArtifactRangeReuse, ArtifactRangeSnapshot, ArtifactSourceCursor, ArtifactSourceUsage,
 };
+pub use eligibility::{ELIGIBILITY_BATCH_SIZE, visit_filtered};
 pub use external_build::{
     ArtifactBuildWorkspace, ExternalBuildPlan, ExternalBuildProfiler, ExternalBuildProjection,
     ExternalBuildReceipt, ExternalBuildSourceShape, ExternalIndexBuildOutput, ExternalIndexBuilder,
@@ -557,6 +559,21 @@ pub trait VectorCandidateIndex: Send + Sync + std::fmt::Debug {
         limit: u32,
         budget: &mut ResourceBudget,
     ) -> Result<Vec<ResourceId>>;
+    fn search_filtered(
+        &self,
+        _tenant: &TenantId,
+        _query: &[f32],
+        _max_visits: u32,
+        _limit: u32,
+        _eligibility: &mut dyn CandidateEligibility,
+        _budget: &mut ResourceBudget,
+    ) -> Result<Vec<ResourceId>> {
+        Err(StableError::new(
+            "UNSUPPORTED_CAPABILITY",
+            "vector algorithm does not implement candidate eligibility",
+        ))
+    }
+
     fn point_count(&self) -> u64;
     fn vector_digest(&self, tenant: &TenantId, resource_id: &ResourceId) -> Result<Option<Digest>>;
     fn verify(&self) -> Result<()>;
@@ -576,6 +593,17 @@ pub trait VectorAlgorithm: Send + Sync + std::fmt::Debug {
         _input: VectorMemoryInput,
     ) -> Result<memory::IndexMemoryEstimate> {
         Err(memory::contract_required("vector algorithm build"))
+    }
+    /// Upper bound for the same input when the caller has every identity.
+    /// Include every vector-bearing upsert, even when later superseded or
+    /// deleted. Providers without a key-dependent shape keep the coarse plan.
+    fn build_memory_with_keys<'a>(
+        &self,
+        spec: &VectorBuildSpec,
+        input: VectorMemoryInput,
+        _keys: &mut dyn Iterator<Item = (&'a TenantId, &'a ResourceId)>,
+    ) -> Result<memory::IndexMemoryEstimate> {
+        self.build_memory(spec, input)
     }
     fn build(&self, spec: &VectorBuildSpec, points: &[VectorPoint]) -> Result<Vec<u8>>;
     fn open_memory(
@@ -984,10 +1012,57 @@ pub trait ArtifactStore: Send + Sync + std::fmt::Debug {
     }
 }
 
+/// Request-owned candidate eligibility. Errors abort the entire query; false
+/// excludes a result without pruning vector-navigation nodes. Implementations
+/// must charge their reads/work to the supplied original provider budget.
+pub trait CandidateEligibility {
+    fn allows(
+        &mut self,
+        tenant: &TenantId,
+        id: &ResourceId,
+        budget: &mut ResourceBudget,
+    ) -> Result<bool>;
+
+    /// Opt in only when decisions can be made before the provider processes
+    /// any of the accepted rows. Ordinary mutable callbacks remain scalar.
+    fn supports_batch(&self) -> bool {
+        false
+    }
+
+    /// Bit i is set iff ids[i] is eligible. A failure rejects the whole query.
+    /// Implementations must debit the original shared budget. Providers only
+    /// supply nonempty batches of at most ELIGIBILITY_BATCH_SIZE candidates.
+    fn allows_batch(
+        &mut self,
+        _tenant: &TenantId,
+        _ids: &[&ResourceId],
+        _budget: &mut ResourceBudget,
+    ) -> Result<u32> {
+        Err(StableError::new(
+            "UNSUPPORTED_CAPABILITY",
+            "candidate filter has no batch implementation",
+        ))
+    }
+}
+
 pub trait Index: Send + Sync + std::fmt::Debug {
     fn descriptor(&self) -> &IndexDescriptor;
     fn watermark(&self) -> IndexWatermark;
     fn search(&self, query: &IndexQuery, budget: &mut ResourceBudget) -> Result<CandidateSet>;
+    /// Candidate eligibility is evaluated before provider Top-K truncation.
+    /// Unsupported providers fail explicitly, never silently post-filter.
+    fn search_filtered(
+        &self,
+        _query: &IndexQuery,
+        _eligibility: &mut dyn CandidateEligibility,
+        _budget: &mut ResourceBudget,
+    ) -> Result<CandidateSet> {
+        Err(StableError::new(
+            "UNSUPPORTED_CAPABILITY",
+            "provider does not implement candidate eligibility",
+        ))
+    }
+
     fn statistics(&self) -> Result<IndexStatistics>;
     fn verify(&self) -> Result<()>;
 
@@ -1018,6 +1093,33 @@ pub trait Index: Send + Sync + std::fmt::Debug {
         Err(StableError::new(
             "UNSUPPORTED_CAPABILITY",
             "index does not support learned-sparse search",
+        ))
+    }
+
+    /// Apply business eligibility before selecting sparse top-K. Never emulate
+    /// this by filtering an already truncated page.
+    fn search_sparse_filtered(
+        &self,
+        _query: &sparse::SparseIndexQuery,
+        _eligibility: &mut dyn CandidateEligibility,
+        _budget: &mut ResourceBudget,
+    ) -> Result<CandidateSet> {
+        Err(StableError::new(
+            "UNSUPPORTED_CAPABILITY",
+            "index does not support filtered sparse search",
+        ))
+    }
+
+    /// Prepare a fixed term set at the current snapshot. Implementations
+    /// that cannot maintain an isolated derived representation must refuse.
+    fn prepare_sparse<'a>(
+        &'a self,
+        _query: &sparse::SparseIndexQuery,
+        _budget: &mut ResourceBudget,
+    ) -> Result<Box<dyn sparse::PreparedSparse + 'a>> {
+        Err(StableError::new(
+            "UNSUPPORTED_CAPABILITY",
+            "index does not support sparse preparation",
         ))
     }
 

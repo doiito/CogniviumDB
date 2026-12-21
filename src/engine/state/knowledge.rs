@@ -8,6 +8,8 @@ pub(crate) struct KnowledgeState {
     pub(in crate::engine) observations: ObservationDirectory,
     pub claims: HashMap<String, Claim>,
     pub claim_versions: Vec<Claim>,
+    /// Length of the commit-ordered prefix installed together with current heads.
+    ordered_versions: usize,
     /// WAL-derived ordinals only. Business payload and authorization live elsewhere.
     claim_history: BTreeMap<([u8; 32], u64), usize>,
     pub contradictions: HashMap<String, ContradictionRelation>,
@@ -60,6 +62,57 @@ impl KnowledgeState {
             .as_mut()
             .ok_or_else(|| corrupt_message("history directory memory is unavailable"))?
             .activate_live()
+    }
+
+    /// Online publication and WAL replay pair a version and its current head.
+    /// Do not trust ordering for a partial, manually populated or shuffled view.
+    pub(in crate::engine) fn install_claim(&mut self, claim: Claim) -> Result<()> {
+        let ordered = self.ordered_versions == self.claim_versions.len()
+            && self
+                .claim_versions
+                .last()
+                .is_none_or(|last| last.system_from <= claim.system_from);
+        self.append_claim_version(claim.clone())?;
+        self.claims.insert(claim.id.clone(), claim);
+        if ordered {
+            self.ordered_versions = self.claim_versions.len();
+        }
+        Ok(())
+    }
+
+    /// Returns a superset. The caller still applies its exact sequence predicate.
+    pub(in crate::engine) fn claim_history_from(&self, first: u64) -> &[Claim] {
+        let versions = self.claim_versions.as_slice();
+        if !self.ordered_claims() {
+            return versions;
+        }
+        &versions[versions.partition_point(|row| row.system_from < first)..]
+    }
+
+    fn ordered_claims(&self) -> bool {
+        self.ordered_versions == self.claim_versions.len()
+            && self.claim_history.len() == self.claim_versions.len()
+            && self.claims.len() <= self.claim_versions.len()
+    }
+
+    /// A small tail only needs to probe the affected heads. For a large tail
+    /// the previous full scan is cheaper. Always apply the caller's time filter.
+    pub(in crate::engine) fn claim_head_candidates_from(
+        &self,
+        first: u64,
+    ) -> impl Iterator<Item = &Claim> {
+        let tail = self.claim_history_from(first);
+        let probe = self.ordered_claims() && tail.len() <= self.claims.len() / 4;
+        let touched = probe
+            .then_some(tail)
+            .into_iter()
+            .flatten()
+            .filter_map(|row| {
+                self.claims.get(&row.id).filter(|current| {
+                    current.tenant_id == row.tenant_id && current.system_from == row.system_from
+                })
+            });
+        touched.chain((!probe).then(|| self.claims.values()).into_iter().flatten())
     }
 
     pub(in crate::engine) fn append_claim_version(&mut self, claim: Claim) -> Result<()> {

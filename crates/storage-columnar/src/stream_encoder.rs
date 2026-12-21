@@ -7,8 +7,8 @@ use cognivium_types::{CommitSeq, ResourceId};
 
 use crate::encode_memory::EncodeMemoryPool;
 use crate::format_v3::{
-    EncodedGroupEntry, begin_encoded_segment, encode_group_into, finish_encoded_segment,
-    segment_fixed_estimate,
+    EncodedGroupEntry, EncodedGroupParts, PrepareError, begin_encoded_segment,
+    finish_encoded_segment, prepare_group, segment_fixed_estimate, write_group_into,
 };
 use crate::typed::{
     MAX_TYPED_FIELDS, MAX_TYPED_PROJECTED_ROW_BYTES, MAX_TYPED_PROJECTOR_SCRATCH_BYTES,
@@ -237,7 +237,18 @@ impl<S: Read + Write + Seek> SortedSegmentEncoder<S> {
     }
 
     pub fn finish_into(self) -> Result<(S, SegmentEncodeStats)> {
-        let completed = self.finish_internal()?;
+        self.finish_into_observed(&mut |_, _| Ok(()))
+    }
+
+    /// Finish a V3 segment while streaming its bytes to an enclosing file proof.
+    /// The observer receives the total segment length and each consecutive slice,
+    /// from the finalized header to the footer. Discard its state on any error.
+    #[doc(hidden)]
+    pub fn finish_into_observed(
+        self,
+        observe: &mut dyn FnMut(usize, &[u8]) -> Result<()>,
+    ) -> Result<(S, SegmentEncodeStats)> {
+        let completed = self.finish_internal(observe)?;
         #[cfg(feature = "metadata-tail")]
         if completed.metadata.is_some() {
             return Err(state_error());
@@ -247,7 +258,7 @@ impl<S: Read + Write + Seek> SortedSegmentEncoder<S> {
 
     #[cfg(feature = "metadata-tail")]
     pub(crate) fn finish_metadata_tail(self) -> Result<(S, crate::MetadataTailEncodeStats)> {
-        let completed = self.finish_internal()?;
+        let completed = self.finish_internal(&mut |_, _| Ok(()))?;
         let metadata = completed.metadata.ok_or_else(state_error)?;
         Ok((
             completed.sink,
@@ -258,7 +269,10 @@ impl<S: Read + Write + Seek> SortedSegmentEncoder<S> {
         ))
     }
 
-    fn finish_internal(mut self) -> Result<CompletedSegment<S>> {
+    fn finish_internal(
+        mut self,
+        observe: &mut dyn FnMut(usize, &[u8]) -> Result<()>,
+    ) -> Result<CompletedSegment<S>> {
         if self.failed {
             return Err(state_error());
         }
@@ -290,10 +304,10 @@ impl<S: Read + Write + Seek> SortedSegmentEncoder<S> {
                     self.sink,
                     &self.entries,
                     self.row_count,
-                    min_commit,
-                    max_commit,
+                    (min_commit, max_commit),
                     &self.limits,
                     self.region_start,
+                    observe,
                 )?,
                 None,
             )
@@ -303,10 +317,10 @@ impl<S: Read + Write + Seek> SortedSegmentEncoder<S> {
             self.sink,
             &self.entries,
             self.row_count,
-            min_commit,
-            max_commit,
+            (min_commit, max_commit),
             &self.limits,
             self.region_start,
+            observe,
         )?;
         let stats = SegmentEncodeStats {
             rows: self.row_count,
@@ -442,14 +456,24 @@ impl<S: Read + Write + Seek> SortedSegmentEncoder<S> {
         if self.group.is_empty() {
             return Ok(());
         }
-        if self.entries.len() >= self.limits.max_row_groups {
-            return Err(limit("row group count exceeds configured maximum"));
-        }
         let mut group = std::mem::take(&mut self.group);
         let first_row = self
             .row_count
             .checked_sub(group.len())
             .ok_or_else(|| corrupt("row group start underflow"))?;
+        self.flush_rows(&group, first_row)?;
+        self.buffered_reservation.shrink(self.group_dynamic_bytes)?;
+        self.group_dynamic_bytes = 0;
+        self.current_buffered_estimated_bytes = BUFFER_FIXED_ESTIMATE;
+        group.clear();
+        self.group = group;
+        Ok(())
+    }
+
+    fn flush_rows(&mut self, rows: &[PhysicalRow], first_row: usize) -> Result<()> {
+        if self.entries.len() >= self.limits.max_row_groups {
+            return Err(limit("row group count exceeds configured maximum"));
+        }
         let typed_pack_limit = self
             .limits
             .max_column_bytes
@@ -457,49 +481,29 @@ impl<S: Read + Write + Seek> SortedSegmentEncoder<S> {
         let typed_scratch = self
             .codecs
             .typed_projections()
-            .encode_scratch_memory_bound(&group, MAX_TYPED_FIELDS, typed_pack_limit)?;
+            .encode_scratch_memory_bound(rows, MAX_TYPED_FIELDS, typed_pack_limit)?;
         let scratch_bytes = encode_scratch_estimate(self.current_buffered_estimated_bytes)?
             .checked_add(typed_scratch)
             .ok_or_else(|| limit("columnar typed scratch estimate overflow"))?;
-        let _scratch = self.encode_memory.reserve_scratch(scratch_bytes)?;
+        let reservation = self.encode_memory.reserve_scratch(scratch_bytes)?;
         self.maximum_scratch_admitted_bytes =
             self.maximum_scratch_admitted_bytes.max(scratch_bytes);
         self.maximum_typed_projection_scratch_bytes = self
             .maximum_typed_projection_scratch_bytes
             .max(typed_scratch);
-        #[cfg(feature = "metadata-tail")]
-        let usage = if let Some(spool) = self.metadata_tail.as_mut() {
-            crate::format_v3::encode_group_into_tail(
-                &mut self.sink,
-                spool,
-                &mut self.entries,
-                &group,
-                first_row,
-                self.region_start,
-                &self.limits,
-                &self.codecs,
-            )?
-        } else {
-            encode_group_into(
-                &mut self.sink,
-                &mut self.entries,
-                &group,
-                first_row,
-                self.region_start,
-                &self.limits,
-                &self.codecs,
-            )?
+        let (block, usage) = match prepare_group(rows, &self.limits, &self.codecs) {
+            Ok(prepared) => prepared,
+            Err(PrepareError::TooLarge(_)) if rows.len() > 1 => {
+                // All original rows remain charged. Each child reserves its own
+                // scratch after the failed attempt's allocations have dropped.
+                drop(reservation);
+                let (left, right) = rows.split_at(rows.len() / 2);
+                self.flush_rows(left, first_row)?;
+                return self.flush_rows(right, first_row + left.len());
+            }
+            Err(error) => return Err(error.into_stable()),
         };
-        #[cfg(not(feature = "metadata-tail"))]
-        let usage = encode_group_into(
-            &mut self.sink,
-            &mut self.entries,
-            &group,
-            first_row,
-            self.region_start,
-            &self.limits,
-            &self.codecs,
-        )?;
+        self.write_block(block, first_row)?;
         self.payload_codec.saturating_merge(usage.payload_codec);
         let filter_bytes = usage.filter_bytes;
         self.filter_encoded_bytes = self
@@ -530,12 +534,30 @@ impl<S: Read + Write + Seek> SortedSegmentEncoder<S> {
                 .and_then(|bytes| bytes.checked_add(typed_assembly_scratch))
                 .ok_or_else(|| limit("extension buffer estimate overflow"))?,
         );
-        self.buffered_reservation.shrink(self.group_dynamic_bytes)?;
-        self.group_dynamic_bytes = 0;
-        self.current_buffered_estimated_bytes = BUFFER_FIXED_ESTIMATE;
-        group.clear();
-        self.group = group;
         Ok(())
+    }
+
+    fn write_block(&mut self, block: EncodedGroupParts, first_row: usize) -> Result<()> {
+        #[cfg(feature = "metadata-tail")]
+        if let Some(spool) = self.metadata_tail.as_mut() {
+            return crate::format_v3::write_group_into_tail(
+                &mut self.sink,
+                spool,
+                &mut self.entries,
+                block,
+                first_row,
+                self.region_start,
+                &self.limits,
+            );
+        }
+        write_group_into(
+            &mut self.sink,
+            &mut self.entries,
+            block,
+            first_row,
+            self.region_start,
+            &self.limits,
+        )
     }
 }
 

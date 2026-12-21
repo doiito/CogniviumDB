@@ -102,7 +102,11 @@ jobs:
       - run: ./scripts/check-formal-docs.sh
       - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       - name: Prepare the offline Rust client for the bounded live gRPC test
-        run: cargo build --locked --offline -p cognivium-client --example grpc_query_live
+        run: |
+          source ./scripts/lib/grpc-live-consumer.sh
+          prepare_grpc_live_rust_consumer
+          printf 'COGNIVIUM_GRPC_RUST_EXAMPLE=%s\n' "$COGNIVIUM_GRPC_RUST_EXAMPLE" >> "$GITHUB_ENV"
+          printf 'COGNIVIUM_GRPC_RUST_EXAMPLE_SHA256=%s\n' "$COGNIVIUM_GRPC_RUST_EXAMPLE_SHA256" >> "$GITHUB_ENV"
       - name: Test all workspace targets on the native runner
         run: |
           df -h . "$RUNNER_TEMP"
@@ -130,6 +134,14 @@ jobs:
         run: ./scripts/test-mcp-server-e2e.sh
       - name: Run isolated publication fault and process recovery gates
         run: ./scripts/test-publication-faults.sh
+      - name: Verify Retention lifecycle across HTTP, five SDKs and MCP on the native architecture
+        run: ./scripts/test-retention-control-clients.sh
+      - name: Verify fail-closed API key rotation and restart
+        run: ./scripts/test-authorization-reload-e2e.sh
+      - name: Verify bounded OIDC TLS trust rotation and stale recovery
+        run: ./scripts/test-oidc-authorization-e2e.sh
+      - name: Verify OIDC maximum-scale resource and unknown-kid bounds
+        run: ./scripts/test-oidc-nonfunctional.sh
       - name: Check out pinned previous writer for downgrade rejection
         uses: actions/checkout@v4
         with:
@@ -334,9 +346,9 @@ jobs:
         run: cargo audit --version
       - name: Audit workspace dependencies
         id: audit_workspace
-        # Accept only chrono's maintenance notice while arrow-array requires it.
-        # Remove this exception when arrow-array no longer depends on chrono.
-        run: cargo audit --deny warnings --ignore RUSTSEC-2026-0543 --file Cargo.lock
+        # Accept only the approved maintenance notices for chrono and chrono-tz
+        # while Arrow and DataFusion require them.
+        run: cargo audit --deny warnings --ignore RUSTSEC-2026-0543 --ignore RUSTSEC-2026-0555 --file Cargo.lock
       - name: Audit fuzz dependencies
         if: ${{ !cancelled() && steps.audit_workspace.outcome != 'skipped' }}
         run: cargo audit --deny warnings --file fuzz/Cargo.lock

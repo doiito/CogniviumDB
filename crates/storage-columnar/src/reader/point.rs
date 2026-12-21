@@ -9,7 +9,17 @@ use crate::codec::{
     decode_authority_visible_header, decode_authority_visible_headers_batch, decode_visible,
 };
 use crate::lazy::{LazyPhysicalRow, LazyReadOperationObserver, LazyReadScope, PayloadPageReader};
-use crate::model::{GroupMetadata, GroupStorage, PhysicalRow};
+use crate::model::{GroupMetadata, GroupStorage, PhysicalRow, V3GroupLayout};
+
+// The filtered group can be sparse even for a large multi-group request.
+// Use page count only as a cost estimate. A selected row may span pages.
+fn sparse_point_group(layout: &V3GroupLayout, batch: usize, candidates: usize) -> bool {
+    let pages = layout.payload_pages.len();
+    candidates <= 8
+        && pages >= 8
+        && layout.payload_logical_bytes >= 256 * 1024
+        && (batch <= 8 || candidates <= pages / 4)
+}
 
 impl SegmentReader {
     #[inline]
@@ -105,7 +115,7 @@ impl SegmentReader {
         snapshot: CommitSeq,
         deadline: Option<Deadline>,
     ) -> Result<Vec<Option<LazyPhysicalRow>>> {
-        self.visible_lazy_batch_inner(ids, snapshot, deadline, None)
+        self.visible_lazy_batch_inner::<true>(ids, snapshot, deadline, None)
     }
 
     pub fn visible_lazy_batch_observed(
@@ -115,10 +125,19 @@ impl SegmentReader {
         deadline: Option<Deadline>,
         operation: LazyReadOperationObserver,
     ) -> Result<Vec<Option<LazyPhysicalRow>>> {
-        self.visible_lazy_batch_inner(ids, snapshot, deadline, Some(operation))
+        self.visible_lazy_batch_inner::<true>(ids, snapshot, deadline, Some(operation))
     }
 
-    fn visible_lazy_batch_inner(
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn point_batch_before_group_density(
+        &self,
+        ids: &[&ResourceId],
+        snapshot: CommitSeq,
+    ) -> Result<Vec<Option<LazyPhysicalRow>>> {
+        self.visible_lazy_batch_inner::<false>(ids, snapshot, None, None)
+    }
+
+    fn visible_lazy_batch_inner<const BY_GROUP: bool>(
         &self,
         ids: &[&ResourceId],
         snapshot: CommitSeq,
@@ -183,37 +202,41 @@ impl SegmentReader {
                     continue;
                 }
                 touched_groups += 1;
-                if self.cache_can_hold_all() {
-                    let rows = match operation.as_ref() {
-                        Some(operation) => {
-                            self.decode_after_cache_miss_observed(group, operation.source())?
-                        }
-                        None => self.decode_after_cache_miss(group)?,
+                let fits = self.cache_can_hold_all();
+                if let GroupStorage::V3(layout) = &group.storage {
+                    let sparse = if BY_GROUP {
+                        sparse_point_group(layout, ids.len(), candidates.len())
+                    } else {
+                        // Pre-1086 control, instantiated only by the paired file benchmark.
+                        fits && ids.len() <= 8
+                            && layout.payload_pages.len() >= 8
+                            && layout.payload_logical_bytes >= 256 * 1024
                     };
-                    fill_candidates_from_decoded(candidates, snapshot, rows, &mut output);
-                    continue;
-                }
-                match &group.storage {
-                    GroupStorage::V2 => {
-                        let rows = match operation.as_ref() {
-                            Some(operation) => {
-                                self.decode_uncached_rows_observed(group, operation.source())?
-                            }
-                            None => self.decode_uncached_rows(group)?,
-                        };
-                        fill_candidates_from_decoded(candidates, snapshot, rows, &mut output);
-                    }
-                    GroupStorage::V3(layout) => {
-                        self.lazy_visible_batch_group(
-                            group,
-                            layout,
-                            &candidates,
-                            snapshot,
-                            &mut output,
-                            operation.as_ref(),
-                        )?;
+                    if !fits || sparse {
+                        let metadata =
+                            self.load_metadata(group, layout, operation.as_ref(), sparse)?;
+                        if !fits || metadata.sparse.as_ref().is_some_and(|cache| !cache.full()) {
+                            self.lazy_visible_batch_group::<BY_GROUP>(
+                                (group, layout),
+                                &metadata,
+                                &candidates,
+                                snapshot,
+                                &mut output,
+                                operation.as_ref(),
+                            )?;
+                            continue;
+                        }
                     }
                 }
+                let rows = match (fits, operation.as_ref()) {
+                    (true, Some(op)) => {
+                        self.decode_after_cache_miss_observed(group, op.source())?
+                    }
+                    (true, None) => self.decode_after_cache_miss(group)?,
+                    (false, Some(op)) => self.decode_uncached_rows_observed(group, op.source())?,
+                    (false, None) => self.decode_uncached_rows(group)?,
+                };
+                fill_candidates_from_decoded(candidates, snapshot, rows, &mut output);
             }
             Ok(output)
         })();
@@ -227,16 +250,15 @@ impl SegmentReader {
         result
     }
 
-    fn lazy_visible_batch_group(
+    fn lazy_visible_batch_group<const BY_GROUP: bool>(
         &self,
-        group: &GroupMetadata,
-        layout: &crate::model::V3GroupLayout,
+        (group, layout): (&GroupMetadata, &crate::model::V3GroupLayout),
+        metadata: &crate::cache::SharedAuthorityMetadata,
         candidates: &[(usize, &ResourceId)],
         snapshot: CommitSeq,
         output: &mut [Option<LazyPhysicalRow>],
         operation: Option<&LazyReadOperationObserver>,
     ) -> Result<()> {
-        let metadata = self.load_authority_metadata(group, layout, operation)?;
         self.lazy_counters
             .record_payload_available(layout.payload_logical_bytes);
         if let Some(operation) = operation {
@@ -244,19 +266,24 @@ impl SegmentReader {
                 .counters()
                 .record_payload_available(layout.payload_logical_bytes);
         }
-        let refs = metadata.columns().each_ref().map(Box::as_ref);
-        let selected = decode_authority_visible_headers_batch(
-            refs,
-            layout.payload_logical_bytes,
-            group.row_count,
-            &self.limits,
-            candidates,
-            snapshot,
-        )?;
+        let decode = || {
+            decode_authority_visible_headers_batch(
+                metadata.columns().each_ref().map(Box::as_ref),
+                layout.payload_logical_bytes,
+                group.row_count,
+                &self.limits,
+                candidates,
+                snapshot,
+            )
+        };
+        let selected = match &metadata.sparse {
+            Some(cache) if BY_GROUP => cache.select(candidates, snapshot, &self.limits, decode),
+            _ => decode(),
+        }?;
         if selected.is_empty() {
             return Ok(());
         }
-        let page_reader = PayloadPageReader::new(
+        let mut page_reader = PayloadPageReader::new(
             Arc::clone(&self.source),
             self.region_start,
             Arc::clone(&layout.payload_pages),
@@ -265,6 +292,9 @@ impl SegmentReader {
             self.codec_registry.page_codec_runtime().clone(),
             self.decoded_groups.read_memory().clone(),
         );
+        if metadata.sparse.is_some() {
+            PayloadPageReader::reuse_sparse_payloads(&mut page_reader, metadata);
+        }
         for row in selected {
             output[row.output_index] = Some(LazyPhysicalRow::paged(
                 row.header,

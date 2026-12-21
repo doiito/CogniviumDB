@@ -69,6 +69,8 @@ mod filter_tests;
 mod hdd_codec_bench;
 #[cfg(test)]
 mod metadata_bench;
+#[cfg(all(test, target_os = "linux"))]
+mod point_density_bench;
 #[cfg(test)]
 mod typed_bench_support;
 #[cfg(test)]
@@ -134,7 +136,7 @@ pub(crate) use read_block::decode_rows;
 #[cfg(test)]
 use read_block::{decode_group, parse_block};
 #[cfg(feature = "metadata-tail")]
-pub(crate) use tail_copy::encode_group_into_tail;
+pub(crate) use tail_copy::write_group_into_tail;
 
 #[cfg(not(feature = "metadata-tail"))]
 pub(crate) fn source_is_v3(
@@ -175,17 +177,16 @@ pub(crate) fn begin_encoded_segment<S: Read + Write + Seek>(
     Ok(sink)
 }
 
-pub(crate) fn encode_group_into<S: Read + Write + Seek>(
+pub(crate) fn write_group_into<S: Read + Write + Seek>(
     sink: &mut S,
     entries: &mut Vec<EncodedGroupEntry>,
-    group: &[PhysicalRow],
+    block: EncodedGroupParts,
     first_row: usize,
     region_start: u64,
     limits: &ColumnarLimits,
-    codecs: &ColumnCodecRegistry,
-) -> Result<GroupEncodeUsage> {
+) -> Result<()> {
     let offset = relative_position(sink, region_start)?;
-    let (block, usage) = prepare_group(group, limits, codecs)?;
+    let row_count = block.row_count;
     let complete_size = entries
         .len()
         .checked_add(1)
@@ -205,21 +206,21 @@ pub(crate) fn encode_group_into<S: Read + Write + Seek>(
         offset,
         length: block_len,
         first_row,
-        row_count: group.len(),
+        row_count,
         block_crc,
         minor: block_minor,
     });
-    Ok(usage)
+    Ok(())
 }
 
 pub(crate) fn finish_encoded_segment<S: Read + Write + Seek>(
     mut sink: S,
     entries: &[EncodedGroupEntry],
     row_count: usize,
-    min_commit: CommitSeq,
-    max_commit: CommitSeq,
+    (min_commit, max_commit): (CommitSeq, CommitSeq),
     limits: &ColumnarLimits,
     region_start: u64,
+    observe: &mut dyn FnMut(usize, &[u8]) -> Result<()>,
 ) -> Result<FinishedSegment<S>> {
     let directory_offset = relative_position(&mut sink, region_start)?;
     let mut directory_header = [0u8; DIRECTORY_HEADER_LEN];
@@ -265,7 +266,6 @@ pub(crate) fn finish_encoded_segment<S: Read + Write + Seek>(
     sink.flush().map_err(io_error)?;
 
     sink.seek(SeekFrom::Start(region_start)).map_err(io_error)?;
-    let mut content_hasher = blake3::Hasher::new();
     let mut file_hasher = blake3::Hasher::new();
     let mut file_crc = cognivium_common::checksum::Hasher::new();
     let mut remaining = footer_offset;
@@ -274,9 +274,9 @@ pub(crate) fn finish_encoded_segment<S: Read + Write + Seek>(
         let requested = buffer.len().min(remaining);
         sink.read_exact(&mut buffer[..requested])
             .map_err(io_error)?;
-        content_hasher.update(&buffer[..requested]);
         file_hasher.update(&buffer[..requested]);
         file_crc.update(&buffer[..requested]);
+        observe(total_length, &buffer[..requested])?;
         remaining -= requested;
     }
 
@@ -284,13 +284,14 @@ pub(crate) fn finish_encoded_segment<S: Read + Write + Seek>(
     footer[..8].copy_from_slice(FOOTER_MAGIC);
     put_u64(&mut footer, 8, to_u64(directory_offset)?);
     put_u64(&mut footer, 16, to_u64(total_length)?);
-    footer[24..56].copy_from_slice(content_hasher.finalize().as_bytes());
+    footer[24..56].copy_from_slice(file_hasher.finalize().as_bytes());
     let footer_crc = cognivium_common::checksum::hash(&footer[..56]);
     put_u32(&mut footer, 56, footer_crc);
     sink.write_all(&footer).map_err(io_error)?;
     sink.flush().map_err(io_error)?;
     file_hasher.update(&footer);
     file_crc.update(&footer);
+    observe(total_length, &footer)?;
     Ok(FinishedSegment {
         sink,
         encoded_bytes: total_length,
@@ -314,7 +315,8 @@ struct EncodedColumn {
 }
 
 #[derive(Debug)]
-struct EncodedGroupParts {
+pub(crate) struct EncodedGroupParts {
+    row_count: usize,
     header: [u8; BLOCK_HEADER_LEN],
     descriptors: Vec<u8>,
     columns: Vec<EncodedColumn>,
@@ -357,11 +359,36 @@ impl EncodedGroupParts {
     }
 }
 
-fn prepare_group(
+// Only pre-write size checks can request a smaller group. Errors returned
+// by codecs, projectors or memory admission are terminal even with the same code.
+#[derive(Debug)]
+pub(crate) enum PrepareError {
+    TooLarge(&'static str),
+    Fatal(StableError),
+}
+
+impl From<StableError> for PrepareError {
+    fn from(error: StableError) -> Self {
+        Self::Fatal(error)
+    }
+}
+
+impl PrepareError {
+    pub(crate) fn into_stable(self) -> StableError {
+        match self {
+            Self::TooLarge(message) => limit(message),
+            Self::Fatal(error) => error,
+        }
+    }
+}
+
+type PrepareResult<T> = std::result::Result<T, PrepareError>;
+
+pub(crate) fn prepare_group(
     rows: &[PhysicalRow],
     limits: &ColumnarLimits,
     codecs: &ColumnCodecRegistry,
-) -> Result<(EncodedGroupParts, GroupEncodeUsage)> {
+) -> PrepareResult<(EncodedGroupParts, GroupEncodeUsage)> {
     let (mut columns, payload_codec) = encoded_authority_columns_accounted(rows, limits, codecs)?;
     let mut filter_bytes = 0;
     let authority_bytes = columns.iter().try_fold(0usize, |total, column| {
@@ -369,25 +396,37 @@ fn prepare_group(
             .checked_add(column.bytes.len())
             .ok_or_else(|| limit("column byte estimate overflow"))
     })?;
-    let typed_available = limits
-        .max_row_group_bytes
-        .saturating_sub(authority_bytes)
-        .saturating_sub(
-            BLOCK_HEADER_LEN
-                + BLOCK_FOOTER_LEN
-                + (AUTHORITY_COLUMN_COUNT + 2) * COLUMN_DESCRIPTOR_LEN,
+    let required_bytes = authority_bytes
+        .checked_add(
+            BLOCK_HEADER_LEN + BLOCK_FOOTER_LEN + AUTHORITY_COLUMN_COUNT * COLUMN_DESCRIPTOR_LEN,
         )
-        .min(limits.max_column_bytes);
+        .ok_or_else(|| limit("row group length overflow"))?;
+    if required_bytes > limits.max_row_group_bytes {
+        return Err(PrepareError::TooLarge(
+            "encoded row group exceeds configured byte maximum",
+        ));
+    }
     let typed = if limits.max_columns_per_group >= AUTHORITY_COLUMN_COUNT + 2 {
+        // Use the pack bound already charged by the scratch reservation.
+        // Group space is checked separately, including the uncompressed values.
         crate::typed::encode_projection_artifacts(
             rows,
             codecs.typed_projections(),
             MAX_TYPED_FIELDS_PER_GROUP,
-            typed_available,
+            limits.max_column_bytes.min(limits.max_row_group_bytes),
         )?
     } else {
         None
     };
+    if let Some(projection) = &typed {
+        let remaining =
+            (limits.max_row_group_bytes - required_bytes).saturating_sub(2 * COLUMN_DESCRIPTOR_LEN);
+        if projection.projected_value_bytes > remaining {
+            return Err(PrepareError::TooLarge(
+                "typed values exceed remaining row group space",
+            ));
+        }
+    }
     let typed_columns = usize::from(typed.is_some()) * 2;
     if limits.max_columns_per_group > AUTHORITY_COLUMN_COUNT + typed_columns {
         let available = limits
@@ -453,7 +492,7 @@ fn encoded_authority_columns_accounted(
     rows: &[PhysicalRow],
     limits: &ColumnarLimits,
     codecs: &ColumnCodecRegistry,
-) -> Result<(Vec<EncodedColumn>, PayloadCodecUsage)> {
+) -> PrepareResult<(Vec<EncodedColumn>, PayloadCodecUsage)> {
     let [
         resource_dictionary,
         id_ordinals,
@@ -507,20 +546,24 @@ fn encoded_authority_columns(
     limits: &ColumnarLimits,
     codecs: &ColumnCodecRegistry,
 ) -> Result<Vec<EncodedColumn>> {
-    encoded_authority_columns_accounted(rows, limits, codecs).map(|(columns, _)| columns)
+    encoded_authority_columns_accounted(rows, limits, codecs)
+        .map(|(columns, _)| columns)
+        .map_err(PrepareError::into_stable)
 }
 
 fn prepare_group_columns(
     rows: &[PhysicalRow],
     columns: Vec<EncodedColumn>,
     limits: &ColumnarLimits,
-) -> Result<EncodedGroupParts> {
+) -> PrepareResult<EncodedGroupParts> {
     if columns.len() < AUTHORITY_COLUMN_COUNT || columns.len() > limits.max_columns_per_group {
-        return Err(limit("encoded column count exceeds configured maximum"));
+        return Err(limit("encoded column count exceeds configured maximum").into());
     }
     for column in &columns {
         if column.bytes.len() > limits.max_column_bytes {
-            return Err(limit("encoded column exceeds configured byte maximum"));
+            return Err(PrepareError::TooLarge(
+                "encoded column exceeds configured byte maximum",
+            ));
         }
     }
     let descriptor_bytes = columns
@@ -540,7 +583,9 @@ fn prepare_group_columns(
         .checked_add(BLOCK_FOOTER_LEN)
         .ok_or_else(|| limit("row group length overflow"))?;
     if total_len > limits.max_row_group_bytes {
-        return Err(limit("encoded row group exceeds configured byte maximum"));
+        return Err(PrepareError::TooLarge(
+            "encoded row group exceeds configured byte maximum",
+        ));
     }
     let payload = columns
         .get(AUTHORITY_COLUMN_COUNT - 1)
@@ -628,6 +673,7 @@ fn prepare_group_columns(
     let footer_crc = cognivium_common::checksum::hash(&footer[..52]);
     put_u32(&mut footer, 52, footer_crc);
     Ok(EncodedGroupParts {
+        row_count: rows.len(),
         header,
         descriptors,
         columns,
@@ -644,7 +690,9 @@ fn encode_group_columns(
     columns: Vec<EncodedColumn>,
     limits: &ColumnarLimits,
 ) -> Result<Vec<u8>> {
-    prepare_group_columns(rows, columns, limits).map(EncodedGroupParts::into_bytes)
+    prepare_group_columns(rows, columns, limits)
+        .map(EncodedGroupParts::into_bytes)
+        .map_err(PrepareError::into_stable)
 }
 
 #[derive(Debug)]
@@ -673,14 +721,16 @@ fn encode_paged_payload_accounted(
     payload: &[u8],
     limits: &ColumnarLimits,
     codecs: &ColumnCodecRegistry,
-) -> Result<(Vec<u8>, PayloadCodecUsage)> {
+) -> PrepareResult<(Vec<u8>, PayloadCodecUsage)> {
     let page_count = if payload.is_empty() {
         0
     } else {
         payload.len().div_ceil(limits.payload_page_bytes)
     };
     if page_count > limits.max_payload_pages_per_group {
-        return Err(limit("payload page count exceeds configured maximum"));
+        return Err(PrepareError::TooLarge(
+            "payload page count exceeds configured maximum",
+        ));
     }
     let directory_len = PAGE_HEADER_LEN
         .checked_add(
@@ -689,6 +739,11 @@ fn encode_paged_payload_accounted(
                 .ok_or_else(|| limit("payload page directory overflow"))?,
         )
         .ok_or_else(|| limit("payload page directory overflow"))?;
+    if directory_len > limits.max_column_bytes {
+        return Err(PrepareError::TooLarge(
+            "paged payload exceeds configured column maximum",
+        ));
+    }
     let maximum_total_len = directory_len
         .checked_add(payload.len())
         .ok_or_else(|| limit("paged payload length overflow"))?;
@@ -714,7 +769,9 @@ fn encode_paged_payload_accounted(
             .checked_add(encoded_bytes.len())
             .ok_or_else(|| limit("encoded payload byte count overflow"))?;
         if next_physical_start > limits.max_column_bytes {
-            return Err(limit("paged payload exceeds configured column maximum"));
+            return Err(PrepareError::TooLarge(
+                "paged payload exceeds configured column maximum",
+            ));
         }
         let decoded_crc32 = cognivium_common::checksum::hash(page);
         usage.encoded_crc_calls = usage.encoded_crc_calls.saturating_add(1);
@@ -763,7 +820,9 @@ fn encode_paged_payload(
     limits: &ColumnarLimits,
     codecs: &ColumnCodecRegistry,
 ) -> Result<Vec<u8>> {
-    encode_paged_payload_accounted(payload, limits, codecs).map(|(bytes, _)| bytes)
+    encode_paged_payload_accounted(payload, limits, codecs)
+        .map(|(bytes, _)| bytes)
+        .map_err(PrepareError::into_stable)
 }
 
 fn encode_payload_page_accounted(
@@ -861,6 +920,17 @@ pub(crate) fn parse_source(
     codecs: &ColumnCodecRegistry,
     memory: &ReadMemoryPool,
 ) -> Result<ParsedSegment> {
+    parse_source_observed(source, region, limits, codecs, memory, &mut |_| {})
+}
+
+pub(crate) fn parse_source_observed(
+    source: &dyn ByteSource,
+    region: Range<u64>,
+    limits: &ColumnarLimits,
+    codecs: &ColumnCodecRegistry,
+    memory: &ReadMemoryPool,
+    observe: &mut dyn FnMut(&[u8]),
+) -> Result<ParsedSegment> {
     limits.validate()?;
     validate_source_region(source, &region).map_err(columnar_source_error)?;
     let segment_len = to_usize(
@@ -950,12 +1020,11 @@ pub(crate) fn parse_source(
     let mut expected_first_row = 0usize;
     let mut previous_last = crate::parse_memory::PreviousKey::default();
     let mut payload_codec_usage = PayloadCodecUsage::default();
-    let mut content_hasher = blake3::Hasher::new();
     let mut file_hasher = blake3::Hasher::new();
     let mut file_crc = cognivium_common::checksum::Hasher::new();
-    content_hasher.update(&header);
     file_hasher.update(&header);
     file_crc.update(&header);
+    observe(&header);
     for index in 0..group_count {
         let entry = DIRECTORY_HEADER_LEN + index * DIRECTORY_ENTRY_LEN;
         let offset = to_usize(read_u64_at(&directory, entry)?)?;
@@ -978,9 +1047,9 @@ pub(crate) fn parse_source(
             .filter(|end| *end <= directory_offset)
             .ok_or_else(|| corrupt("row group range is invalid"))?;
         let block = read_region(source, &region, offset, length, memory)?;
-        content_hasher.update(&block);
         file_hasher.update(&block);
         file_crc.update(&block);
+        observe(&block);
         let mut parsed = read_block::parse_admitted(
             &block,
             limits,
@@ -1032,12 +1101,14 @@ pub(crate) fn parse_source(
     if expected_offset != directory_offset || expected_first_row != row_count {
         return Err(corrupt("row groups do not cover the declared segment"));
     }
-    content_hasher.update(&directory);
     file_hasher.update(&directory);
     file_crc.update(&directory);
-    if content_hasher.finalize().as_bytes() != &content_digest {
+    if file_hasher.finalize().as_bytes() != &content_digest {
         return Err(corrupt("segment strong digest is invalid"));
     }
+    // Both regions were read up front. Replay them here in file order.
+    observe(&directory);
+    observe(&footer);
     file_hasher.update(&footer);
     file_crc.update(&footer);
     let actual_min = groups

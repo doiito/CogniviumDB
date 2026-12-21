@@ -192,6 +192,66 @@ async fn governed_http_query_page_counts_only_polled_egress() {
     drop(bytes);
 }
 
+#[cfg(feature = "sql")]
+#[tokio::test]
+async fn governed_grpc_sql_rechecks_revocation_before_its_only_frame() {
+    use http_body_util::BodyExt;
+    use prost::Message;
+    let fixture = fixture();
+    let service = app(&fixture);
+    let before = fixture.db.metrics().unwrap().query_wire_memory.used;
+    let make = |sql: &str| {
+        // The unary SQL envelope and page response both have bytes at tag 1.
+        let message = GrpcPage {
+            page_json: serde_json::json!({"sql":sql,"deadline_ms":30000})
+                .to_string()
+                .into_bytes(),
+        }
+        .encode_to_vec();
+        let mut bytes = vec![0];
+        bytes.extend_from_slice(&(message.len() as u32).to_be_bytes());
+        bytes.extend(message);
+        Request::builder()
+            .method("POST")
+            .version(axum::http::Version::HTTP_2)
+            .uri("/cognivium.query.v1.SqlService/Execute")
+            .header("authorization", "Bearer http-reader-key")
+            .header(PURPOSE_HEADER, "research")
+            .header(WORKSPACE_HEADER, "space-a")
+            .header("content-type", "application/grpc+proto")
+            .body(Body::from(bytes))
+            .unwrap()
+    };
+    let denied = service
+        .clone()
+        .oneshot(make("EXPLAIN ANALYZE SELECT id FROM resources"))
+        .await
+        .unwrap();
+    assert_eq!(denied.headers()["grpc-status"], "3");
+    let response = service
+        .oneshot(make("SELECT id FROM resources"))
+        .await
+        .unwrap();
+    assert!(
+        response.headers().get("grpc-status").is_none(),
+        "{:?}",
+        response.headers()
+    );
+    let mut body = response.into_body();
+    assert!(fixture.db.metrics().unwrap().query_wire_memory.used > before);
+    publish(&fixture, "deny", true);
+    let status = body
+        .frame()
+        .await
+        .unwrap()
+        .unwrap()
+        .into_trailers()
+        .unwrap();
+    assert!(matches!(status["grpc-status"].to_str().unwrap(), "7" | "9"));
+    assert!(body.frame().await.is_none());
+    assert_eq!(fixture.db.metrics().unwrap().query_wire_memory.used, before);
+}
+
 #[tokio::test]
 async fn governed_grpc_streams_pages_with_a_final_status_trailer() {
     use http_body_util::BodyExt;

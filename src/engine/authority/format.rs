@@ -322,10 +322,13 @@ pub(super) trait AuthorityObject: Serialize + DeserializeOwned + Clone {
     fn system_from(&self) -> u64;
     fn system_to(&self) -> Option<u64>;
     fn set_system_to(&mut self, end: Option<u64>);
+    fn pair_fields(&mut self) -> Option<paired::Fields<'_>> {
+        None
+    }
 }
 
 macro_rules! interval_authority_object {
-    ($object:ty, $domain:literal, $type_url:literal) => {
+    ($object:ty, $domain:literal, $type_url:literal $(, $pair:ident)?) => {
         impl AuthorityObject for $object {
             const DOMAIN: &'static str = $domain;
             const TYPE_URL: &'static str = $type_url;
@@ -344,15 +347,18 @@ macro_rules! interval_authority_object {
             fn set_system_to(&mut self, end: Option<u64>) {
                 self.system_to = end;
             }
+            $(fn pair_fields(&mut self) -> Option<paired::Fields<'_>> {
+                Some(paired::$pair(self))
+            })?
         }
     };
 }
 interval_authority_object!(ResourceObject, "resource", "cognivium.object.resource.v1");
-interval_authority_object!(Claim, "claim", "cognivium.object.claim.v1");
+interval_authority_object!(Claim, "claim", "cognivium.object.claim.v1", claim_fields);
 interval_authority_object!(MemoryRecord, "memory", "cognivium.object.memory.v1");
 
 macro_rules! commit_authority_object {
-    ($object:ty, $domain:literal, $type_url:literal) => {
+    ($object:ty, $domain:literal, $type_url:literal $(, $pair:ident)?) => {
         impl AuthorityObject for $object {
             const DOMAIN: &'static str = $domain;
             const TYPE_URL: &'static str = $type_url;
@@ -369,13 +375,17 @@ macro_rules! commit_authority_object {
                 None
             }
             fn set_system_to(&mut self, _end: Option<u64>) {}
+            $(fn pair_fields(&mut self) -> Option<paired::Fields<'_>> {
+                Some(paired::$pair(self))
+            })?
         }
     };
 }
 commit_authority_object!(
     Observation,
     "observation",
-    "cognivium.object.observation.v1"
+    "cognivium.object.observation.v1",
+    observation_fields
 );
 commit_authority_object!(Evidence, "evidence", "cognivium.object.evidence.v1");
 

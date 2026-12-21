@@ -56,18 +56,39 @@ pub(in crate::engine) fn render<T>(
     deadline: Deadline,
     take_content: impl FnOnce(String) -> Result<T>,
 ) -> Result<SemanticDocumentExport<T>> {
+    render_selected(
+        document,
+        context_record,
+        snapshot,
+        request,
+        deadline,
+        None,
+        take_content,
+    )
+}
+
+pub(in crate::engine) fn render_selected<T>(
+    document: SemanticDocumentRecord,
+    context_record: ContextRecord,
+    snapshot: u64,
+    request: &SemanticExportRequest,
+    deadline: Deadline,
+    pattern: Option<crate::GraphPattern<'_>>,
+    take_content: impl FnOnce(String) -> Result<T>,
+) -> Result<SemanticDocumentExport<T>> {
     deadline.check().map_err(semantic_export_error)?;
-    let context = compile_verified_context_record(&context_record)?;
-    let profile = ProcessingProfile::registered(&context_record.processing_profile, &context)
-        .map_err(integration_corruption)?;
-    if profile.name() != document.processed.profile {
-        return Err(corrupt_message(
-            "semantic document processing profile differs from pinned Context",
-        ));
-    }
+    let context = verified_context(&document.processed, &context_record)?;
     deadline.check().map_err(semantic_export_error)?;
-    let content = match request.format {
-        SemanticExportFormat::CompactedJsonLd => export_compacted_json_ld(
+    let content = match (request.format, pattern) {
+        (SemanticExportFormat::NQuads, Some(pattern)) => cognivium_semantic::query_graph(
+            &document.processed,
+            &context,
+            pattern,
+            SemanticLimits::default(),
+            request.maximum_bytes,
+            deadline,
+        ),
+        (SemanticExportFormat::CompactedJsonLd, _) => export_compacted_json_ld(
             &document.processed,
             &context,
             &context_record.document,
@@ -75,7 +96,7 @@ pub(in crate::engine) fn render<T>(
             request.maximum_bytes,
             deadline,
         ),
-        SemanticExportFormat::NQuads => export_nquads(
+        (SemanticExportFormat::NQuads, None) => export_nquads(
             &document.processed,
             &context,
             SemanticLimits::default(),
@@ -108,4 +129,45 @@ pub(in crate::engine) fn render<T>(
         content_bytes: content.len(),
         content: take_content(content)?,
     })
+}
+
+#[cfg(feature = "sql")]
+pub(in crate::engine) fn edges(
+    processed: &cognivium_semantic::ProcessedDocument,
+    record: &ContextRecord,
+    pattern: crate::GraphPattern<'_>,
+    max_bytes: usize,
+    deadline: Deadline,
+) -> Result<std::collections::BTreeSet<cognivium_semantic::GraphEdge>> {
+    deadline.check().map_err(semantic_export_error)?;
+    let context = verified_context(processed, record)?;
+    cognivium_semantic::graph_edges(
+        processed,
+        &context,
+        pattern,
+        SemanticLimits::default(),
+        max_bytes,
+        deadline,
+    )
+    .map_err(semantic_export_error)
+}
+
+#[cfg(feature = "sql")]
+pub(in crate::engine) fn validate_pattern(pattern: crate::GraphPattern<'_>) -> Result<()> {
+    cognivium_semantic::validate_graph_pattern(pattern, SemanticLimits::default())
+        .map_err(semantic_export_error)
+}
+fn verified_context(
+    processed: &cognivium_semantic::ProcessedDocument,
+    context_record: &ContextRecord,
+) -> Result<cognivium_semantic::ActiveContext> {
+    let context = compile_verified_context_record(context_record)?;
+    let profile = ProcessingProfile::registered(&context_record.processing_profile, &context)
+        .map_err(integration_corruption)?;
+    if profile.name() != processed.profile {
+        return Err(corrupt_message(
+            "semantic document processing profile differs from pinned Context",
+        ));
+    }
+    Ok(context)
 }

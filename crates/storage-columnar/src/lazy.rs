@@ -438,6 +438,7 @@ pub(crate) struct PayloadPageReader {
     page_codecs: PageCodecRuntime,
     read_memory: ReadMemoryPool,
     cached: Mutex<Option<CachedExtent>>,
+    sparse: crate::cache::WeakAuthorityMetadata,
 }
 
 #[derive(Debug)]
@@ -474,7 +475,21 @@ impl PayloadPageReader {
             page_codecs,
             read_memory,
             cached: Mutex::new(None),
+            sparse: Default::default(),
         })
+    }
+
+    pub(crate) fn reuse_sparse_payloads(
+        reader: &mut Arc<Self>,
+        metadata: &crate::cache::SharedAuthorityMetadata,
+    ) {
+        if let Some(reader) = Arc::get_mut(reader) {
+            reader.sparse = Arc::downgrade(metadata);
+        }
+    }
+
+    fn retained(&self, range: &Range<usize>) -> Option<Vec<u8>> {
+        self.sparse.upgrade()?.sparse.as_ref()?.get(range)
     }
 
     fn materialize(&self, requested: &Range<usize>) -> Result<Vec<u8>> {
@@ -527,6 +542,8 @@ impl PayloadPageReader {
             }
             let result = if range.is_empty() {
                 Ok(Vec::new())
+            } else if let Some(bytes) = self.retained(range) {
+                Ok(bytes)
             } else {
                 let (first, end) = self.requested_pages(range)?;
                 if !cached.as_ref().is_some_and(|extent| extent.contains(first)) {
@@ -573,6 +590,9 @@ impl PayloadPageReader {
     }
 
     fn materialize_checked(&self, requested: &Range<usize>) -> Result<Vec<u8>> {
+        if let Some(bytes) = self.retained(requested) {
+            return Ok(bytes);
+        }
         let mut cached = self
             .cached
             .lock()
@@ -612,6 +632,11 @@ impl PayloadPageReader {
         }
         if output.len() != requested.len() {
             return Err(corrupt("lazy payload pages do not cover requested bytes"));
+        }
+        if let Some(metadata) = self.sparse.upgrade()
+            && let Some(sparse) = &metadata.sparse
+        {
+            sparse.remember(requested, &output);
         }
         Ok(output)
     }

@@ -34,6 +34,26 @@ fn scan(
 }
 
 #[test]
+fn type_presence_tracks_atomic_publication_and_held_snapshots() {
+    let mut table = DeltaMemTable::new(limits(20)).unwrap();
+    table.apply(&[row("a", 1, RowOperation::Put)]).unwrap();
+    let old = table.snapshot();
+    assert!(old.type_presence().excludes("other"));
+    let second = typed_row("a", 2, "other", RowOperation::Delete, 0);
+    assert!(table.apply(&[second.clone(), second.clone()]).is_err());
+    assert!(table.snapshot().type_presence().excludes("other"));
+    table.apply(&[second]).unwrap();
+    assert_eq!(table.remove_through(CommitSeq(1)).unwrap(), 1);
+    let pinned = table.snapshot();
+    assert!(!pinned.type_presence().excludes("other"));
+    assert_eq!(table.remove_through(CommitSeq(2)).unwrap(), 1);
+    assert!(table.snapshot().type_presence().excludes("other"));
+    assert!(!pinned.type_presence().excludes("other"));
+    assert!(old.type_presence().excludes("other"));
+    assert!(!old.type_presence().excludes("test"));
+}
+
+#[test]
 fn resident_history_tombstones_and_nonmatching_types_are_admitted_before_output() {
     let mut table = DeltaMemTable::new(limits(20)).unwrap();
     table

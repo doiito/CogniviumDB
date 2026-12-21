@@ -368,16 +368,17 @@ fn visit_record_events(
     sink: &mut dyn FnMut(MigrationEvent, u64) -> Result<()>,
 ) -> Result<()> {
     let seq = record.commit_seq();
-    match record {
-        DurableRecord::Knowledge(record) => {
-            sink(MigrationEvent::Observation(record.observation.clone()), seq)?;
-            if let Some(evidence) = &record.evidence {
-                sink(MigrationEvent::Evidence(evidence.clone()), seq)?;
-            }
-            if let Some(claim) = &record.claim {
-                sink(MigrationEvent::Claim(claim.clone()), seq)?;
-            }
+    for record in record.knowledge_entries() {
+        sink(MigrationEvent::Observation(record.observation.clone()), seq)?;
+        if let Some(evidence) = &record.evidence {
+            sink(MigrationEvent::Evidence(evidence.clone()), seq)?;
         }
+        if let Some(claim) = &record.claim {
+            sink(MigrationEvent::Claim(claim.clone()), seq)?;
+        }
+    }
+    match record {
+        DurableRecord::Knowledge(_) => (),
         DurableRecord::Management(record) => match &record.operation {
             ManagementOperation::ExpireObservation {
                 observation_id,
@@ -486,6 +487,11 @@ fn visit_record_events(
                 sink(MigrationEvent::Resource(object.clone()), seq)?;
             }
             match &record.operation {
+                IntegrationOperation::IngestObservationBatch { publication } => {
+                    for object in publication.writes() {
+                        sink(MigrationEvent::Resource(object.clone()), seq)?;
+                    }
+                }
                 IntegrationOperation::UpsertMemory { memory }
                 | IntegrationOperation::DeleteMemory { memory } => {
                     sink(MigrationEvent::Memory(memory.clone()), seq)?;

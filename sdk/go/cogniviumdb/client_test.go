@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -68,6 +69,13 @@ func TestQueryPageEndpoint(t *testing.T) {
 	endpoint := QueryPageEndpoint()
 	if endpoint.method != http.MethodPost || endpoint.pathAndQuery != "/v1/query/pages" || endpoint.requiresIdempotency || endpoint.bodyPolicy != bodyRequired {
 		t.Fatalf("unexpected query page endpoint: %#v", endpoint)
+	}
+}
+
+func TestQuerySQLEndpoint(t *testing.T) {
+	endpoint := QuerySQLEndpoint()
+	if endpoint.method != http.MethodPost || endpoint.pathAndQuery != "/v1/query/sql" || endpoint.requiresIdempotency || endpoint.bodyPolicy != bodyRequired {
+		t.Fatalf("unexpected SQL query endpoint: %#v", endpoint)
 	}
 }
 
@@ -333,6 +341,52 @@ func TestRequestContractErrorAndBounds(t *testing.T) {
 	_, err = client.Do(context.Background(), resource, map[string]string{}, RequestOptions{})
 	if !errors.As(err, &clientError) || clientError.Kind != FailureInvalidRequest {
 		t.Fatalf("expected body policy, got %#v", err)
+	}
+}
+
+func TestSQLFixedSnapshotContract(t *testing.T) {
+	data, err := os.ReadFile("../../contract/v1-sql.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sample struct {
+		HTTP              struct{ Method, Path string }
+		Request, Response map[string]any
+	}
+	if err := json.Unmarshal(data, &sample); err != nil {
+		t.Fatal(err)
+	}
+	body, err := json.Marshal(sample.Response)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var calls atomic.Int32
+	transport := roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		calls.Add(1)
+		defer request.Body.Close()
+		if request.Method != sample.HTTP.Method || request.URL.RequestURI() != sample.HTTP.Path || request.Header.Values("Idempotency-Key") != nil {
+			t.Error("unexpected SQL method, path or idempotency header")
+		}
+		var sent map[string]any
+		if err := json.NewDecoder(request.Body).Decode(&sent); err != nil || !reflect.DeepEqual(sent, sample.Request) {
+			t.Errorf("SQL request did not preserve the fixed snapshot and budgets: %v", err)
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header: http.Header{
+				ProtocolVersionHeader: []string{ProtocolVersion},
+				"Content-Type":        []string{"application/json"},
+			},
+			Body: io.NopCloser(strings.NewReader(string(body))),
+		}, nil
+	})
+	client, err := NewClient(Config{BaseURL: "https://db.example", BearerToken: "reader-key", Transport: transport})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result map[string]any
+	if err := client.QuerySQL(context.Background(), sample.Request, &result); err != nil || calls.Load() != 1 || !reflect.DeepEqual(result, sample.Response) {
+		t.Fatalf("unexpected SQL result or call count: %v", err)
 	}
 }
 

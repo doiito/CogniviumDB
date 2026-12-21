@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
+source ./scripts/lib/gates.sh
+configure_native_gcc_14_2
 
 : "${COGNIVIUM_REPLICATION_HDD_X86_64_REPORT:?set the native x86-64 component report}"
 : "${COGNIVIUM_REPLICATION_HDD_ARM64_REPORT:?set the native ARM64 component report}"

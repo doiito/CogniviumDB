@@ -1814,7 +1814,7 @@ fn validate_encrypted_admission(
             message: "encrypted read-only replica ownership is not yet available".into(),
         });
     }
-    if config.learned_sparse.is_some() {
+    if config.learned_sparse.is_some() || config.precomputed_sparse.is_some() {
         return Err(Error::RecoveryRequired {
             code: "ENCRYPTED_LEARNED_SPARSE_UNAVAILABLE".into(),
             message: "encrypted learned-sparse startup requires its retained model owner".into(),

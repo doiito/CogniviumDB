@@ -1198,6 +1198,7 @@ fn encrypted_write_error(value: io::Error) -> StableError {
 
 fn directory_error(value: StableError) -> StableError {
     match value.code.as_str() {
+        "DEADLINE_EXCEEDED" | "IO_ADMISSION_TIMEOUT" | "IO_OPERATION_DEADLINE" => value,
         "MEMORY_BUDGET_EXCEEDED" => StableError {
             code: "ARTIFACT_MEMORY".into(),
             message: "encrypted artifact directory memory admission failed".into(),

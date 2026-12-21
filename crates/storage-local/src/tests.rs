@@ -5,6 +5,7 @@ use cognivium_types::ResourceId;
 
 use super::*;
 
+mod base_rewrite;
 mod bounded_point;
 mod deferred_open;
 mod failure_root;

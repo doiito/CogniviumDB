@@ -15,7 +15,7 @@ use cognivium_index_api::sparse::{
 use cognivium_index_api::{ExternalBuildSourceShape, IndexDelta, IndexDeltaSource};
 use cognivium_types::CommitSeq;
 
-use super::{Claim, State, claim_search_text, eligible, mutation_key};
+use super::{Claim, State, eligible, mutation_key, projection_input};
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct BatchPlan {
@@ -153,8 +153,8 @@ impl<'a> SparseAuthoritySource<'a> {
                 return Err(contract("sparse source commit exceeds its snapshot"));
             }
             let key = mutation_key(claim).map_err(|_| contract("invalid sparse source key"))?;
-            let text =
-                claim_search_text(claim).map_err(|_| contract("invalid sparse source text"))?;
+            let text = projection_input(claim, self.producer.as_ref())
+                .map_err(|_| contract("invalid sparse source text"))?;
             if text.len() as u64 > self.shape.maximum_text_bytes {
                 return Err(contract("sparse source text exceeds its planned shape"));
             }

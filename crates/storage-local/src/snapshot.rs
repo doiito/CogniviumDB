@@ -29,6 +29,12 @@ pub(crate) struct LocalSnapshot {
 }
 
 impl SnapshotReader for LocalSnapshot {
+    fn definitely_excludes_type(&self, type_url: &str) -> bool {
+        let mut types = self.files.types;
+        types.union(self.delta.type_presence());
+        types.excludes(type_url)
+    }
+
     fn open_governed_id_range(
         &self,
         request: &cognivium_storage_api::GovernedIdRangeRequest,

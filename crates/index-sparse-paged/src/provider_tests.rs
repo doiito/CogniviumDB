@@ -709,3 +709,80 @@ fn full_scrub_memory_and_io_admission_fail_closed() {
         "BUDGET_EXCEEDED"
     );
 }
+
+#[test]
+fn filtered_sparse_top_k_merges_base_and_overlay_before_eligibility() {
+    struct OnlyFirst {
+        seen: Vec<String>,
+        fail: bool,
+    }
+    impl cognivium_index_api::CandidateEligibility for OnlyFirst {
+        fn allows(
+            &mut self,
+            tenant: &TenantId,
+            id: &ResourceId,
+            budget: &mut ResourceBudget,
+        ) -> cognivium_common::Result<bool> {
+            assert_eq!(tenant.as_str(), "tenant-a");
+            budget.consume_candidates(1)?;
+            self.seen.push(id.as_str().to_owned());
+            if self.fail {
+                return Err(cognivium_common::StableError::new("FILTER_FAILURE", "test"));
+            }
+            Ok(id.as_str() == "doc-1")
+        }
+    }
+    let (provider, normalized, descriptor) = provider_and_descriptor();
+    let mut builder = provider.create(descriptor, &normalized).unwrap();
+    builder.ingest_sparse(&documents()).unwrap();
+    let output = builder.finish().unwrap();
+    for seq in [7, 8] {
+        if seq == 8 {
+            output
+                .index
+                .apply_sparse(
+                    CommitSeq(seq),
+                    &[
+                        SparseMutation::delete(key("doc-2")),
+                        SparseMutation::upsert(key("doc-3"), embedding(&[(1, 8.0), (7, 1.0)])),
+                    ],
+                    &mut budget(10, 1024 * 1024),
+                )
+                .unwrap();
+        }
+        let mut request = query(seq);
+        request.limit = 1;
+        request.embedding = embedding(&[(1, 1.0), (7, 0.1)]);
+        let mut filter = OnlyFirst {
+            seen: vec![],
+            fail: false,
+        };
+        let mut work = budget(4, 1024 * 1024);
+        let page = output
+            .index
+            .search_sparse_filtered(&request, &mut filter, &mut work)
+            .unwrap();
+        assert_eq!(page.scores.len(), 1);
+        assert_eq!(page.scores[0].id.as_str(), "doc-1");
+        assert_eq!(
+            filter.seen,
+            ["doc-1", if seq == 7 { "doc-2" } else { "doc-3" }]
+        );
+        assert_eq!(work.remaining_candidates(), 0);
+        assert!(
+            output
+                .index
+                .search_sparse_filtered(&request, &mut filter, &mut budget(3, 1024 * 1024))
+                .is_err()
+        );
+        filter.fail = true;
+        assert_eq!(
+            output
+                .index
+                .search_sparse_filtered(&request, &mut filter, &mut budget(4, 1024 * 1024))
+                .unwrap_err()
+                .code,
+            "FILTER_FAILURE"
+        );
+    }
+}

@@ -32,7 +32,11 @@ impl Plan {
                 }
                 _ => {}
             },
-            DurableRecord::Integration(_) => {}
+            DurableRecord::Integration(_) => {
+                for child in record.knowledge_entries() {
+                    add(&child.observation.id)?;
+                }
+            }
         }
         Self::from_totals(transitions, payload, has_coverage)
     }

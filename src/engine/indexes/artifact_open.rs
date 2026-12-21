@@ -38,7 +38,7 @@ impl PersistentOpenFailure {
     }
 }
 
-pub(super) fn open_persistent_generation(
+pub(in crate::engine) fn open_persistent_generation(
     state: &State,
     registry: &IndexRegistry,
     artifact_store: &dyn ArtifactStore,
@@ -48,7 +48,7 @@ pub(super) fn open_persistent_generation(
 ) -> std::result::Result<Arc<dyn MutableIndex>, PersistentOpenFailure> {
     require_sparse_runtime(generation, learned_sparse_runtime)?;
     let index = open_verified_artifact_generation(
-        state,
+        state.commit_seq,
         registry,
         artifact_store,
         index_memory,
@@ -404,8 +404,8 @@ fn sparse_catch_up_failure(error: Error) -> PersistentOpenFailure {
     PersistentOpenFailure::CatchUp { error, reason_code }
 }
 
-fn open_verified_artifact_generation(
-    state: &State,
+pub(in crate::engine) fn open_verified_artifact_generation(
+    durable_head: u64,
     registry: &IndexRegistry,
     artifact_store: &dyn ArtifactStore,
     index_memory: &IndexMemoryRuntime,
@@ -415,7 +415,7 @@ fn open_verified_artifact_generation(
         .artifact
         .as_ref()
         .ok_or_else(|| Error::Conflict("persistent generation has no artifact binding".into()))?;
-    if binding.watermark.base_seq > CommitSeq(state.commit_seq) {
+    if binding.watermark.base_seq > CommitSeq(durable_head) {
         return Err(corrupt_message(
             "index artifact base watermark exceeds durable head",
         ));
@@ -509,25 +509,10 @@ fn catch_up_index(
             reason_code: "INDEX_CATCH_UP_WATERMARK".into(),
         });
     }
-    let mut deltas = match index_id {
-        "claim-fulltext" | "claim-vector" | "claim-graph" | "claim-graph-analytics" => state
-            .knowledge
-            .claims
-            .values()
-            .filter(|claim| claim.system_from > base_seq)
-            .map(|claim| {
-                let operation =
-                    if matches!(claim.status, ClaimStatus::Verified | ClaimStatus::Contested) {
-                        DeltaOperation::Upsert
-                    } else {
-                        DeltaOperation::Delete
-                    };
-                let mut delta = claim_index_delta(claim, claim.system_from, operation)?;
-                delta.prior_vector_presence =
-                    Some(claim_vector_presence_at(state, &claim.id, base_seq));
-                Ok(delta)
-            })
-            .collect::<Result<Vec<_>>>(),
+    let deltas = match index_id {
+        "claim-fulltext" | "claim-vector" | "claim-graph" | "claim-graph-analytics" => {
+            claim_replay_deltas(state, base_seq, state.commit_seq)
+        }
         "resource-current" => state
             .resource
             .resources
@@ -565,6 +550,14 @@ fn catch_up_index(
         _ => Ok(Vec::new()),
     }
     .map_err(CatchUpFailure::engine)?;
+    apply_deltas(index, state.commit_seq, deltas)
+}
+
+fn apply_deltas(
+    index: &dyn MutableIndex,
+    head: u64,
+    mut deltas: Vec<IndexDelta>,
+) -> std::result::Result<(), CatchUpFailure> {
     deltas.sort_by(|left, right| {
         left.commit_seq
             .cmp(&right.commit_seq)
@@ -573,9 +566,111 @@ fn catch_up_index(
     for delta in deltas {
         index.apply(&[delta]).map_err(CatchUpFailure::provider)?;
     }
-    if index.watermark().delta_seq < CommitSeq(state.commit_seq) {
-        let noop = noop_index_delta(state.commit_seq).map_err(CatchUpFailure::engine)?;
+    if index.watermark().delta_seq < CommitSeq(head) {
+        let noop = noop_index_delta(head).map_err(CatchUpFailure::engine)?;
         index.apply(&[noop]).map_err(CatchUpFailure::provider)?;
     }
     Ok(())
+}
+
+/// The caller pins both the artifact and its original authority snapshot before
+/// releasing the commit lock. Later writes must never change the replay horizon.
+pub(in crate::engine) fn open_frozen_channel(
+    db: &Database,
+    snapshot: u64,
+    generation: &GenerationRecord,
+) -> Result<Arc<dyn MutableIndex>> {
+    let sparse = db.learned_sparse_runtime.as_ref();
+    require_sparse_runtime(generation, sparse).map_err(PersistentOpenFailure::into_error)?;
+    let index = open_verified_artifact_generation(
+        snapshot,
+        &db.index_registry,
+        &db.artifact_store,
+        &db.index_memory,
+        generation,
+    )?;
+    let base = index.watermark().delta_seq.0;
+    if base > snapshot || generation.watermark.delta_seq.0 > snapshot {
+        return Err(corrupt_message(
+            "frozen channel exceeds its registered head",
+        ));
+    }
+    let state = db.state.read().map_err(lock_error)?;
+    if state.commit_seq < snapshot {
+        return Err(corrupt_message(
+            "frozen channel registration is ahead of durable state",
+        ));
+    }
+    match generation.descriptor.id.as_str() {
+        "claim-fulltext" | "claim-vector" => {
+            let changes = claim_replay_deltas(&state, base, snapshot)?;
+            drop(state);
+            apply_deltas(index.as_ref(), snapshot, changes).map_err(|failure| failure.error)?;
+            index.verify().map_err(index_error)?;
+        }
+        "claim-sparse" => {
+            let runtime = sparse.expect("sparse runtime validated above");
+            let replay = |tail: &[Claim]| {
+                sparse_generation::catch_up_versions(
+                    tail,
+                    CommitSeq(snapshot),
+                    index.as_ref(),
+                    &generation.provider_config,
+                    runtime,
+                )
+            };
+            let tail = state.knowledge.claim_history_from(base.saturating_add(1));
+            if tail
+                .iter()
+                .any(|c| c.system_from > base && c.system_from <= snapshot)
+            {
+                replay(tail)?;
+            } else {
+                // All remaining commits are no-ops. No Claim references need to be held.
+                drop(state);
+                replay(&[])?;
+            }
+        }
+        _ => return Err(corrupt_message("unexpected frozen channel")),
+    }
+    if index.watermark().delta_seq != CommitSeq(snapshot) {
+        return Err(corrupt_message(
+            "frozen channel failed to reach its registered head",
+        ));
+    }
+    Ok(index)
+}
+
+fn claim_replay_deltas(state: &State, base_seq: u64, head: u64) -> Result<Vec<IndexDelta>> {
+    let project = |claim: &Claim| {
+        let operation = if matches!(claim.status, ClaimStatus::Verified | ClaimStatus::Contested) {
+            DeltaOperation::Upsert
+        } else {
+            DeltaOperation::Delete
+        };
+        let mut delta = claim_index_delta(claim, claim.system_from, operation)?;
+        delta.prior_vector_presence = Some(claim_vector_presence_at(state, claim, base_seq)?);
+        Ok(delta)
+    };
+    let first = base_seq.saturating_add(1);
+    if state.commit_seq == head {
+        return state
+            .knowledge
+            .claim_head_candidates_from(first)
+            .filter(|row| row.system_from > base_seq)
+            .map(project)
+            .collect();
+    }
+    // A version closed after registration was still the head at the pinned time.
+    state
+        .knowledge
+        .claim_history_from(first)
+        .iter()
+        .filter(|row| {
+            row.system_from > base_seq
+                && row.system_from <= head
+                && row.system_to.is_none_or(|end| head < end)
+        })
+        .map(project)
+        .collect()
 }

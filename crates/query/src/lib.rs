@@ -6,6 +6,7 @@ use cognivium_common::{Digest, Result, StableError};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+mod authority_keys;
 mod authorization;
 mod membership;
 pub use authorization::{
@@ -256,6 +257,8 @@ pub const BUILTIN_PLANNER_PROFILE: &str = "cognivium-cost-v1";
 pub enum StatisticsSource {
     IncrementalCatalog,
     AuthorityScan,
+    /// A bound on distinct primary keys, independent of row distribution.
+    KeyConstraint,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -387,6 +390,7 @@ pub enum PhysicalOperator {
     StableTopWindow,
     StablePagination,
     MembershipIndexLookup,
+    AuthorityKeyLookup,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -415,6 +419,18 @@ pub trait PhysicalPlanner: Send + Sync {
 #[derive(Debug, Default, Clone, Copy)]
 pub struct BuiltinCostPlanner;
 
+impl BuiltinCostPlanner {
+    /// Plan a typed single-snapshot request from another trusted binder.
+    /// Keep authorization, logical operators and cost selection identical to compile().
+    pub fn plan_bound(
+        &self,
+        query: &BoundQuery,
+        statistics: &QueryStatistics,
+    ) -> Result<PhysicalPlan> {
+        self.plan(query, &plan(query)?, statistics)
+    }
+}
+
 impl PhysicalPlanner for BuiltinCostPlanner {
     fn plan(
         &self,
@@ -434,6 +450,16 @@ impl PhysicalPlanner for BuiltinCostPlanner {
         let mut access_paths = Vec::new();
         let mut relationship_access = None;
         let base_cost = match query.relationship.as_ref().map(|value| value.kind) {
+            None if !stale && statistics.source == StatisticsSource::KeyConstraint => {
+                let keys = query.authority_keys().ok_or_else(|| {
+                    error(
+                        "INVALID_PHYSICAL_PLAN",
+                        "key plan requires a finite primary key set",
+                    )
+                })?;
+                operators.push(PhysicalOperator::AuthorityKeyLookup);
+                keys.len() as u64 * AUTHORITY_ROW_COST
+            }
             None => {
                 let authority_operator = match query.entity {
                     EntityKind::Claim => PhysicalOperator::AuthorityClaimScan,
@@ -552,113 +578,9 @@ impl PhysicalPlanner for BuiltinCostPlanner {
 }
 
 const AUTHORITY_ROW_COST: u64 = 4;
-const INTERSECTION_INPUT_DIVISOR: u64 = 16;
-const INTERSECTION_FIXED_COST: u64 = 8;
-const MAX_COMPOSABLE_ACCESS_PATHS: usize = 3;
-const MAX_ACCESS_CANDIDATES: usize = 16;
 
-struct AccessChoice {
-    paths: Vec<SelectedAccessPath>,
-    estimated_cost: u64,
-}
-
-fn select_access_paths(
-    query: &BoundQuery,
-    statistics: &QueryStatistics,
-    entity: EntityKind,
-    alias: &str,
-    authority_rows: u64,
-) -> Option<AccessChoice> {
-    let mut candidates: Vec<_> = statistics
-        .access_paths
-        .iter()
-        .filter(|candidate| access_candidate_matches(query, candidate, entity, alias))
-        .collect();
-    candidates.sort_by_key(|candidate| {
-        (
-            &candidate.constraint,
-            candidate.estimated_cost,
-            candidate.estimated_rows,
-            candidate.method,
-            candidate.alias.as_str(),
-            std::cmp::Reverse(candidate.watermark),
-        )
-    });
-    candidates.dedup_by(|left, right| left.constraint == right.constraint);
-    candidates.sort_by_key(|candidate| {
-        (
-            candidate.method,
-            &candidate.constraint,
-            candidate.alias.as_str(),
-            candidate.estimated_rows,
-            candidate.estimated_cost,
-            candidate.watermark,
-        )
-    });
-    candidates.truncate(MAX_ACCESS_CANDIDATES);
-
-    let mut combinations = Vec::new();
-    for first in 0..candidates.len() {
-        combinations.push(vec![candidates[first]]);
-        for second in first + 1..candidates.len() {
-            combinations.push(vec![candidates[first], candidates[second]]);
-            for third in second + 1..candidates.len() {
-                combinations.push(vec![
-                    candidates[first],
-                    candidates[second],
-                    candidates[third],
-                ]);
-            }
-        }
-    }
-    combinations
-        .into_iter()
-        .filter(|paths| paths.len() <= MAX_COMPOSABLE_ACCESS_PATHS)
-        .map(|paths| {
-            let estimated_rows = estimate_intersection_rows(&paths, authority_rows);
-            let lookup_cost = paths
-                .iter()
-                .fold(0_u64, |cost, path| cost.saturating_add(path.estimated_cost));
-            let intersection_cost = if paths.len() == 1 {
-                0
-            } else {
-                paths
-                    .iter()
-                    .fold(0_u64, |rows, path| rows.saturating_add(path.estimated_rows))
-                    .div_ceil(INTERSECTION_INPUT_DIVISOR)
-                    .saturating_add(INTERSECTION_FIXED_COST)
-            };
-            let estimated_cost = lookup_cost
-                .saturating_add(intersection_cost)
-                .saturating_add(estimated_rows.saturating_mul(AUTHORITY_ROW_COST));
-            AccessChoice {
-                paths: paths
-                    .into_iter()
-                    .map(|path| SelectedAccessPath {
-                        method: path.method,
-                        entity: path.entity,
-                        alias: path.alias.clone(),
-                        constraint: path.constraint.clone(),
-                        estimated_rows: quantize_cardinality(path.estimated_rows),
-                        estimated_cost: quantize_cardinality(path.estimated_cost),
-                        watermark: path.watermark,
-                    })
-                    .collect(),
-                estimated_cost,
-            }
-        })
-        .min_by_key(|choice| {
-            (
-                choice.estimated_cost,
-                choice.paths.len(),
-                choice
-                    .paths
-                    .iter()
-                    .map(|path| (path.method, path.constraint.clone()))
-                    .collect::<Vec<_>>(),
-            )
-        })
-}
+mod access_selection;
+use access_selection::select_access_paths;
 
 fn access_candidate_matches(
     query: &BoundQuery,
@@ -918,24 +840,6 @@ const fn relationship_strategy_operator(strategy: RelationshipAccessStrategy) ->
         RelationshipAccessStrategy::ClaimDriven => PhysicalOperator::ClaimThenIdentityLookup,
         RelationshipAccessStrategy::ResourceDriven => PhysicalOperator::ResourceThenClaimAdjacency,
     }
-}
-
-fn estimate_intersection_rows(paths: &[&AccessPathCandidate], authority_rows: u64) -> u64 {
-    if paths.is_empty() || authority_rows == 0 {
-        return 0;
-    }
-    let mut estimate = authority_rows as u128;
-    for path in paths {
-        estimate = estimate
-            .saturating_mul(path.estimated_rows as u128)
-            .div_ceil(authority_rows as u128);
-    }
-    let minimum = paths
-        .iter()
-        .map(|path| path.estimated_rows)
-        .min()
-        .unwrap_or_default();
-    u64::try_from(estimate).unwrap_or(u64::MAX).min(minimum)
 }
 
 fn access_method_matches(method: AccessMethod, operator: PredicateOperator, value: &Value) -> bool {

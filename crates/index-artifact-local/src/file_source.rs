@@ -295,6 +295,11 @@ impl GovernedArtifactSource {
 }
 
 impl ArtifactByteSource for GovernedArtifactSource {
+    fn validate_prepared_read(&self, deadline: Deadline) -> std::io::Result<()> {
+        self.range_reuse().ok_or(ErrorKind::Unsupported)?;
+        self.check_replay(deadline)
+    }
+
     fn range_reuse(&self) -> Option<&dyn ArtifactRangeReuse> {
         (self._owner.is_some() && self.has_stamp()).then_some(self)
     }
@@ -402,7 +407,20 @@ mod tests {
         )
         .unwrap();
         assert!(source.range_reuse().is_none());
+        assert!(
+            source
+                .validate_prepared_read(Deadline::unbounded())
+                .is_err()
+        );
         let source = source.with_owner(Arc::new(()));
+        source
+            .validate_prepared_read(Deadline::unbounded())
+            .unwrap();
+        assert!(
+            source
+                .validate_prepared_read(Deadline::after(std::time::Duration::ZERO))
+                .is_err()
+        );
         let reader = source.range_reuse().unwrap();
         let mut output = [0; 3];
         let mut entry = [0; 3];
@@ -425,6 +443,13 @@ mod tests {
         );
         assert_eq!(source.usage(), before);
         fs::write(&path, b"changed length").unwrap();
+        assert_eq!(
+            source
+                .validate_prepared_read(Deadline::unbounded())
+                .unwrap_err()
+                .kind(),
+            ErrorKind::InvalidData
+        );
         assert_eq!(
             reader
                 .replay(1, &mut output, &entry, Deadline::unbounded())

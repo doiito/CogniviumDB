@@ -3,11 +3,13 @@ use super::{
     PagedSparseReadBudget, PagedWeightedPosting, PostingExtent, PostingExtentReader, PostingSpan,
     Result, TermKey, VerifiedPostingSummary, corrupt,
 };
+use crate::range_reuse::{Cache, Pending};
 use crate::source_io::read_source;
 
 const MAX_RUN: u64 = 256 * 1024;
 
-struct Run {
+struct Run<'a> {
+    pending: Option<Pending<'a>>,
     start: u64,
     consumed: usize,
     bytes: Vec<u8>,
@@ -15,19 +17,25 @@ struct Run {
 
 pub(crate) struct RunReader<'a> {
     reader: &'a PostingExtentReader,
-    run: Option<Run>,
+    cache: Option<&'a Cache>,
+    run: Option<Run<'a>>,
 }
 
 impl PostingExtentReader {
     pub(crate) fn run_reader(&self) -> RunReader<'_> {
         RunReader {
             reader: self,
+            cache: None,
             run: None,
         }
     }
 }
 
-impl RunReader<'_> {
+impl<'source> RunReader<'source> {
+    pub(crate) fn with_cache(mut self, cache: Option<&'source Cache>) -> Self {
+        self.cache = cache;
+        self
+    }
     // Stop before a questionable successor. Its error belongs to its turn.
     fn run_length(
         &self,
@@ -87,13 +95,21 @@ impl RunReader<'_> {
                 leaf_charge,
                 budget.remaining_io(),
             )?;
-            if length as u64 == extent.length {
-                return self.reader.visit_verified(key, extent, budget, visitor);
-            }
+            let (bytes, pending) = match self.cache.filter(|c| c.fits(length)) {
+                Some(cache) => cache.read(extent.offset, length, budget)?,
+                None if length as u64 == extent.length => {
+                    return self.reader.visit_verified(key, extent, budget, visitor);
+                }
+                None => (
+                    read_source(&*self.reader.source, extent.offset, length, budget)?,
+                    None,
+                ),
+            };
             Run {
                 start: extent.offset,
                 consumed: 0,
-                bytes: read_source(&*self.reader.source, extent.offset, length, budget)?,
+                bytes,
+                pending,
             }
         };
         if run.start.checked_add(run.consumed as u64) != Some(extent.offset) {
@@ -114,6 +130,8 @@ impl RunReader<'_> {
         run.consumed = end;
         if end < run.bytes.len() {
             self.run = Some(run);
+        } else if let Some(pending) = run.pending {
+            pending.publish();
         }
         Ok(summary)
     }

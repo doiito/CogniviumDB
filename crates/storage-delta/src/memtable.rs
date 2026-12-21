@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use cognivium_common::{MemoryUsage, Result, Retained, SharedMemoryBudget, StableError};
 use cognivium_persistent_map::{Cursor, Entry, PersistentMap};
-use cognivium_storage_columnar::{ColumnarLimits, PhysicalRow};
+use cognivium_storage_columnar::{ColumnarLimits, PhysicalRow, TypePresence};
 use cognivium_types::{CommitSeq, ResourceId};
 
 type Key = (ResourceId, CommitSeq);
@@ -45,6 +45,7 @@ impl DeltaLimits {
 
 #[derive(Debug, Clone)]
 pub struct DeltaSnapshot {
+    types: TypePresence,
     rows: Rows,
     logical_bytes: usize,
 }
@@ -53,17 +54,23 @@ impl Default for DeltaSnapshot {
     fn default() -> Self {
         Self {
             rows: Rows::new(SharedMemoryBudget::new(0)),
+            types: TypePresence::default(),
             logical_bytes: 0,
         }
     }
 }
 
 impl DeltaSnapshot {
+    pub fn type_presence(&self) -> TypePresence {
+        self.types
+    }
+
     /// Empty logical suffix sponsored by the caller's existing account.
     /// Shares its identity without allocating a new pool or any map nodes.
     pub fn empty_with_memory(memory: SharedMemoryBudget) -> Self {
         Self {
             rows: Rows::new(memory),
+            types: TypePresence::default(),
             logical_bytes: 0,
         }
     }
@@ -150,6 +157,7 @@ impl Iterator for DeltaCursor {
 
 #[derive(Debug, Clone)]
 pub struct DeltaMemTable {
+    types: TypePresence,
     limits: DeltaLimits,
     rows: Rows,
     logical_bytes: usize,
@@ -172,6 +180,7 @@ impl DeltaMemTable {
         Ok(Self {
             limits,
             rows: Rows::new(budget),
+            types: TypePresence::default(),
             logical_bytes: 0,
         })
     }
@@ -191,6 +200,7 @@ impl DeltaMemTable {
 
     pub fn snapshot(&self) -> DeltaSnapshot {
         DeltaSnapshot {
+            types: self.types,
             rows: self.rows.clone(),
             logical_bytes: self.logical_bytes,
         }
@@ -228,7 +238,9 @@ impl DeltaMemTable {
         }
         // Install only after every reservation succeeds; failure drops the candidate.
         let mut candidate = self.rows.clone();
+        let mut types = self.types;
         for row in rows {
+            types.include(&row.type_url);
             let retained = Arc::new(
                 Retained::new(self.rows.budget(), retained_row_heap_bytes(row)?, || {
                     row.clone()
@@ -248,6 +260,7 @@ impl DeltaMemTable {
                 .map_err(memory_error)?;
         }
         self.rows = candidate;
+        self.types = types;
         self.logical_bytes = final_bytes;
         Ok(())
     }
@@ -267,7 +280,10 @@ impl DeltaMemTable {
             .ok_or_else(|| StableError::new("DELTA_CORRUPT", "delta logical bytes underflow"))?;
         if removed == self.rows.len() {
             self.rows.clear();
+            self.types = TypePresence::default();
         } else {
+            // Remaining entries may share filter bits with removed rows.
+            // Keep conservative positives until the table is empty.
             let mut candidate = self.rows.clone();
             for entry in self.rows.cursor().filter(|entry| entry.key.1 <= target) {
                 candidate.try_remove(&entry.key).map_err(memory_error)?;

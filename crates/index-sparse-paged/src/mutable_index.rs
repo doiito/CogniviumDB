@@ -332,12 +332,54 @@ impl PagedSparseIndex {
         Ok(())
     }
 
+    pub(crate) fn base(&self) -> &PagedSparseBase {
+        &self.base
+    }
+
+    pub(crate) fn prepare_terms(
+        &self,
+        query: &cognivium_index_api::sparse::SparseIndexQuery,
+        budget: &mut ResourceBudget,
+    ) -> Result<crate::query::prepared::Table> {
+        let overlay = self
+            .overlay
+            .read()
+            .map(|overlay| Arc::clone(&overlay))
+            .map_err(|_| lock_error())?;
+        if query.snapshot != overlay.data.watermark {
+            return Err(StableError::new(
+                "SPARSE_SNAPSHOT_UNAVAILABLE",
+                "sparse preparation snapshot changed",
+            ));
+        }
+        match overlay.data.tenants.get(&query.tenant) {
+            Some(data) => self
+                .base
+                .prepare_terms(query, &data.changed, &data.postings, budget),
+            None => self
+                .base
+                .prepare_terms(query, &BTreeSet::new(), &BTreeMap::new(), budget),
+        }
+    }
+
     pub fn search(
         &self,
         tenant: &TenantId,
         query: &SparseEmbedding,
         limit: usize,
         snapshot: CommitSeq,
+        budget: &mut ResourceBudget,
+    ) -> Result<Vec<SparseSearchHit>> {
+        self.search_with_eligibility(tenant, query, limit, snapshot, None, budget)
+    }
+
+    pub(crate) fn search_with_eligibility(
+        &self,
+        tenant: &TenantId,
+        query: &SparseEmbedding,
+        limit: usize,
+        snapshot: CommitSeq,
+        eligibility: Option<&mut dyn cognivium_index_api::CandidateEligibility>,
         budget: &mut ResourceBudget,
     ) -> Result<Vec<SparseSearchHit>> {
         let overlay = self
@@ -362,6 +404,7 @@ impl PagedSparseIndex {
             overlay.data.watermark,
             changed,
             postings,
+            eligibility,
             budget,
         )
     }

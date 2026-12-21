@@ -37,6 +37,7 @@ ACTION_EXTRACTORS = {
     "QueryExecute",
     "QueryPageExecute",
     "GrpcQueryPageExecute",
+    "GrpcSqlExecute",
     "RetrievalExecute",
     "IndexRead",
     "IndexManage",

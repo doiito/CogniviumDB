@@ -23,6 +23,7 @@ mod read_scope;
 mod reader;
 mod source;
 mod source_schema_summary;
+pub use source_schema_summary::TypePresence;
 mod stream_encoder;
 mod typed;
 
@@ -649,6 +650,85 @@ mod tests {
             "COLUMNAR_ENCODER_STATE"
         );
         assert_eq!(failed.finish().unwrap_err().code, "COLUMNAR_ENCODER_STATE");
+    }
+
+    #[test]
+    fn encoded_limits_split_before_writing_v3_groups() {
+        let rows: Vec<_> = (1..=4)
+            .map(|seq| {
+                let mut value = row("a", seq, "type", RowOperation::Put);
+                value.payload = vec![seq as u8; 1000];
+                value
+            })
+            .collect();
+        for (group_bytes, column_bytes, pages, expected) in [
+            (4300, 4300, 4, 2),
+            (10000, 4100, 4, 2),
+            (10000, 10000, 1, 4),
+            (10000, 10000, 4, 1),
+        ] {
+            let bounded = ColumnarLimits {
+                row_group_rows: 4,
+                max_row_group_bytes: group_bytes,
+                max_column_bytes: column_bytes,
+                payload_page_bytes: 1024,
+                max_payload_pages_per_group: pages,
+                ..limits()
+            };
+            let root = SharedMemoryBudget::new(maximum_encode_memory_bytes(&bounded).unwrap());
+            let mut encoder = SortedSegmentEncoder::with_sink_at_and_codecs_and_memory(
+                Cursor::new(Vec::new()),
+                0,
+                bounded.clone(),
+                Arc::new(ColumnCodecRegistry::with_builtins()),
+                EncodeMemoryPool::new(&root),
+            )
+            .unwrap();
+            for value in &rows {
+                encoder.push(value.clone()).unwrap();
+            }
+            let (bytes, stats) = encoder.finish().unwrap();
+            assert_eq!(root.usage().used, 0);
+            assert_eq!(stats.groups, expected);
+            assert_eq!(stats.maximum_buffered_rows, 4);
+            assert_eq!(stats.payload_codec.raw_pages, 4);
+            let reader = SegmentReader::open(bytes, bounded).unwrap();
+            reader.verify().unwrap();
+            assert_eq!(reader.all_rows().unwrap(), rows);
+            for value in &rows {
+                assert_eq!(
+                    reader.visible_rows(value.commit_seq).unwrap(),
+                    vec![value.clone()]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn encoded_limits_refuse_one_oversized_row_or_too_many_split_groups() {
+        for (group_bytes, reason) in [
+            (1200, "encoded row group exceeds configured byte maximum"),
+            (2600, "row group count exceeds configured maximum"),
+        ] {
+            let bounded = ColumnarLimits {
+                row_group_rows: 2,
+                max_row_group_bytes: group_bytes,
+                payload_page_bytes: 1024,
+                max_cached_row_groups: 1,
+                max_row_groups: 1,
+                ..limits()
+            };
+            let mut a = row("a", 1, "type", RowOperation::Put);
+            let mut b = row("b", 2, "type", RowOperation::Put);
+            a.payload = vec![1; 1000];
+            b.payload = vec![2; 1000];
+            let mut encoder = SortedSegmentEncoder::new(bounded).unwrap();
+            encoder.push(a).unwrap();
+            let error = encoder.push(b).unwrap_err();
+            assert_eq!(error.code, "COLUMNAR_LIMIT");
+            assert_eq!(error.message, reason);
+            assert_eq!(encoder.finish().unwrap_err().code, "COLUMNAR_ENCODER_STATE");
+        }
     }
 
     #[test]

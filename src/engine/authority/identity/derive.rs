@@ -30,28 +30,29 @@ pub(in crate::engine::authority) fn visit(
             object.deleted,
         )
     };
-    match record {
-        DurableRecord::Knowledge(record) => {
+    for record in record.knowledge_entries() {
+        emit(
+            &record.observation.tenant_id,
+            &record.observation.id,
+            ObjectKind::Observation,
+            seq,
+            false,
+        )?;
+        if let Some(evidence) = &record.evidence {
             emit(
-                &record.observation.tenant_id,
-                &record.observation.id,
-                ObjectKind::Observation,
-                seq,
+                &evidence.tenant_id,
+                &evidence.id,
+                ObjectKind::Evidence,
+                1,
                 false,
             )?;
-            if let Some(evidence) = &record.evidence {
-                emit(
-                    &evidence.tenant_id,
-                    &evidence.id,
-                    ObjectKind::Evidence,
-                    1,
-                    false,
-                )?;
-            }
-            if let Some(claim) = &record.claim {
-                emit(&claim.tenant_id, &claim.id, ObjectKind::Claim, seq, false)?;
-            }
         }
+        if let Some(claim) = &record.claim {
+            emit(&claim.tenant_id, &claim.id, ObjectKind::Claim, seq, false)?;
+        }
+    }
+    match record {
+        DurableRecord::Knowledge(_) => (),
         DurableRecord::Management(record) => match &record.operation {
             ManagementOperation::ExpireObservation { observation_id, .. } => emit(
                 &record.tenant_id,
@@ -110,6 +111,12 @@ pub(in crate::engine::authority) fn visit(
             _ => {}
         },
         DurableRecord::Integration(record) => match &record.operation {
+            IntegrationOperation::IngestObservationBatch { publication } => {
+                for object in publication.writes() {
+                    let (kind, version, deleted) = resource(object);
+                    emit(&object.tenant_id, &object.id, kind, version, deleted)?;
+                }
+            }
             IntegrationOperation::CreateLabeledResource { object, .. }
             | IntegrationOperation::UpsertResource { object }
             | IntegrationOperation::DeleteResource { object }

@@ -76,6 +76,43 @@ Java使用`ClientConfig.builder(...).serverCAFile(...).clientCertificateFile(...
 
 ## Rust
 
+### 只读 SQL
+
+服务端需启用 `sql`，调用方需有 `query.execute`。HTTP 为
+`POST /v1/query/sql`。Rust 和 Python 调用 `query_sql`，Go 调用
+`QuerySQL`，TypeScript 和 Java 调用 `querySql`。请求和响应示例见
+[共享样例](contract/v1-sql.json)。样例中的水位 37 需要在数据库中存在。
+使用当前快照时省略 `snapshot_seq`。显式指定 `valid_time`、`max_rows`、
+`max_scan_rows` 与 `deadline_ms`，保留结果中的列顺序、重复行与空值。
+使用检索或图资源还需要对应的 `retrieval.execute` 或 `semantic.read`。
+启用对象策略的 SQL 不开放这两种额外输入。
+
+Python 安装 `cogniviumdb[grpc]` 后可直接调用一元 gRPC。
+
+```python
+from cogniviumdb import ClientConfig
+from cogniviumdb.grpc_query import GrpcQueryClient
+
+request = {
+    "sql": "SELECT subject FROM claims WHERE subject='知识库' LIMIT 2",
+    "valid_time": 1000,
+    "max_rows": 2,
+    "max_scan_rows": 128,
+    "deadline_ms": 1000,
+}
+with GrpcQueryClient(ClientConfig(base_url, token)) as client:
+    result = client.query_sql(request, timeout=1.0)
+```
+
+异步方式为 `async with AsyncGrpcQueryClient(config) as client` 配合
+`await client.query_sql(request, timeout=1.0)`。其他语言的 gRPC 可按
+[sql.proto](../proto/cognivium/query/v1/sql.proto) 生成标准桩。调用
+`/cognivium.query.v1.SqlService/Execute`，携带 Bearer 元数据。
+`request_json` 与 `result_json` 包含 UTF-8 JSON。样例的两个十六进制
+向量按字段原序、无多余空白序列化，不含 gRPC 五字节头。该方法一次返回
+完整的有界结果，无续页和自动重试。服务端按客户端超时、请求预算及
+服务限时中最早的截止点执行。
+
 ### production gRPC 查询流
 
 `cognivium-client` 的 `GrpcQueryClient` 是公开异步 consumer，不是测试用 tonic adapter。它只连接

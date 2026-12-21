@@ -45,6 +45,7 @@ pub(super) fn digest_validated(manifest: &SparseModelBundleManifest) -> Digest {
     hash.update(&identity.vocabulary_size.to_le_bytes());
     hash.update(&[match identity.output_transform {
         SparseOutputTransform::SpladeMaxLog1pRelu => 1,
+        SparseOutputTransform::BgeM3TokenMax => 2,
     }]);
     let limits = manifest.inference_limits;
     hash.update(&limits.maximum_input_bytes.to_le_bytes());

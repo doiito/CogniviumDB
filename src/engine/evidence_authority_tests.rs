@@ -4,6 +4,7 @@ use crate::engine::test_tempdir as tempfile;
 
 mod batch;
 mod directory;
+mod indexed;
 mod query;
 mod source_buffer;
 

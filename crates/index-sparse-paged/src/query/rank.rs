@@ -1,16 +1,21 @@
 //! Bound the result buffer independently of the number of scored documents.
 use std::cmp::Ordering;
 
-use super::{BTreeMap, CommitSeq, ResourceId, Result, SparseSearchHit, corrupt};
+use super::{CommitSeq, ResourceBudget, ResourceId, Result, SparseSearchHit, TenantId, corrupt};
+use cognivium_index_api::{CandidateEligibility, visit_filtered};
 
 pub(super) fn select_hits(
-    scores: BTreeMap<ResourceId, (f64, CommitSeq)>,
+    scores: impl IntoIterator<Item = (ResourceId, (f64, CommitSeq)), IntoIter: ExactSizeIterator>,
     limit: usize,
+    tenant: &TenantId,
+    eligibility: Option<&mut dyn CandidateEligibility>,
+    budget: &mut ResourceBudget,
 ) -> Result<Vec<SparseSearchHit>> {
     debug_assert_ne!(limit, 0);
+    let scores = scores.into_iter();
     let window = scores.len().min(limit.saturating_mul(2));
     let mut hits = Vec::with_capacity(window);
-    for (resource_id, (score, source_commit)) in scores {
+    let mut push = |resource_id, (score, source_commit): (f64, CommitSeq)| {
         // Even a candidate outside the final prefix must have a valid f32 score.
         let score = score as f32;
         if !score.is_finite() || score <= 0.0 {
@@ -24,6 +29,33 @@ pub(super) fn select_hits(
             score,
             source_commit,
         });
+        Ok(())
+    };
+    if let Some(filter) = eligibility {
+        // Only finalized, unmasked IDs reach the filter, once each. Continue
+        // callbacks after an invalid score to preserve the original priority
+        // of filter errors and the deadline over score conversion.
+        let mut status = Ok(());
+        let rows = scores.map(|(id, values)| Ok((std::borrow::Cow::Owned(id), values)));
+        visit_filtered(
+            tenant,
+            rows,
+            usize::MAX,
+            filter,
+            budget,
+            |id, values, accepted, _| {
+                if accepted && status.is_ok() {
+                    status = push(id.into_owned(), values);
+                }
+                Ok(())
+            },
+        )?;
+        budget.check_deadline()?;
+        status?;
+    } else {
+        for (id, values) in scores {
+            push(id, values)?;
+        }
     }
     keep_best(&mut hits, limit);
     // IDs are unique in the score map, so equal scores still have a total order.

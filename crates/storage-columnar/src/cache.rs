@@ -11,6 +11,8 @@ use crate::read_memory::ReadMemoryPool;
 use crate::stream_encoder::maximum_encode_memory_bytes;
 
 mod authority;
+mod sparse;
+pub(crate) type WeakAuthorityMetadata = std::sync::Weak<authority::AuthorityMetadata>;
 #[cfg(test)]
 mod recency_tests;
 
@@ -598,6 +600,22 @@ impl RowGroupCachePool {
                 state.oversized_bypasses = state.oversized_bypasses.saturating_add(1);
                 None
             } else {
+                // Prefer replacing this group's point slices over displacing
+                // a different hot group. A lazy reader may finish from its source.
+                if state.authority_entries.get(key).is_some_and(|e| {
+                    e.metadata.sparse.is_some() && Arc::strong_count(&e.metadata) == 1
+                }) && let Some(entry) = state.authority_entries.remove(key)
+                {
+                    state
+                        .recency
+                        .remove(&(entry.last_access, ResidentCacheKey::Authority(key.clone())));
+                    state.estimated_bytes = state
+                        .estimated_bytes
+                        .checked_sub(entry.estimated_bytes)
+                        .ok_or_else(|| cache_error("cache byte count underflow"))?;
+                    state.authority_metadata_evictions =
+                        state.authority_metadata_evictions.saturating_add(1);
+                }
                 loop {
                     let logical_fits = state.entry_count() < self.shared.max_groups
                         && state

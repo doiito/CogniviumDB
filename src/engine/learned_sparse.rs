@@ -28,6 +28,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
 
+pub(super) mod precomputed;
+pub use precomputed::{BGE_M3_ATTRIBUTE, BGE_M3_PAIR_ATTRIBUTE, PrecomputedSparseConfig};
+
 const INDEX_PROVIDER_ID: &str = "builtin.sparse.paged";
 const MAX_MODEL_LOAD_TIMEOUT_MILLIS: u64 = 30 * 60 * 1_000;
 const MAX_GENERATION_TIMEOUT_MILLIS: u64 = 24 * 60 * 60 * 1_000;
@@ -251,24 +254,6 @@ impl LearnedSparseRuntimeConfig {
         if self.maximum_model_load_io_bytes == 0
             || self.model_load_timeout_millis == 0
             || self.model_load_timeout_millis > MAX_MODEL_LOAD_TIMEOUT_MILLIS
-            || self.generation_timeout_millis == 0
-            || self.generation_timeout_millis > MAX_GENERATION_TIMEOUT_MILLIS
-            || self.maximum_generation_scrub_io_bytes == 0
-            || self.maximum_generation_scrub_io_bytes > MAX_GENERATION_SCRUB_IO_BYTES
-            || self.generation_scrub_timeout_millis == 0
-            || self.generation_scrub_timeout_millis > MAX_GENERATION_TIMEOUT_MILLIS
-            || self.mutation_timeout_millis == 0
-            || self.mutation_timeout_millis > MAX_MUTATION_TIMEOUT_MILLIS
-            || self.maximum_catch_up_commits == 0
-            || self.maximum_catch_up_commits > MAX_CATCH_UP_COMMITS
-            || self.maximum_catch_up_claim_versions == 0
-            || self.maximum_catch_up_claim_versions > MAX_CATCH_UP_CLAIM_VERSIONS
-            || self.catch_up_timeout_millis == 0
-            || self.catch_up_timeout_millis > MAX_CATCH_UP_TIMEOUT_MILLIS
-            || self.maximum_query_io_bytes == 0
-            || self.maximum_query_io_bytes > MAX_QUERY_IO_BYTES
-            || self.query_timeout_millis == 0
-            || self.query_timeout_millis > MAX_QUERY_TIMEOUT_MILLIS
             || usize::try_from(self.adapter.resident_memory_reservation_bytes)
                 .map_or(true, |bytes| bytes > self.inference_memory_hard_bytes)
         {
@@ -277,39 +262,13 @@ impl LearnedSparseRuntimeConfig {
         resources
             .validate_child_memory_limit(self.inference_memory_hard_bytes)
             .map_err(|error| invalid_stable("inference memory", error))?;
-        resources
-            .validate_child_memory_limit(self.query_inference_memory_hard_bytes)
-            .map_err(|error| invalid_stable("query inference memory", error))?;
-        resources
-            .validate_child_memory_limit(self.query_memory_hard_bytes)
-            .map_err(|error| invalid_stable("query memory", error))?;
-        resources
-            .validate_child_memory_limit(self.generation_memory_hard_bytes)
-            .map_err(|error| invalid_stable("generation memory", error))?;
-        resources
-            .validate_child_memory_limit(self.mutation_memory_hard_bytes)
-            .map_err(|error| invalid_stable("mutation memory", error))?;
-        resources
-            .validate_child_memory_limit(self.catch_up_memory_hard_bytes)
-            .map_err(|error| invalid_stable("catch-up memory", error))?;
         let provider: PagedSparseConfig =
             serde_json::from_slice(&self.provider_config).map_err(|error| {
                 invalid(format!(
                     "learned-sparse provider config is invalid: {error}"
                 ))
             })?;
-        provider
-            .validate()
-            .map_err(|error| invalid_stable("provider config", error))?;
-        if provider
-            .minimum_query_memory_bytes()
-            .map_err(|error| invalid_stable("provider query memory", error))?
-            > self.query_memory_hard_bytes
-        {
-            return Err(invalid(
-                "learned-sparse query pool cannot admit its minimum posting read plan",
-            ));
-        }
+        PrecomputedSparseConfig::from_runtime(self, provider.clone()).validate_limits(resources)?;
         let canonical = serde_json::to_vec(&provider).map_err(|error| {
             invalid(format!(
                 "learned-sparse provider config is invalid: {error}"
@@ -336,7 +295,7 @@ pub(super) fn validate_config(
 
 pub(super) struct LearnedSparseRuntime {
     provider: Arc<PagedSparseIndexProvider>,
-    inference_producer: Arc<FastEmbedSpladeProducer>,
+    inference_producer: Option<Arc<FastEmbedSpladeProducer>>,
     document_reuse: Option<Arc<DocumentReuseProducer>>,
     producers: SparseEmbeddingRegistry,
     model_provider_id: ProviderId,
@@ -389,21 +348,6 @@ impl LearnedSparseRuntime {
         let inference_memory = governor
             .memory_pool(config.inference_memory_hard_bytes)
             .map_err(runtime_error)?;
-        let query_memory = governor
-            .memory_pool(config.query_memory_hard_bytes)
-            .map_err(runtime_error)?;
-        let query_inference_memory = governor
-            .memory_pool(config.query_inference_memory_hard_bytes)
-            .map_err(runtime_error)?;
-        let generation_memory = governor
-            .memory_pool(config.generation_memory_hard_bytes)
-            .map_err(runtime_error)?;
-        let mutation_memory = governor
-            .memory_pool(config.mutation_memory_hard_bytes)
-            .map_err(runtime_error)?;
-        let catch_up_memory = governor
-            .memory_pool(config.catch_up_memory_hard_bytes)
-            .map_err(runtime_error)?;
         let mut budget = ResourceBudget::new(
             1,
             config.maximum_model_load_io_bytes,
@@ -423,19 +367,6 @@ impl LearnedSparseRuntime {
             &mut budget,
         )
         .map_err(runtime_error)?;
-        let model_provider_id = provider_config.model.provider_id.clone();
-        let maximum_generation_entries = usize::try_from(
-            provider_config.build.documents.maximum_total_sparse_entries,
-        )
-        .map_err(|_| invalid("learned-sparse generation entry limit exceeds this architecture"))?;
-        let maximum_entries_per_document =
-            usize::try_from(provider_config.delta.maximum_entries_per_document).map_err(|_| {
-                invalid("learned-sparse mutation entry limit exceeds this architecture")
-            })?;
-        let maximum_catch_up_claim_versions =
-            usize::try_from(config.maximum_catch_up_claim_versions).map_err(|_| {
-                invalid("learned-sparse catch-up version limit exceeds this architecture")
-            })?;
         let inference_producer = Arc::new(
             FastEmbedSpladeProducer::from_verified_bundle(
                 &bundle,
@@ -445,7 +376,6 @@ impl LearnedSparseRuntime {
             )
             .map_err(runtime_error)?,
         );
-        let producers = SparseEmbeddingRegistry::default();
         let producer: Arc<dyn SparseEmbeddingProducer> = inference_producer.clone();
         let document_reuse = if config.document_reuse.enabled() {
             let cache_memory = governor
@@ -462,22 +392,78 @@ impl LearnedSparseRuntime {
             Some(cached) => cached.clone(),
             None => producer,
         };
+        Self::assemble(
+            &PrecomputedSparseConfig::from_runtime(config, provider_config),
+            governor,
+            producer,
+            Some(inference_producer),
+            document_reuse,
+        )
+    }
+
+    pub(super) fn open_precomputed(
+        config: &PrecomputedSparseConfig,
+        governor: &ResourceGovernor,
+    ) -> Result<Self> {
+        config.validate(governor.config())?;
+        let producer = Arc::new(precomputed::PrecomputedProducer::new(&config.provider)?);
+        Self::assemble(config, governor, producer, None, None)
+    }
+
+    fn assemble(
+        config: &PrecomputedSparseConfig,
+        governor: &ResourceGovernor,
+        producer: Arc<dyn SparseEmbeddingProducer>,
+        inference_producer: Option<Arc<FastEmbedSpladeProducer>>,
+        document_reuse: Option<Arc<DocumentReuseProducer>>,
+    ) -> Result<Self> {
+        let provider_config = &config.provider;
+        let bytes = serde_json::to_vec(provider_config)
+            .map_err(|_| invalid("cannot encode sparse provider"))?;
+        let query_memory = governor
+            .memory_pool(config.query_memory_hard_bytes)
+            .map_err(runtime_error)?;
+        let query_inference_memory = governor
+            .memory_pool(config.query_inference_memory_hard_bytes)
+            .map_err(runtime_error)?;
+        let generation_memory = governor
+            .memory_pool(config.generation_memory_hard_bytes)
+            .map_err(runtime_error)?;
+        let mutation_memory = governor
+            .memory_pool(config.mutation_memory_hard_bytes)
+            .map_err(runtime_error)?;
+        let catch_up_memory = governor
+            .memory_pool(config.catch_up_memory_hard_bytes)
+            .map_err(runtime_error)?;
+        let model_provider_id = provider_config.model.provider_id.clone();
+        let maximum_generation_entries = usize::try_from(
+            provider_config.build.documents.maximum_total_sparse_entries,
+        )
+        .map_err(|_| invalid("learned-sparse generation entry limit exceeds this architecture"))?;
+        let maximum_entries_per_document =
+            usize::try_from(provider_config.delta.maximum_entries_per_document).map_err(|_| {
+                invalid("learned-sparse mutation entry limit exceeds this architecture")
+            })?;
+        let maximum_catch_up_claim_versions =
+            usize::try_from(config.maximum_catch_up_claim_versions).map_err(|_| {
+                invalid("learned-sparse catch-up version limit exceeds this architecture")
+            })?;
+
+        let producers = SparseEmbeddingRegistry::default();
         producers.register(producer).map_err(runtime_error)?;
         let provider = Arc::new(PagedSparseIndexProvider::new(
             ProviderId::parse(INDEX_PROVIDER_ID).map_err(runtime_error)?,
             PagedSparseResources::new(query_memory),
         ));
-        provider
-            .validate(&config.provider_config)
-            .map_err(runtime_error)?;
+        provider.validate(&bytes).map_err(runtime_error)?;
         Ok(Self {
             provider,
             inference_producer,
             document_reuse,
             producers,
             model_provider_id,
-            provider_config_digest: Digest::blake3(&config.provider_config),
-            provider_config: config.provider_config.clone(),
+            provider_config_digest: Digest::blake3(&bytes),
+            provider_config: bytes,
             generation_memory,
             mutation_memory,
             catch_up_memory,
@@ -507,17 +493,17 @@ impl LearnedSparseRuntime {
             .map_err(runtime_error)
     }
 
-    pub(super) fn inference_snapshot(&self) -> Result<LearnedSparseInferenceSnapshot> {
-        let pool = self
-            .inference_producer
-            .pool_snapshot()
-            .map_err(runtime_error)?;
+    pub(super) fn inference_snapshot(&self) -> Result<Option<LearnedSparseInferenceSnapshot>> {
+        let Some(producer) = &self.inference_producer else {
+            return Ok(None);
+        };
+        let pool = producer.pool_snapshot().map_err(runtime_error)?;
         let mut snapshot: LearnedSparseInferenceSnapshot =
-            (pool, self.inference_producer.execution_snapshot()).into();
+            (pool, producer.execution_snapshot()).into();
         if let Some(cached) = &self.document_reuse {
             snapshot.document_reuse = cached.snapshot().map_err(runtime_error)?;
         }
-        Ok(snapshot)
+        Ok(Some(snapshot))
     }
 
     pub(super) fn generation_memory(&self) -> &SharedMemoryBudget {
@@ -658,15 +644,9 @@ mod tests {
     mod pipeline_identity;
 
     use super::*;
+    use crate::engine::{Database, DatabaseConfig};
     use cognivium_index_api::FormatVersion;
     use cognivium_index_api::sparse::{SparseModelIdentity, SparseOutputTransform};
-    use cognivium_index_sparse_paged::{
-        BufferedSparseArtifactLimits, DocumentDirectoryLimits, PagedSparseQueryLimits,
-        PostingArtifactBuildLimits, PostingExtentReadLimits, PostingPageLimits,
-        SparseArtifactMetaLimits, SparseDeltaLimits, TermDirectoryLimits,
-    };
-
-    use crate::engine::{Database, DatabaseConfig};
 
     fn invalid_config(path: PathBuf) -> LearnedSparseRuntimeConfig {
         LearnedSparseRuntimeConfig {
@@ -701,39 +681,6 @@ mod tests {
     }
 
     fn valid_provider_config() -> Vec<u8> {
-        let terms = TermDirectoryLimits {
-            leaf_page_bytes: 32 * 1024,
-            maximum_root_bytes: 4 * 1024 * 1024,
-            maximum_entries: 100_000,
-            maximum_leaves: 100_000,
-            maximum_tenant_bytes: 256,
-            maximum_resource_id_bytes: 512,
-            maximum_directory_bytes: 1024 * 1024 * 1024,
-        };
-        let documents = DocumentDirectoryLimits {
-            leaf_page_bytes: 32 * 1024,
-            maximum_root_bytes: 4 * 1024 * 1024,
-            maximum_entries: 100_000,
-            maximum_leaves: 100_000,
-            maximum_tenant_bytes: 256,
-            maximum_resource_id_bytes: 512,
-            maximum_directory_bytes: 1024 * 1024 * 1024,
-            maximum_total_sparse_entries: 10_000_000,
-        };
-        let page = PostingPageLimits {
-            maximum_page_bytes: 32 * 1024,
-            maximum_records: 1_024,
-            maximum_tenant_bytes: 256,
-            maximum_resource_id_bytes: 512,
-        };
-        let meta = SparseArtifactMetaLimits {
-            maximum_meta_bytes: 256 * 1024,
-            maximum_documents: 100_000,
-            maximum_terms: 100_000,
-            maximum_postings: 10_000_000,
-            maximum_pages: 1_000_000,
-            maximum_binary_file_bytes: 4 * 1024 * 1024 * 1024,
-        };
         let model = SparseModelIdentity {
             provider_id: ProviderId::parse("fixture.splade").unwrap(),
             format: FormatVersion { major: 1, minor: 0 },
@@ -745,53 +692,7 @@ mod tests {
             vocabulary_size: 32_000,
             output_transform: SparseOutputTransform::SpladeMaxLog1pRelu,
         };
-        let config = PagedSparseConfig {
-            model,
-            build: BufferedSparseArtifactLimits {
-                postings: PostingArtifactBuildLimits {
-                    page,
-                    directory: terms,
-                    maximum_terms: 100_000,
-                    maximum_total_postings: 10_000_000,
-                    maximum_postings_bytes: 4 * 1024 * 1024 * 1024,
-                },
-                documents,
-                meta,
-                maximum_entries_per_document: 2_048,
-            },
-            query: PagedSparseQueryLimits {
-                meta,
-                terms,
-                documents,
-                postings: PostingExtentReadLimits {
-                    page,
-                    maximum_extent_bytes: 32 * 1024 * 1024,
-                    maximum_pages: 1_024,
-                    maximum_postings: 100_000,
-                },
-                maximum_query_non_zero: 2_048,
-                maximum_result_limit: 10_000,
-                maximum_query_candidates: 1_000_000,
-                maximum_query_io_bytes: 1024 * 1024 * 1024,
-                candidate_memory_bytes: 256,
-                decoded_posting_memory_bytes: 640,
-                fixed_query_memory_bytes: 64 * 1024,
-            },
-            delta: SparseDeltaLimits {
-                maximum_documents: 100_000,
-                maximum_total_entries: 10_000_000,
-                maximum_entries_per_document: 2_048,
-                maximum_changed_documents: 10_000,
-                maximum_overlay_postings: 1_000_000,
-                maximum_resident_bytes: 256 * 1024 * 1024,
-                maximum_apply_io_bytes: 256 * 1024 * 1024,
-            },
-            external: cognivium_index_sparse_paged::SparseExternalBuildConfig::default(),
-            maximum_open_io_bytes: 16 * 1024 * 1024,
-            open_deadline_millis: 30_000,
-            scrub_buffer_bytes: 1024 * 1024,
-            overlay_pool_bytes: 512 * 1024 * 1024,
-        };
+        let config = precomputed::provider_defaults(model);
         config.validate().unwrap();
         serde_json::to_vec(&config).unwrap()
     }

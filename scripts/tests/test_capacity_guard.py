@@ -153,6 +153,36 @@ class CapacityGuardTests(unittest.TestCase):
         with self.assertRaises(OSError):
             guard.available_bytes(changed)
 
+    def test_records_first_limiting_path_and_switch_at_capacity_stop(self):
+        second = self.root / "second"
+        second.mkdir()
+        policy = guard.prepare_policy([self.root, second], 1024, 0.1, 0.1)
+        samples = [SimpleNamespace(f_frsize=1, f_bavail=value) for value in
+                   (2048, 2048, 1800, 1000)]
+        with patch.object(guard.os, "statvfs", side_effect=samples):
+            result = guard.run(policy, [sys.executable, "-c", "import time; time.sleep(60)"],
+                               emit=self.emit)
+        self.assertEqual(result, 75)
+        self.assertEqual(self.events[0]["limiting_path_ordinal"], 1)
+        self.assertEqual(self.events[-1]["minimum_available_bytes"], 1000)
+        self.assertEqual(self.events[-1]["minimum_available_path_ordinal"], 2)
+        self.assertEqual(self.events[-1]["event"], "stopped")
+        self.assertNotIn(str(self.root), json.dumps(self.events))
+
+    def test_success_preserves_earliest_minimum_and_its_path(self):
+        second = self.root / "second"
+        second.mkdir()
+        policy = guard.prepare_policy([self.root, second], 1024, 0.1, 0.1)
+        samples = [SimpleNamespace(f_frsize=1, f_bavail=value) for value in
+                   (1800, 1024, 1024, 1800, 2500, 2200)]
+        with patch.object(guard.os, "statvfs", side_effect=samples), patch.object(
+                guard, "_exited", side_effect=[False, True]):
+            result = guard.run(policy, [sys.executable, "-c", "pass"], emit=self.emit)
+        self.assertEqual(result, 0)
+        self.assertEqual(self.events[0]["limiting_path_ordinal"], 2)
+        self.assertEqual(self.events[-1]["minimum_available_bytes"], 1024)
+        self.assertEqual(self.events[-1]["minimum_available_path_ordinal"], 2)
+
     def test_invalid_probe_and_probe_failure_never_spawn(self):
         for value in (-1, None, True, 1.5):
             with self.subTest(value=value), patch.object(guard.subprocess, "Popen") as spawn:

@@ -233,8 +233,22 @@ gate_reject_matches 'architecture violation: acceptance scripts must bind actual
   -n 'target/production' \
   scripts/check-client-abi.sh scripts/check-mcp-server.sh \
   scripts/test-client-sdk-e2e.sh scripts/test-mcp-server-e2e.sh \
+  scripts/test-encrypted-multi-database-tls.sh \
+  scripts/test-authorization-reload-e2e.sh \
+  scripts/test-oidc-authorization-e2e.sh \
+  scripts/test-oidc-nonfunctional.sh \
+  scripts/test-oidc-failure-soak.sh \
+  scripts/test-authorization-fuzz.sh \
+  scripts/test-inbound-tls-fuzz.sh \
+  scripts/test-inbound-tls-performance.sh \
+  scripts/test-oidc-miri.sh \
   scripts/test-e2e.sh scripts/test-admission-e2e.sh scripts/test-source-pressure-e2e.sh \
-  scripts/test-portable-backup.sh scripts/bench.sh scripts/bench-claim-batch-hdd.sh
+  scripts/test-portable-backup.sh scripts/test-product-crash-recovery-e2e.sh \
+  scripts/run-musl-allocator-correctness.sh scripts/run-musl-allocator-performance.sh \
+  scripts/run-musl-allocator-performance-cgroup.sh scripts/run-musl-allocator-pressure.sh \
+  scripts/build-grpc-performance-musl-mimalloc.sh \
+  scripts/run-grpc-performance-production.sh \
+  scripts/bench.sh scripts/bench-claim-batch-hdd.sh
 python3 ./scripts/check-api-authorization.py
 gate_reject_matches 'architecture violation: storage CRC must use the common checksum adapter' \
   -n 'crc32fast::|^crc32fast[[:space:]]*=' src crates/wal crates/storage-columnar crates/storage-delta crates/storage-local crates/recovery-pack-local Cargo.toml

@@ -16,6 +16,7 @@ from .endpoint import (
     INGEST,
     QUERY,
     QUERY_PAGE,
+    QUERY_SQL,
     REAP_EXPIRED_MEMORIES,
     RECORD_MEMORY_FEEDBACK,
     RECORD_REVIEWED_MEMORY_FEEDBACK,
@@ -686,6 +687,9 @@ class Client:
 
     def query(self, request: Mapping[str, Any], *, timeout: float | None = None) -> Any:
         return self._json(QUERY, request, RequestOptions(timeout=timeout))
+
+    def query_sql(self, request: Mapping[str, Any], *, timeout: float | None = None) -> Any:
+        return self._json(QUERY_SQL, request, RequestOptions(timeout=timeout))
 
     def query_page(self, request: Mapping[str, Any], *, timeout: float | None = None) -> Any:
         return self._json(QUERY_PAGE, request, RequestOptions(timeout=timeout))

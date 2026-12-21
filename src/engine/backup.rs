@@ -6,6 +6,8 @@ use cognivium_resource_governor::{
     DeviceIoGovernor, IoContext, stream_io::metadata_result_operation,
 };
 
+mod install;
+pub use install::{BackupInstallMode, BackupInstallReceipt};
 pub(super) mod view;
 
 pub(in crate::engine) fn hook_trust_snapshot_digest(

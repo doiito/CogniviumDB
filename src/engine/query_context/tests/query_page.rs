@@ -463,3 +463,59 @@ fn governed_claim_streaming_rejects_unlabeled_and_denied_fields_before_point_rea
         );
     }
 }
+
+#[test]
+fn governed_typed_attribute_cursor_rechecks_authority_and_releases_on_type_failure() {
+    use arrow_schema::DataType;
+    let fixture = fixture();
+    let baseline = fixture.db.metrics().unwrap().query_result_memory.used;
+    let make = |kind| {
+        let mut request = page_request();
+        let mut query = request.query.take().unwrap();
+        query.cypher =
+            "MATCH (r:Resource) WHERE r.attr.owner IN ['reader'] RETURN r.attr.owner LIMIT 2"
+                .into();
+        fixture
+            .db
+            .governed_query_batch_cursor_with_attributes(
+                query,
+                1,
+                request.execution.unwrap(),
+                &BTreeMap::from([("attr.owner".to_owned(), kind)]),
+            )
+            .unwrap()
+    };
+    let next = |cursor: &mut crate::GovernedQueryBatchCursor| {
+        cursor.next(&fixture.db, context(&fixture, grant(), options()).unwrap())
+    };
+    let mut wrong = make(DataType::Int64);
+    assert!(matches!(next(&mut wrong), Err(Error::InvalidInput(_))));
+    assert!(next(&mut wrong).unwrap().is_none());
+    drop(wrong);
+    assert_eq!(
+        fixture.db.metrics().unwrap().query_result_memory.used,
+        baseline
+    );
+    let mut cursor = make(DataType::Utf8);
+    let first = next(&mut cursor).unwrap().unwrap();
+    let batch = first.value(&fixture.db).unwrap();
+    assert_eq!(batch.schema(), cursor.schema());
+    assert_eq!(
+        batch
+            .column(0)
+            .as_any()
+            .downcast_ref::<arrow_array::StringArray>()
+            .unwrap()
+            .value(0),
+        "reader"
+    );
+    let last = next(&mut cursor).unwrap().unwrap();
+    assert_eq!(last.value(&fixture.db).unwrap().schema(), cursor.schema());
+    fixture.issuer.invalidate();
+    assert!(matches!(first.value(&fixture.db), Err(Error::Forbidden)));
+    drop((first, last, cursor));
+    assert_eq!(
+        fixture.db.metrics().unwrap().query_result_memory.used,
+        baseline
+    );
+}

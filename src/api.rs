@@ -41,6 +41,8 @@ mod query_page_body;
 mod query_route;
 mod resource_point;
 mod response_body;
+#[cfg(feature = "sql")]
+mod sql_route;
 pub use error_response::ApiError;
 use error_response::ErrorEnvelope;
 mod hot_router;
@@ -50,6 +52,7 @@ mod replication;
 mod retention;
 mod runtime_security;
 mod schema_page;
+mod semantic_graph;
 mod semantic_page;
 mod signed_tokens;
 pub use runtime_security::RouterRuntimeSecurity;
@@ -94,6 +97,7 @@ const QUERY_FAILURE_DETAIL_KEY: &str = "query_receipt_v1";
 #[derive(Debug, Clone)]
 pub(crate) struct AppState {
     retention_sessions: retention::catch_up::SessionManager,
+    grpc_page_workers: Arc<tokio::sync::Semaphore>,
     pub(crate) db: Arc<Database>,
     pub(crate) authorizer: SharedAuthorizer,
     pub(crate) transport: Option<Arc<ReloadableTls>>,
@@ -175,6 +179,7 @@ pub fn router_with_runtime_security(
 ) -> Router {
     let state = AppState {
         retention_sessions: Default::default(),
+        grpc_page_workers: grpc_query::page_worker_gate(),
         db,
         authorizer,
         transport: security.transport,
@@ -182,7 +187,10 @@ pub fn router_with_runtime_security(
         object_security: security.object_security,
         max_body_bytes,
     };
-    Router::new()
+    let routes = Router::new();
+    #[cfg(feature = "sql")]
+    let routes = routes.merge(sql_route::routes());
+    routes
         .route("/health/live", get(live))
         .route("/health/ready", get(ready))
         .route("/health/security", get(runtime_security::security_ready))
@@ -248,7 +256,11 @@ pub fn router_with_runtime_security(
         .route("/v1/semantic/documents/{id}", get(semantic_document))
         .route(
             "/v1/semantic/documents/{id}/export",
-            get(export_semantic_document),
+            get(semantic_graph::export_semantic_document),
+        )
+        .route(
+            "/v1/semantic/documents/{id}/graph",
+            get(semantic_graph::query_semantic_graph),
         )
         .route("/v1/semantic/documents/{id}/derived", get(semantic_derived))
         .route(
@@ -372,7 +384,7 @@ async fn protocol_version(request: Request, next: Next) -> Response {
     let requested = request.headers().get(PROTOCOL_VERSION_HEADER);
     let mut response = if requested.is_none_or(|value| value == PROTOCOL_VERSION) {
         next.run(request).await
-    } else if request.uri().path() == "/cognivium.query.v1.QueryService/StreamPages" {
+    } else if grpc_query::is_query_rpc(request.uri().path()) {
         grpc_query::reject(grpc_query::Code::Unimplemented)
     } else {
         let trace_id = Uuid::now_v7().to_string();
@@ -861,18 +873,6 @@ async fn semantic_document(
     )?))
 }
 
-async fn export_semantic_document(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-    auth: SemanticRead,
-    Query(request): Query<SemanticExportRequest>,
-) -> Result<Response, ApiError> {
-    let export = state
-        .db
-        .export_semantic_document(auth.tenant(), &id, &request)?;
-    semantic_export_response(export)
-}
-
 fn semantic_export_response<T: Into<Body>>(
     export: SemanticDocumentExport<T>,
 ) -> Result<Response, ApiError> {
@@ -1358,6 +1358,7 @@ mod tests {
 
     mod authorization_reload_tests;
     mod index_idempotency_tests;
+    mod query_metrics_tests;
     mod resource_write_identity_tests;
     mod retrieval_budget_tests;
     mod schema_list_wire_tests;
@@ -1427,7 +1428,7 @@ mod tests {
         assert_eq!(app.oneshot(ready()).await.unwrap().status(), StatusCode::OK);
     }
 
-    fn graph_observation(source: &str, destination: &str) -> ObservationInput {
+    pub(super) fn graph_observation(source: &str, destination: &str) -> ObservationInput {
         ObservationInput {
             subject: source.into(),
             predicate: "related".into(),
@@ -2685,64 +2686,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn request_context_constraints_and_authorization_metrics_are_enforced() {
-        let dir = tempfile::tempdir().unwrap();
-        let db = Arc::new(Database::open(DatabaseConfig::new(dir.path())).unwrap());
-        let app = router(
-            db,
-            ApiKeys::parse(
-                "query-key=tenant-a|subject=query-agent|roles=reader+operator|allow=query.execute+knowledge.read+metrics.read|purposes=rag|workspaces=prod|resources=query+knowledge+metrics",
-            )
-            .unwrap(),
-            1_024 * 1_024,
-        );
-
-        let denied = Request::builder()
-            .uri("/v1/knowledge/claims/current")
-            .header("authorization", "Bearer query-key")
-            .header(PURPOSE_HEADER, "rag")
-            .body(Body::empty())
-            .unwrap();
-        assert_eq!(
-            app.clone().oneshot(denied).await.unwrap().status(),
-            StatusCode::FORBIDDEN
-        );
-
-        let allowed = Request::builder()
-            .uri("/v1/knowledge/claims/current")
-            .header("authorization", "Bearer query-key")
-            .header(PURPOSE_HEADER, "rag")
-            .header(WORKSPACE_HEADER, "prod")
-            .body(Body::empty())
-            .unwrap();
-        assert_eq!(
-            app.clone().oneshot(allowed).await.unwrap().status(),
-            StatusCode::OK
-        );
-
-        let metrics = Request::builder()
-            .uri("/metrics")
-            .header("authorization", "Bearer query-key")
-            .header(PURPOSE_HEADER, "rag")
-            .header(WORKSPACE_HEADER, "prod")
-            .body(Body::empty())
-            .unwrap();
-        let response = app.oneshot(metrics).await.unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        let body = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
-        let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(value["authorization"]["attempts"], 3);
-        assert_eq!(value["authorization"]["authorized"], 2);
-        assert_eq!(value["authorization"]["forbidden"], 1);
-        assert_eq!(value["authorization"]["constraintDenied"], 1);
-        assert_eq!(value["authorization"]["configurationGeneration"], 1);
-        assert_eq!(value["query_egress_handoffs_total"], 0);
-        assert_eq!(value["query_egress_handoff_bytes_total"], 0);
-        assert_eq!(value["query_egress_continuations_total"], 0);
-        assert!(value["learned_sparse_inference"].is_null());
-    }
-
-    #[tokio::test]
     async fn semantic_export_returns_exact_media_body_proofs_and_bounded_failures() {
         let dir = tempfile::tempdir().unwrap();
         let db = Arc::new(Database::open(DatabaseConfig::new(dir.path())).unwrap());
@@ -2934,6 +2877,7 @@ mod tests {
             ("POST", "/v1/semantic/documents"),
             ("GET", "/v1/semantic/documents/document-1"),
             ("GET", "/v1/semantic/documents/document-1/export"),
+            ("GET", "/v1/semantic/documents/document-1/graph"),
             ("GET", "/v1/semantic/documents/document-1/derived"),
             ("GET", "/v1/projections/projection-1/rows"),
             ("GET", "/v1/knowledge/claims/current"),
@@ -2968,6 +2912,8 @@ mod tests {
             ("POST", "/v1/events/outbox/ack"),
             ("POST", "/v1/query"),
             ("POST", "/v1/query/pages"),
+            #[cfg(feature = "sql")]
+            ("POST", "/v1/query/sql"),
             ("POST", "/v1/indexes/generations"),
             ("GET", "/v1/indexes/health"),
             ("POST", "/v1/indexes/maintenance/run"),

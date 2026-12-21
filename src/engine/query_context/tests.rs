@@ -11,6 +11,8 @@ mod query_page;
 mod query_related;
 mod query_wire;
 mod review_directory;
+#[cfg(feature = "sql")]
+mod sql;
 mod work;
 
 struct Fixture {

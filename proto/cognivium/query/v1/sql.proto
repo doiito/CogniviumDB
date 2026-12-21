@@ -1,0 +1,16 @@
+syntax = "proto3";
+package cognivium.query.v1;
+
+// Available only on servers built with the sql feature. Both fields use
+// the v1 /v1/query/sql JSON contract, including its request and result limits.
+service SqlService {
+  rpc Execute(SqlRequest) returns (SqlResult);
+}
+
+message SqlRequest {
+  bytes request_json = 1;
+}
+
+message SqlResult {
+  bytes result_json = 1;
+}

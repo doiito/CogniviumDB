@@ -4,9 +4,11 @@
 ARG SERVER_SOURCE=builder
 FROM rust:1.98.1-trixie AS builder
 WORKDIR /build
-COPY Cargo.toml Cargo.lock ./
+COPY Cargo.toml Cargo.lock build.rs ./
 COPY crates ./crates
 COPY src ./src
+COPY proto ./proto
+COPY examples ./examples
 ENV CC=gcc-14 CXX=g++-14 AR=gcc-ar-14 RANLIB=gcc-ranlib-14
 RUN test "$(gcc-14 -dumpfullversion)" = 14.2.0 \
     && test "$(g++-14 -dumpfullversion)" = 14.2.0 \

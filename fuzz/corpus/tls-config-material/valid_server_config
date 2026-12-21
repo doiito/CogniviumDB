@@ -1,0 +1,1 @@
+J{"format":"cognivium.transport-tls.v1","generation":1,"mode":"server","certificateChainFile":"/cert.pem","privateKeyFile":"/key.pem","connections":{"maximumConcurrent":2,"maximumPerIp":1},"handshake":{"timeoutMillis":1000,"maximumConcurrent":1,"acceptedQueue":1}}

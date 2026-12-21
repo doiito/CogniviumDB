@@ -1,0 +1,1 @@
+{"issuer":"https://identity.example/tenant","issuer":"https://other.invalid","jwks_uri":"https://identity.example/keys"}

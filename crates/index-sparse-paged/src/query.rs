@@ -16,10 +16,13 @@ use crate::document_directory::{DocumentDirectory, DocumentDirectoryLimits};
 use crate::posting_page::PagedWeightedPosting;
 use crate::posting_reader::{PostingExtentReadLimits, PostingExtentReader};
 use crate::query_memory::PagedSparseQueryMemory;
+use crate::range_reuse::{Cache, Plan};
 use crate::semantic_scrub::SparseSemanticScrubReport;
 use crate::source_io::{PagedSparseReadBudget, read_source};
 use crate::term_directory::{TermDirectory, TermDirectoryLimits};
 
+mod accumulator;
+pub(crate) mod prepared;
 mod rank;
 
 pub const SPARSE_META_FILE: &str = "sparse.meta.json";
@@ -33,6 +36,29 @@ pub struct SparseArtifactSources {
     pub terms: ArtifactRangeFile,
     pub postings: ArtifactRangeFile,
     pub documents: ArtifactRangeFile,
+}
+
+impl SparseArtifactSources {
+    fn reuse_plans(&self, limits: PagedSparseQueryLimits) -> [Option<Plan>; 2] {
+        [
+            Plan::for_source(
+                self.terms.source.as_ref(),
+                u64::from(limits.terms.leaf_page_bytes),
+            ),
+            Plan::for_source(
+                self.postings.source.as_ref(),
+                limits.postings.maximum_extent_bytes,
+            ),
+        ]
+    }
+
+    pub(crate) fn reuse_bytes(&self, limits: PagedSparseQueryLimits) -> u64 {
+        self.reuse_plans(limits)
+            .into_iter()
+            .flatten()
+            .map(Plan::bytes)
+            .sum()
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -84,6 +110,8 @@ pub struct PagedSparseBase {
     sources: SparseArtifactSources,
     limits: PagedSparseQueryLimits,
     query_memory: PagedSparseQueryMemory,
+    term_cache: Option<Box<Cache>>,
+    posting_cache: Option<Box<Cache>>,
 }
 
 impl PagedSparseBase {
@@ -159,7 +187,10 @@ impl PagedSparseBase {
         {
             return Err(corrupt("sparse artifact roots and metadata disagree"));
         }
+        let [term, posting] = sources.reuse_plans(limits);
         Ok(Self {
+            term_cache: term.and_then(|plan| plan.allocate(&sources.terms.source)),
+            posting_cache: posting.and_then(|plan| plan.allocate(&sources.postings.source)),
             meta,
             terms,
             postings,
@@ -224,6 +255,8 @@ impl PagedSparseBase {
         self.terms
             .resident_memory_bytes()?
             .checked_add(self.documents.resident_memory_bytes()?)
+            .and_then(|n| n.checked_add(self.term_cache.as_deref().map_or(0, Cache::bytes)))
+            .and_then(|n| n.checked_add(self.posting_cache.as_deref().map_or(0, Cache::bytes)))
             .and_then(|value| value.checked_add(4_096))
             .and_then(|value| value.checked_add(identity))
             .ok_or_else(|| limit("paged sparse base resident memory overflows"))
@@ -245,6 +278,7 @@ impl PagedSparseBase {
             self.meta.base_watermark,
             &BTreeSet::new(),
             &BTreeMap::new(),
+            None,
             budget,
         )
     }
@@ -259,6 +293,7 @@ impl PagedSparseBase {
         current_watermark: CommitSeq,
         changed_documents: &BTreeSet<ResourceId>,
         overlay_postings: &BTreeMap<u32, Vec<PagedWeightedPosting>>,
+        eligibility: Option<&mut dyn cognivium_index_api::CandidateEligibility>,
         budget: &mut ResourceBudget,
     ) -> Result<Vec<SparseSearchHit>> {
         validate_query(query, &self.meta.model, self.limits.maximum_query_non_zero)?;
@@ -281,9 +316,15 @@ impl PagedSparseBase {
         let scores = {
             let mut read_budget =
                 PagedSparseReadBudget::new(budget, self.limits.maximum_query_io_bytes)?;
-            let mut scores = BTreeMap::<ResourceId, (f64, CommitSeq)>::new();
-            let mut terms = self.terms.query_cursor(tenant);
-            let mut postings = self.postings.run_reader();
+            let mut scores = accumulator::Accumulator::default();
+            let mut terms = self
+                .terms
+                .query_cursor(tenant)
+                .with_cache(self.term_cache.as_deref());
+            let mut postings = self
+                .postings
+                .run_reader()
+                .with_cache(self.posting_cache.as_deref());
             let mut remaining = query.entries.iter();
             while let Some(query_entry) = remaining.next() {
                 read_budget.check_deadline()?;
@@ -294,12 +335,7 @@ impl PagedSparseBase {
                         .flatten()
                     {
                         read_budget.check_deadline()?;
-                        accumulate_posting(
-                            &mut scores,
-                            posting,
-                            query_entry.weight,
-                            candidate_cap,
-                        )?;
+                        scores.overlay(posting, query_entry.weight, candidate_cap)?;
                     }
                     continue;
                 };
@@ -307,6 +343,13 @@ impl PagedSparseBase {
                 // candidate error. Keep that priority while consuming records.
                 let mut consumer_error = None;
                 let available = candidate_cap.saturating_sub(scores.len() as u64);
+                let mut term = scores.begin_term(
+                    extent.posting_count,
+                    candidate_cap,
+                    changed_documents.is_empty()
+                        && extent.posting_count <= self.limits.postings.maximum_postings,
+                    self.limits.candidate_memory_bytes,
+                );
                 postings.visit(
                     terms.key(),
                     &extent,
@@ -339,12 +382,7 @@ impl PagedSparseBase {
                                 if changed_documents.contains(&posting.resource_id) {
                                     Ok(())
                                 } else {
-                                    accumulate_posting(
-                                        &mut scores,
-                                        &posting,
-                                        query_entry.weight,
-                                        candidate_cap,
-                                    )
+                                    term.add(posting, query_entry.weight)
                                 }
                             })
                             .err();
@@ -360,49 +398,79 @@ impl PagedSparseBase {
                     .flatten()
                 {
                     read_budget.check_deadline()?;
-                    accumulate_posting(&mut scores, posting, query_entry.weight, candidate_cap)?;
+                    scores.overlay(posting, query_entry.weight, candidate_cap)?;
                 }
             }
             scores
         };
         budget.consume_candidates(scores.len())?;
-        rank::select_hits(scores, limit)
+        rank::select_hits(scores, limit, tenant, eligibility, budget)
     }
 }
 
+type Scores = BTreeMap<ResourceId, (f64, CommitSeq)>;
+
 fn accumulate_posting(
-    scores: &mut BTreeMap<ResourceId, (f64, CommitSeq)>,
+    scores: &mut Scores,
+    posting: PagedWeightedPosting,
+    query_weight: f32,
+    candidate_cap: u64,
+) -> Result<()> {
+    use std::collections::btree_map::Entry;
+    let full = scores.len() as u64 >= candidate_cap;
+    let contribution = f64::from(posting.weight) * f64::from(query_weight);
+    match scores.entry(posting.resource_id) {
+        Entry::Occupied(mut entry) => {
+            merge_score(entry.get_mut(), posting.source_commit, contribution)
+        }
+        Entry::Vacant(entry) => {
+            check_new_score(full, contribution)?;
+            entry.insert((contribution, posting.source_commit));
+            Ok(())
+        }
+    }
+}
+
+fn accumulate_overlay(
+    scores: &mut Scores,
     posting: &PagedWeightedPosting,
     query_weight: f32,
     candidate_cap: u64,
 ) -> Result<()> {
-    if !scores.contains_key(&posting.resource_id) && scores.len() as u64 >= candidate_cap {
+    let contribution = f64::from(posting.weight) * f64::from(query_weight);
+    if let Some(value) = scores.get_mut(&posting.resource_id) {
+        return merge_score(value, posting.source_commit, contribution);
+    }
+    check_new_score(scores.len() as u64 >= candidate_cap, contribution)?;
+    scores.insert(
+        posting.resource_id.clone(),
+        (contribution, posting.source_commit),
+    );
+    Ok(())
+}
+
+fn check_new_score(full: bool, contribution: f64) -> Result<()> {
+    if full {
         return Err(StableError::new(
             "BUDGET_EXCEEDED",
             "paged sparse candidate budget exceeded",
         ));
     }
-    let contribution = f64::from(posting.weight) * f64::from(query_weight);
-    let accumulated = scores
-        .get(&posting.resource_id)
-        .map_or(contribution, |(score, _)| *score + contribution);
+    if !contribution.is_finite() {
+        return Err(corrupt("paged sparse score accumulation overflow"));
+    }
+    Ok(())
+}
+
+fn merge_score(value: &mut (f64, CommitSeq), commit: CommitSeq, contribution: f64) -> Result<()> {
+    let accumulated = value.0 + contribution;
     if !accumulated.is_finite() {
         return Err(corrupt("paged sparse score accumulation overflow"));
     }
-    match scores.get_mut(&posting.resource_id) {
-        Some((score, source_commit)) => {
-            if *source_commit != posting.source_commit {
-                return Err(corrupt("paged sparse document commit is inconsistent"));
-            }
-            *score = accumulated;
-        }
-        None => {
-            scores.insert(
-                posting.resource_id.clone(),
-                (accumulated, posting.source_commit),
-            );
-        }
+    if value.1 != commit {
+        return Err(corrupt("paged sparse document commit is inconsistent"));
     }
+    value.0 = accumulated;
     Ok(())
 }
 
@@ -504,6 +572,10 @@ fn contract(message: impl Into<String>) -> StableError {
 
 #[cfg(test)]
 mod tests {
+    mod accumulation;
+    mod frequent;
+    mod prepared_tests;
+    mod range_reuse;
     mod rank_tests;
     mod term_leaf_batch;
 
@@ -534,6 +606,10 @@ mod tests {
     }
 
     impl ArtifactByteSource for Bytes {
+        fn validate_prepared_read(&self, deadline: Deadline) -> io::Result<()> {
+            deadline.check().map_err(io::Error::other)
+        }
+
         fn len(&self) -> u64 {
             self.bytes.len() as u64
         }

@@ -4,6 +4,53 @@ use std::mem::size_of;
 pub(crate) const MAX_SOURCE_SCHEMA_SUMMARY_TYPES: usize = 32;
 pub(crate) const MAX_SOURCE_SCHEMA_SUMMARY_URL_BYTES: usize = 8 * 1024;
 
+/// In-process negative filter over physical types. A collision, tombstone,
+/// or incomplete summary can only cause a redundant scan. Never persisted.
+#[derive(Clone, Copy, Default, Debug)]
+pub struct TypePresence([u64; 4]);
+
+impl TypePresence {
+    fn masks(url: &str) -> [u64; 4] {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut h = DefaultHasher::new();
+        url.hash(&mut h);
+        let hash = h.finish();
+        std::array::from_fn(|i| 1u64 << ((hash >> (i * 16)) & 63))
+    }
+
+    pub fn include(&mut self, url: &str) {
+        self.union(Self(Self::masks(url)));
+    }
+
+    pub fn union(&mut self, other: Self) {
+        for (word, mask) in self.0.iter_mut().zip(other.0) {
+            *word |= mask;
+        }
+    }
+
+    pub fn excludes(self, url: &str) -> bool {
+        self.0
+            .into_iter()
+            .zip(Self::masks(url))
+            .any(|(word, mask)| word & mask == 0)
+    }
+
+    pub(crate) fn include_group<K>(&mut self, group: &crate::model::GroupMetadata<K>) {
+        use SourceSchemaSummary::*;
+        match &group.source_schema_summary {
+            Ranges(ranges) => {
+                for range in ranges {
+                    self.include(&range.type_url);
+                }
+            }
+            HintRange { .. } if group.homogeneous_put_type.is_some() => {
+                self.include(group.homogeneous_put_type.as_deref().expect("checked hint"));
+            }
+            _ => self.0.fill(u64::MAX),
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 #[cfg_attr(test, derive(Clone))]
 pub(crate) enum SourceSchemaSummary {
@@ -307,6 +354,26 @@ mod tests {
                 Vec::new()
             },
         }
+    }
+
+    #[test]
+    fn type_presence_includes_mixed_types_and_never_prunes_unknown_groups() {
+        let build = |count: usize| {
+            let rows = (0..count)
+                .map(|i| row(i, format!("type-{i}"), 1, RowOperation::Put))
+                .collect();
+            crate::SegmentReader::build(rows, crate::ColumnarLimits::default())
+                .unwrap()
+                .1
+                .type_presence()
+        };
+        let known = build(2);
+        assert!(!known.excludes("type-0"));
+        assert!(!known.excludes("type-1"));
+        assert!(known.excludes("absent"));
+        let unknown = build(MAX_SOURCE_SCHEMA_SUMMARY_TYPES + 1);
+        assert!(!unknown.excludes("type-32"));
+        assert!(!unknown.excludes("absent"));
     }
 
     #[test]

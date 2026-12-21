@@ -36,7 +36,7 @@ pub(crate) fn publish(
         maximum,
         governor,
     )?;
-    let run = ImmutableRun::open_source_region_with_cache_and_codecs(
+    let run = ImmutableRun::open_published_v3(
         source,
         0..u64::try_from(stats.encoded_bytes)
             .map_err(|_| corrupt("delta run length exceeds byte address space"))?,
@@ -112,6 +112,37 @@ mod tests {
         let published = publish(staged, stats, limits, cache, codecs, &governor).unwrap();
         assert_eq!(published.run.row_count(), 3);
         assert_eq!(fs::read(directory.path().join(name)).unwrap(), expected);
+        assert_eq!(
+            published.run.reader().integrity_state(),
+            cognivium_storage_columnar::SegmentIntegrityState::FullyVerified,
+        );
+        assert_eq!(
+            published.run.reader().source_usage().read_bytes,
+            expected.len() as u64,
+        );
+    }
+
+    #[test]
+    fn valid_run_cannot_replace_a_different_write_receipt() {
+        let directory = tempfile::tempdir().unwrap();
+        let limits = ColumnarLimits::default();
+        let mut first =
+            SortedRunEncoder::new(CommitSeq(1), CommitSeq(3), 0, limits.clone()).unwrap();
+        first.push(row("a", 1, 31)).unwrap();
+        let (_, stats) = first.finish().unwrap();
+        let staged = publisher::stage_immutable(directory.path(), "RUN-other.cvdelta").unwrap();
+        let mut second =
+            SortedRunEncoder::with_sink(staged, CommitSeq(1), CommitSeq(3), 0, limits.clone())
+                .unwrap();
+        second.push(row("b", 1, 31)).unwrap();
+        let (staged, second_stats) = second.finish_into().unwrap();
+        assert_eq!(stats.encoded_bytes, second_stats.encoded_bytes);
+        assert_ne!(stats.digest, second_stats.digest);
+        let cache = RowGroupCachePool::from_limits(&limits).unwrap();
+        let codecs = std::sync::Arc::new(ColumnCodecRegistry::with_builtins());
+        let governor = DeviceIoGovernor::new(Default::default()).unwrap();
+        let error = publish(staged, stats, limits, cache, codecs, &governor).unwrap_err();
+        assert_eq!(error.code, "STORAGE_CORRUPT");
     }
 
     #[test]

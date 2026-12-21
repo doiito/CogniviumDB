@@ -1,7 +1,62 @@
-use super::rank::select_hits;
 use super::*;
 
 type Scores = BTreeMap<ResourceId, (f64, CommitSeq)>;
+
+fn select_hits(map: Scores, limit: usize) -> Result<Vec<SparseSearchHit>> {
+    rank::select_hits(map, limit, &TenantId::parse("a")?, None, &mut budget(100))
+}
+
+#[test]
+fn rejected_scores_are_not_ranked_and_late_filter_errors_take_precedence() {
+    struct Filter {
+        calls: usize,
+        fail: bool,
+    }
+    impl cognivium_index_api::CandidateEligibility for Filter {
+        fn allows(&mut self, _: &TenantId, _: &ResourceId, _: &mut ResourceBudget) -> Result<bool> {
+            panic!("must use batch path")
+        }
+        fn supports_batch(&self) -> bool {
+            true
+        }
+        fn allows_batch(
+            &mut self,
+            _: &TenantId,
+            ids: &[&ResourceId],
+            b: &mut ResourceBudget,
+        ) -> Result<u32> {
+            self.calls += 1;
+            b.consume_candidates(ids.len())?;
+            if self.fail && self.calls == 2 {
+                return Err(cognivium_common::StableError::new(
+                    "FILTER_FAILED",
+                    "late error",
+                ));
+            }
+            Ok(if self.calls == 1 && !self.fail {
+                u32::MAX - 1
+            } else if ids.len() == 32 {
+                u32::MAX
+            } else {
+                1
+            })
+        }
+    }
+    let tenant = TenantId::parse("a").unwrap();
+    let map = scores(33, |i| if i == 0 { f64::MAX } else { f64::from(i) });
+    for fail in [true, false] {
+        let mut f = Filter { calls: 0, fail };
+        let mut work = budget(33);
+        let result = rank::select_hits(map.clone(), 1, &tenant, Some(&mut f), &mut work);
+        assert_eq!(f.calls, 2);
+        assert_eq!(work.remaining_candidates(), 0);
+        if fail {
+            assert_eq!(result.unwrap_err().code, "FILTER_FAILED");
+        } else {
+            assert_eq!(result.unwrap()[0].resource_id.as_str(), "doc-00032");
+        }
+    }
+}
 
 fn scores(n: u32, weight: impl Fn(u32) -> f64) -> Scores {
     (0..n)
@@ -141,6 +196,7 @@ fn real_search_charges_every_candidate_and_releases_on_late_underflow() {
             CommitSeq(11),
             &changed,
             &overlay,
+            None,
             &mut caller,
         );
         assert_eq!(memory.snapshot().memory.used, 0);

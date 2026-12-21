@@ -235,6 +235,13 @@ pub struct TermDirectory {
     postings_bytes: u64,
 }
 
+fn verify_leaf_checksum(leaf: &[u8], root: &RootEntry) -> Result<()> {
+    if checksum::hash(leaf) != root.leaf_crc {
+        return Err(corrupt("term directory leaf root CRC mismatch"));
+    }
+    Ok(())
+}
+
 impl TermDirectory {
     pub fn open(
         source: Arc<dyn ArtifactByteSource>,
@@ -336,9 +343,7 @@ impl TermDirectory {
         budget: &mut PagedSparseReadBudget<'_>,
     ) -> Result<Vec<u8>> {
         let leaf = read_source(&*self.source, root.offset, root.length as usize, budget)?;
-        if checksum::hash(&leaf) != root.leaf_crc {
-            return Err(corrupt("term directory leaf root CRC mismatch"));
-        }
+        verify_leaf_checksum(&leaf, root)?;
         Ok(leaf)
     }
 

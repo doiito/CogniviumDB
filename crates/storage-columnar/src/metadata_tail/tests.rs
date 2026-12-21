@@ -156,6 +156,42 @@ fn audit(bytes: &[u8], stats: &MetadataTailEncodeStats, old: &[u8], typed: bool)
 }
 
 #[test]
+fn encoded_limits_write_only_completed_groups_to_the_tail() {
+    let bounded = ColumnarLimits {
+        row_group_rows: 4,
+        max_row_group_bytes: 4300,
+        payload_compression: PayloadCompression::Raw,
+        ..limits()
+    };
+    let values = rows(7, 1000);
+    // The last three rows also exceed the limit with typed data.
+    let reference = ColumnarLimits {
+        payload_compression: PayloadCompression::Raw,
+        ..limits()
+    };
+    let (_, reference_stats, reference_bytes) = encode(values[4..].to_vec(), reference, true, 0);
+    assert_eq!(reference_stats.segment.groups, 1);
+    assert!(u64_at(&reference_bytes, 64 + 48) > bounded.max_row_group_bytes);
+    let (file, stats, old) = encode(values.clone(), bounded.clone(), true, 17);
+    assert_eq!(stats.segment.groups, 4);
+    let mut start = 64;
+    for count in [2, 2, 1, 2] {
+        let length = u64_at(&old, start + 48);
+        assert!(length <= bounded.max_row_group_bytes);
+        assert_eq!(u32_at(&old, start + 20), count);
+        start += length;
+    }
+    audit(&file[17..], &stats, &old, true);
+    assert_eq!(
+        SegmentReader::open(old, bounded)
+            .unwrap()
+            .all_rows()
+            .unwrap(),
+        values
+    );
+}
+
+#[test]
 fn native_tail_writer_matches_legacy_group_bytes_and_independent_wire_oracle() {
     for compression in [
         PayloadCompression::Raw,

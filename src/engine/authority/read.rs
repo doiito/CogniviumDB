@@ -50,6 +50,37 @@ impl LocalAuthoritySnapshot {
         })
     }
 
+    /// Capture both authority views with deadline-aware storage lock admission.
+    pub(in crate::engine) fn capture_before(
+        storage: &LocalStorage,
+        head: u64,
+        requested: u64,
+        deadline: Deadline,
+    ) -> Result<Self> {
+        if requested > head {
+            return Err(Error::InvalidInput(
+                "snapshot is newer than durable head".into(),
+            ));
+        }
+        let pair = storage
+            .snapshot_pair_before(CommitSeq(requested), CommitSeq(head), deadline)
+            .map_err(|error| {
+                if error.code == "SNAPSHOT_TOO_NEW" {
+                    Error::Conflict(
+                        "authority storage is behind durable head; recovery required".into(),
+                    )
+                } else {
+                    authority_read_error(error)
+                }
+            })?;
+        Ok(Self {
+            requested,
+            observed_head: head,
+            objects: pair.earlier,
+            closures: pair.later,
+        })
+    }
+
     pub(in crate::engine) fn requires_closure_lookup(&self) -> bool {
         self.closures.is_some()
     }
@@ -114,11 +145,14 @@ impl LocalAuthoritySnapshot {
                 },
             )
             .map_err(authority_read_error)?;
+        if rows.len() != keys.len() {
+            return Err(corrupt_message("authority object batch lost key alignment"));
+        }
         let mut objects = rows
             .into_iter()
-            .zip(ids)
-            .map(|(row, id)| {
-                row.map(|row| self.decode_requested::<T>(&row, tenant, id))
+            .zip(ids.iter().zip(&keys))
+            .map(|(row, (id, key))| {
+                row.map(|row| self.decode_keyed::<T>(&row, tenant, id, key))
                     .transpose()
             })
             .collect::<Result<Vec<_>>>()?;
@@ -166,7 +200,7 @@ impl LocalAuthoritySnapshot {
             .get_row(&key)
             .map_err(storage_error)?
             .map(|row| {
-                self.decode_requested::<T>(&row, tenant, id)
+                self.decode_keyed::<T>(&row, tenant, id, &key)
                     .and_then(|value| self.close(value))
             })
             .transpose()
@@ -224,18 +258,47 @@ impl LocalAuthoritySnapshot {
     }
 
     fn decode<T: AuthorityObject>(&self, row: &cognivium_storage_api::SnapshotRow) -> Result<T> {
+        let object = self.decode_envelope::<T>(row)?;
+        if row.resource_id != object_key::<T>(object.tenant(), object.id()) {
+            return Err(corrupt_message(
+                "authority object identity, format or version is invalid",
+            ));
+        }
+        Ok(object)
+    }
+
+    // key is the actual request key computed from this tenant and ID, at
+    // the same input position. Check both identities before exposing a row.
+    fn decode_keyed<T: AuthorityObject>(
+        &self,
+        row: &cognivium_storage_api::SnapshotRow,
+        tenant: &str,
+        id: &str,
+        key: &ResourceId,
+    ) -> Result<T> {
+        let object = self.decode_envelope::<T>(row)?;
+        if &row.resource_id != key || object.tenant() != tenant || object.id() != id {
+            return Err(corrupt_message(
+                "authority object does not match requested identity",
+            ));
+        }
+        Ok(object)
+    }
+
+    fn decode_envelope<T: AuthorityObject>(
+        &self,
+        row: &cognivium_storage_api::SnapshotRow,
+    ) -> Result<T> {
         #[cfg(test)]
         if T::TYPE_URL == Observation::TYPE_URL {
             OBSERVATION_DECODE_CALLS.with(|calls| calls.set(calls.get() + 1));
         }
-        let stored: StoredObject<T> =
-            serde_json::from_slice(&row.payload).map_err(json_corruption)?;
+        let stored: StoredObject<T> = paired::decode(&row.payload)?;
         let object = stored.object;
         if stored.version != 1
             || object.system_from() == 0
             || object.system_from() > self.requested
             || object.system_to().is_some()
-            || row.resource_id != object_key::<T>(object.tenant(), object.id())
             || row.commit_seq.0 != object.system_from()
             || row.schema_version != 1
             || row.type_url != T::TYPE_URL
@@ -751,6 +814,36 @@ impl AuthorityReadSnapshot for LocalAuthoritySnapshot {
         Ok(())
     }
 
+    fn visit_current_claim_keys(
+        &self,
+        tenant: &str,
+        ids: &[String],
+        valid_time: TimestampMillis,
+        options: &cognivium_storage_api::TypeScanOptions,
+        memory: &SharedMemoryBudget,
+        visitor: &mut AuthorityRetrievalClaimVisitor<'_>,
+    ) -> Result<bool> {
+        if self.requested != self.observed_head || self.closures.is_some() {
+            return Ok(false);
+        }
+        // The original cumulative byte balance is enforced at each point.
+        self.read_retrieval_points::<Claim>(
+            tenant,
+            ids,
+            usize::MAX,
+            options,
+            memory,
+            &mut |claim, owner| {
+                let owned = (claim, owner);
+                if !owned.0.visible_at(self.requested, valid_time) {
+                    return Ok(true);
+                }
+                visitor(owned.0, owned.1)
+            },
+        )?;
+        Ok(true)
+    }
+
     fn visit_retrieval_contradictions(
         &self,
         tenant: &str,
@@ -760,42 +853,41 @@ impl AuthorityReadSnapshot for LocalAuthoritySnapshot {
     ) -> Result<()> {
         const BATCH_ROWS: usize = 256;
         options.deadline.check().map_err(authority_read_error)?;
+        let kind = crate::engine::contradiction::format::RELATION_TYPE_URL;
+        if self.objects.definitely_excludes_type(kind) {
+            return Ok(());
+        }
         let mut error = None;
         self.objects
-            .scan_type_batches_with_options(
-                crate::engine::contradiction::format::RELATION_TYPE_URL,
-                BATCH_ROWS,
-                options,
-                &mut |batch| {
-                    for row in batch {
-                        let result = (|| {
-                            options.deadline.check().map_err(authority_read_error)?;
-                            consume_retrieval_payload(&options.work, row.payload.len())?;
-                            let reservation = reserve_retrieval_decoder(memory, row.payload.len())?;
-                            let relation =
-                                crate::engine::contradiction::format::decode_relation_row(row)?;
-                            if relation.system_from > self.requested {
-                                return Err(corrupt_message(
-                                    "contradiction escaped its retrieval snapshot",
-                                ));
-                            }
-                            if relation.tenant_id != tenant {
-                                return Ok(true);
-                            }
-                            visitor(relation, reservation)
-                        })();
-                        match result {
-                            Ok(true) => {}
-                            Ok(false) => return Ok(false),
-                            Err(cause) => {
-                                error = Some(cause);
-                                return Ok(false);
-                            }
+            .scan_type_batches_with_options(kind, BATCH_ROWS, options, &mut |batch| {
+                for row in batch {
+                    let result = (|| {
+                        options.deadline.check().map_err(authority_read_error)?;
+                        consume_retrieval_payload(&options.work, row.payload.len())?;
+                        let reservation = reserve_retrieval_decoder(memory, row.payload.len())?;
+                        let relation =
+                            crate::engine::contradiction::format::decode_relation_row(row)?;
+                        if relation.system_from > self.requested {
+                            return Err(corrupt_message(
+                                "contradiction escaped its retrieval snapshot",
+                            ));
+                        }
+                        if relation.tenant_id != tenant {
+                            return Ok(true);
+                        }
+                        visitor(relation, reservation)
+                    })();
+                    match result {
+                        Ok(true) => {}
+                        Ok(false) => return Ok(false),
+                        Err(cause) => {
+                            error = Some(cause);
+                            return Ok(false);
                         }
                     }
-                    Ok(true)
-                },
-            )
+                }
+                Ok(true)
+            })
             .map_err(authority_read_error)?;
         if let Some(error) = error {
             return Err(error);
@@ -1146,7 +1238,7 @@ fn reserve_retrieval_decoder(
 const RETRIEVAL_DECODER_FACTOR: usize = 256;
 const RETRIEVAL_DECODER_FIXED: usize = 16 * 1024;
 
-fn retrieval_decoder_bytes(payload_bytes: usize) -> Result<usize> {
+pub(super) fn retrieval_decoder_bytes(payload_bytes: usize) -> Result<usize> {
     payload_bytes
         .checked_mul(RETRIEVAL_DECODER_FACTOR)
         .and_then(|bytes| bytes.checked_add(RETRIEVAL_DECODER_FIXED))

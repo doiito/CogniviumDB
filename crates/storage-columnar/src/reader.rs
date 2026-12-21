@@ -97,6 +97,7 @@ struct SegmentIntegrityCounters {
 // can outlive every reader, so their counters retain an independent owner.
 #[derive(Debug)]
 struct ReaderCounters {
+    types: crate::TypePresence,
     integrity: SegmentIntegrityCounters,
     filters: crate::point_filter::FilterReadCounters,
     runtime_codec: Mutex<crate::PayloadCodecUsage>,
@@ -111,7 +112,9 @@ impl ReaderCounters {
         // No reader can observe these counters until initialization completes.
         let mut integrity = SegmentIntegrityCounters::default();
         let mut filters = crate::point_filter::FilterReadCounters::default();
+        let mut types = crate::TypePresence::default();
         for group in groups {
+            types.include_group(group);
             filters.include_group(group);
             let count = if group.source_schema_summary.is_available() {
                 integrity.source_schema_summary_available_groups.get_mut()
@@ -138,6 +141,7 @@ impl ReaderCounters {
             }
         }
         Self {
+            types,
             integrity,
             filters,
             runtime_codec: Mutex::default(),
@@ -397,6 +401,10 @@ impl SegmentReader {
             opened_payload_codec_usage: parsed.payload_codec_usage,
             integrity_state,
         })
+    }
+
+    pub fn type_presence(&self) -> crate::TypePresence {
+        self.counters.types
     }
 
     pub const fn row_count(&self) -> usize {
@@ -1030,23 +1038,38 @@ impl SegmentReader {
         layout: &crate::model::V3GroupLayout,
         operation: Option<&LazyReadOperationObserver>,
     ) -> Result<SharedAuthorityMetadata> {
+        self.load_metadata(group, layout, operation, false)
+    }
+
+    fn load_metadata(
+        &self,
+        group: &GroupMetadata,
+        layout: &crate::model::V3GroupLayout,
+        operation: Option<&LazyReadOperationObserver>,
+        sparse: bool,
+    ) -> Result<SharedAuthorityMetadata> {
         let metadata_bytes = format_v3::lazy_authority_metadata_range(layout, &self.limits)?.len();
-        self.decoded_groups
-            .get_or_load_authority(self.cache_key(group), metadata_bytes, || {
-                let columns = format_v3::read_lazy_metadata_columns(
-                    self.source.as_ref(),
-                    self.region_start,
-                    layout,
-                    &self.limits,
-                    self.decoded_groups.read_memory(),
-                    operation.map(LazyReadOperationObserver::source),
-                )?;
-                self.lazy_counters.record_metadata(1, metadata_bytes);
-                if let Some(operation) = operation {
-                    operation.counters().record_metadata(1, metadata_bytes);
-                }
-                Ok(columns.map(Vec::into_boxed_slice))
-            })
+        let load = || {
+            let columns = format_v3::read_lazy_metadata_columns(
+                self.source.as_ref(),
+                self.region_start,
+                layout,
+                &self.limits,
+                self.decoded_groups.read_memory(),
+                operation.map(LazyReadOperationObserver::source),
+            )?;
+            self.lazy_counters.record_metadata(1, metadata_bytes);
+            if let Some(operation) = operation {
+                operation.counters().record_metadata(1, metadata_bytes);
+            }
+            Ok(columns.map(Vec::into_boxed_slice))
+        };
+        self.decoded_groups.get_or_load_metadata(
+            self.cache_key(group),
+            metadata_bytes,
+            sparse,
+            load,
+        )
     }
 
     pub(crate) fn lazy_group(

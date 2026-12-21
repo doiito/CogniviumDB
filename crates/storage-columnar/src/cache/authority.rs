@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use cognivium_common::{MemoryReservation, Result};
 
+use super::sparse::SparsePayloads;
 use super::{
     ResidentCacheKey, RowGroupCacheKey, RowGroupCachePool, cache_error, hit_stamp, lock_error,
 };
@@ -12,6 +13,7 @@ pub(crate) type AuthorityMetadataColumns = [Box<[u8]>; AUTHORITY_COLUMN_COUNT - 
 #[derive(Debug)]
 pub(crate) struct AuthorityMetadata {
     columns: AuthorityMetadataColumns,
+    pub(crate) sparse: Option<Box<SparsePayloads>>,
     _reservation: MemoryReservation,
 }
 
@@ -38,10 +40,21 @@ enum AuthorityAdmission {
 }
 
 impl RowGroupCachePool {
+    #[cfg(test)]
     pub(crate) fn get_or_load_authority(
         &self,
         key: RowGroupCacheKey,
         estimated_bytes: usize,
+        loader: impl FnOnce() -> Result<AuthorityMetadataColumns>,
+    ) -> Result<SharedAuthorityMetadata> {
+        self.get_or_load_metadata(key, estimated_bytes, false, loader)
+    }
+
+    pub(crate) fn get_or_load_metadata(
+        &self,
+        key: RowGroupCacheKey,
+        estimated_bytes: usize,
+        sparse: bool,
         loader: impl FnOnce() -> Result<AuthorityMetadataColumns>,
     ) -> Result<SharedAuthorityMetadata> {
         if estimated_bytes == 0 || estimated_bytes > isize::MAX as usize {
@@ -50,7 +63,7 @@ impl RowGroupCachePool {
         if let Some(metadata) = self.get_authority(&key)? {
             return Ok(metadata);
         }
-        self.load_authority_after_miss(key, estimated_bytes, loader)
+        self.load_authority_after_miss(key, estimated_bytes, sparse, loader)
     }
 
     fn get_authority(&self, key: &RowGroupCacheKey) -> Result<Option<SharedAuthorityMetadata>> {
@@ -88,6 +101,7 @@ impl RowGroupCachePool {
         &self,
         key: RowGroupCacheKey,
         estimated_bytes: usize,
+        sparse: bool,
         loader: impl FnOnce() -> Result<AuthorityMetadataColumns>,
     ) -> Result<SharedAuthorityMetadata> {
         let admission = self.admit_authority(&key, estimated_bytes)?;
@@ -114,8 +128,17 @@ impl RowGroupCachePool {
             | AuthorityAdmission::Transient(reservation) => reservation,
             AuthorityAdmission::Hit(_) => unreachable!("cache hit returned before loader"),
         };
+        // Optional, without evicting any other entry to make room.
+        let sparse = if sparse && resident {
+            SparsePayloads::reserve(&self.shared.resident_memory)
+        } else {
+            None
+        };
+        let estimated_bytes =
+            estimated_bytes + sparse.as_ref().map_or(0, |_| SparsePayloads::CHARGE);
         let metadata = Arc::new(AuthorityMetadata {
             columns,
+            sparse,
             _reservation: reservation,
         });
         if !resident {
@@ -331,6 +354,16 @@ mod tests {
             operation: RowOperation::Put,
             payload: vec![1, 2, 3],
         }]
+    }
+
+    #[test]
+    fn sparse_optional_reservation_never_requires_eviction() {
+        let cache = RowGroupCachePool::new(2, 256).unwrap();
+        let item = cache
+            .get_or_load_metadata(key(1), 128, true, || Ok(columns(1, 128)))
+            .unwrap();
+        assert!(item.sparse.is_none());
+        assert_eq!(cache.usage().unwrap().resident_memory_used_bytes, 128);
     }
 
     #[test]

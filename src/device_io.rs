@@ -45,6 +45,7 @@ impl ResolvedOperationDevice {
 
 #[derive(Debug, Clone)]
 pub struct DatabaseRuntime {
+    pub(crate) binary_bge_m3_projections: bool,
     registry: DeviceIoRegistry,
     resolver: Arc<dyn DeviceIdentityResolver>,
     integrity_registry: Arc<IntegrityTreeRegistry>,
@@ -71,8 +72,16 @@ struct OperationDeviceBinding {
 }
 
 impl DatabaseRuntime {
+    /// Store explicitly paired BGE-M3 projections in lossless binary form when
+    /// smaller. Applies to new local writes. Readers support mixed histories.
+    pub fn with_binary_bge_m3_projections(mut self) -> Self {
+        self.binary_bge_m3_projections = true;
+        self
+    }
+
     pub fn new(registry: DeviceIoRegistry, resolver: Arc<dyn DeviceIdentityResolver>) -> Self {
         Self {
+            binary_bge_m3_projections: false,
             registry,
             resolver,
             integrity_registry: Arc::new(IntegrityTreeRegistry::with_builtins()),

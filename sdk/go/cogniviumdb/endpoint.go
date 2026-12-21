@@ -126,6 +126,10 @@ func QueryEndpoint() Endpoint {
 	return fixed(http.MethodPost, "/v1/query", false, bodyRequired)
 }
 
+func QuerySQLEndpoint() Endpoint {
+	return fixed(http.MethodPost, "/v1/query/sql", false, bodyRequired)
+}
+
 func QueryPageEndpoint() Endpoint {
 	return fixed(http.MethodPost, "/v1/query/pages", false, bodyRequired)
 }

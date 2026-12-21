@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
+source ./scripts/lib/gates.sh
+configure_native_gcc_14_2
 
 : "${COGNIVIUM_REPLICATION_HDD_ROOT:?set an existing benchmark root on persistent storage}"
 : "${COGNIVIUM_REPLICATION_HDD_REPORT:?set a new report path on the same persistent storage}"

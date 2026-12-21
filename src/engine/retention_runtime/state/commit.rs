@@ -274,9 +274,13 @@ impl ActiveRetentionRuntime {
         let actual_after_payload = after_payload();
         let maximum_payload_bytes = observed.max(actual_after_payload);
         let knowledge_points = match record {
-            DurableRecord::Knowledge(record) => {
-                usize::from(record.evidence.is_some()) + usize::from(record.claim.is_some())
-            }
+            DurableRecord::Knowledge(_) | DurableRecord::Integration(_) => record
+                .knowledge_entries()
+                .iter()
+                .map(|record| {
+                    usize::from(record.evidence.is_some()) + usize::from(record.claim.is_some())
+                })
+                .sum::<usize>(),
             _ => 0,
         };
         let verification_points = points

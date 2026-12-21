@@ -3,6 +3,8 @@ use cognivium_storage_api::PointBatchOptions;
 use super::read::authority_read_error;
 use super::*;
 
+mod direct_receipts;
+
 const MAX_DURABLE_RECORD_BATCH_ROWS: usize = 256;
 const DURABLE_RECORD_TYPE_URL: &str = "cognivium.durable_record";
 

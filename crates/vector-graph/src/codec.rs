@@ -106,6 +106,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Graph> {
     }
     reader.finish()?;
     Ok(Graph {
+        stratified: false,
         spec,
         entries: entries(&nodes)?,
         lookup: lookup(&nodes)?,

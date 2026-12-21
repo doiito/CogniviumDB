@@ -12,81 +12,78 @@ pub(in crate::engine) fn append_projection(
     let seq = record.commit_seq();
     let mut review =
         review_directory::WriteProjection::new(record, label_memory, directory_coverage)?;
-    match record {
-        DurableRecord::Knowledge(record) => {
-            let observation = &record.observation;
-            observation_quarantine::validate_observation_shape(observation)?;
-            if observation.commit_seq != seq || observation.tenant_id.is_empty() {
-                return Err(corrupt_message(
-                    "observation projection identity/sequence mismatch",
-                ));
-            }
-            let has_promoted_objects = record.evidence.is_some() && record.claim.is_some();
-            if matches!(observation.status, ObservationStatus::Committed) != has_promoted_objects
-                || record.evidence.is_some() != record.claim.is_some()
-            {
-                return Err(corrupt_message(
-                    "observation projection status/object set mismatch",
-                ));
-            }
-            artifact_evidence::validate_authority(
-                authority,
-                observation,
-                record.evidence.as_ref(),
-            )?;
-            let previous = match authority.observation(&observation.tenant_id, &observation.id) {
-                Ok(previous) => {
-                    if previous.commit_seq >= seq
-                        || previous.status != ObservationStatus::ReviewRequired
-                        || observation.status != ObservationStatus::Committed
-                    {
-                        return Err(corrupt_message(
-                            "observation projection predecessor mismatch",
-                        ));
-                    }
-                    mutations.push(closure_mutation(&previous, seq)?);
-                    Some(previous)
-                }
-                Err(Error::NotFound) => None,
-                Err(error) => return Err(error),
-            };
-            observation_quarantine::append_schedule_transition(
-                previous.as_ref(),
-                observation,
-                mutations,
-            )?;
-            if let Some(review) = review.as_mut() {
-                review.transition(previous.as_ref(), observation)?;
-            }
-            mutations.push(object_mutation(observation)?);
-            if let Some(evidence) = &record.evidence {
-                if evidence.commit_seq != seq
-                    || evidence.tenant_id != observation.tenant_id
-                    || evidence.artifact_uri != observation.input.evidence.artifact_uri
-                    || evidence.content_hash != observation.input.evidence.content_hash
-                    || evidence.locator != observation.input.evidence.locator
+    for record in record.knowledge_entries() {
+        let observation = &record.observation;
+        observation_quarantine::validate_observation_shape(observation)?;
+        if observation.commit_seq != seq || observation.tenant_id.is_empty() {
+            return Err(corrupt_message(
+                "observation projection identity/sequence mismatch",
+            ));
+        }
+        let has_promoted_objects = record.evidence.is_some() && record.claim.is_some();
+        if matches!(observation.status, ObservationStatus::Committed) != has_promoted_objects
+            || record.evidence.is_some() != record.claim.is_some()
+        {
+            return Err(corrupt_message(
+                "observation projection status/object set mismatch",
+            ));
+        }
+        artifact_evidence::validate_authority(authority, observation, record.evidence.as_ref())?;
+        let previous = match authority.observation(&observation.tenant_id, &observation.id) {
+            Ok(previous) => {
+                if previous.commit_seq >= seq
+                    || previous.status != ObservationStatus::ReviewRequired
+                    || observation.status != ObservationStatus::Committed
                 {
                     return Err(corrupt_message(
-                        "evidence projection identity/sequence mismatch",
+                        "observation projection predecessor mismatch",
                     ));
                 }
-                artifact_evidence::validate_transaction_binding(observation, evidence)?;
-                mutations.push(object_mutation(evidence)?);
+                mutations.push(closure_mutation(&previous, seq)?);
+                Some(previous)
             }
-            if let Some(claim) = &record.claim {
-                if claim.system_from != seq
-                    || claim.system_to.is_some()
-                    || claim.tenant_id != observation.tenant_id
-                    || claim.observation_id != observation.id
-                    || record.evidence.as_ref().is_none_or(|evidence| {
-                        claim.evidence_ids.len() != 1 || claim.evidence_ids[0] != evidence.id
-                    })
-                {
-                    return Err(corrupt_message("claim projection sequence mismatch"));
-                }
-                mutations.push(object_mutation(claim)?);
-            }
+            Err(Error::NotFound) => None,
+            Err(error) => return Err(error),
+        };
+        observation_quarantine::append_schedule_transition(
+            previous.as_ref(),
+            observation,
+            mutations,
+        )?;
+        if let Some(review) = review.as_mut() {
+            review.transition(previous.as_ref(), observation)?;
         }
+        mutations.push(object_mutation(observation)?);
+        if let Some(evidence) = &record.evidence {
+            if evidence.commit_seq != seq
+                || evidence.tenant_id != observation.tenant_id
+                || evidence.artifact_uri != observation.input.evidence.artifact_uri
+                || evidence.content_hash != observation.input.evidence.content_hash
+                || evidence.locator != observation.input.evidence.locator
+            {
+                return Err(corrupt_message(
+                    "evidence projection identity/sequence mismatch",
+                ));
+            }
+            artifact_evidence::validate_transaction_binding(observation, evidence)?;
+            mutations.push(object_mutation(evidence)?);
+        }
+        if let Some(claim) = &record.claim {
+            if claim.system_from != seq
+                || claim.system_to.is_some()
+                || claim.tenant_id != observation.tenant_id
+                || claim.observation_id != observation.id
+                || record.evidence.as_ref().is_none_or(|evidence| {
+                    claim.evidence_ids.len() != 1 || claim.evidence_ids[0] != evidence.id
+                })
+            {
+                return Err(corrupt_message("claim projection sequence mismatch"));
+            }
+            mutations.push(object_mutation(claim)?);
+        }
+    }
+    match record {
+        DurableRecord::Knowledge(_) => (),
         DurableRecord::Management(record) => match &record.operation {
             ManagementOperation::ExpireObservation {
                 observation_id,
@@ -263,6 +260,28 @@ pub(in crate::engine) fn append_projection(
                 // The durable record itself is the policy authority. Its
                 // locator is replayed under the shared parent, not duplicated
                 // into business-object projections or an ungoverned sidecar.
+            }
+            IntegrationOperation::IngestObservationBatch { publication } => {
+                knowledge_batch::validate_envelope(
+                    record,
+                    deadline.unwrap_or_else(Deadline::unbounded),
+                )?;
+                for projection in &publication.resources {
+                    let object = &projection.object;
+                    let previous = match authority.resource_version(&object.tenant_id, &object.id) {
+                        Ok(version) => Some(version),
+                        Err(Error::NotFound) => None,
+                        Err(error) => return Err(error),
+                    };
+                    knowledge_batch::validate_predecessor(projection, previous.as_ref())?;
+                    if projection.created {
+                        if let Some(previous) = previous {
+                            mutations.push(closure_mutation(&previous, seq)?);
+                        }
+                        mutations.push(object_mutation(object)?);
+                    }
+                }
+                mutations.push(knowledge_batch::receipt_mutation(publication)?);
             }
             IntegrationOperation::UpsertResource { object }
             | IntegrationOperation::DeleteResource { object }

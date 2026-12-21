@@ -3,8 +3,10 @@ use std::io;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::query::prepared::Table;
 use cognivium_common::{Deadline, Digest, ResourceBudget, Result, SharedMemoryBudget, StableError};
 use cognivium_index_api::memory::{IndexMemoryEstimate, checked_add};
+use cognivium_index_api::sparse::{PreparedSparse, SparseRankMode, SparseRankStats};
 use cognivium_index_api::sparse::{
     SparseDocument, SparseDocumentKey, SparseIndexQuery, SparseMutation,
 };
@@ -188,7 +190,12 @@ impl IndexProvider for PagedSparseIndexProvider {
         let config = self.validated(descriptor, normalized_config)?;
         validate_artifact_binding(descriptor, artifact)?;
         validate_file_set(artifact)?;
-        crate::memory::open(&config)
+        let estimate = crate::memory::open(&config)?;
+        let cache = sources_from_snapshot(artifact)?.reuse_bytes(config.query);
+        IndexMemoryEstimate::new(
+            checked_add(estimate.peak_bytes, cache)?,
+            checked_add(estimate.retained_bytes, cache)?,
+        )
     }
 
     fn open_range(
@@ -386,33 +393,29 @@ impl SparseProviderIndex {
     }
 }
 
-impl Index for SparseProviderIndex {
-    fn descriptor(&self) -> &IndexDescriptor {
-        &self.descriptor
-    }
-
-    fn watermark(&self) -> IndexWatermark {
-        self.complete_watermark()
-    }
-
-    fn search(&self, _query: &IndexQuery, _budget: &mut ResourceBudget) -> Result<CandidateSet> {
-        Err(unsupported(
-            "paged sparse provider requires a typed sparse query",
-        ))
-    }
-
-    fn search_sparse(
+impl SparseProviderIndex {
+    fn scored_candidates(
         &self,
         query: &SparseIndexQuery,
+        eligibility: Option<&mut dyn cognivium_index_api::CandidateEligibility>,
         budget: &mut ResourceBudget,
     ) -> Result<CandidateSet> {
-        let hits = self.index.search(
+        let hits = self.index.search_with_eligibility(
             &query.tenant,
             &query.embedding,
             query.limit as usize,
             query.snapshot,
+            eligibility,
             budget,
         )?;
+        self.candidates(query, hits)
+    }
+
+    fn candidates(
+        &self,
+        query: &SparseIndexQuery,
+        hits: Vec<cognivium_index_sparse_core::SparseSearchHit>,
+    ) -> Result<CandidateSet> {
         let mut ids = IdSet::default();
         let scores = hits
             .into_iter()
@@ -437,6 +440,85 @@ impl Index for SparseProviderIndex {
         };
         result.validate()?;
         Ok(result)
+    }
+}
+
+#[derive(Debug)]
+struct Projection<'a> {
+    index: &'a SparseProviderIndex,
+    table: Table,
+}
+
+impl PreparedSparse for Projection<'_> {
+    fn retained_bytes(&self) -> usize {
+        self.table.bytes()
+    }
+    fn search(
+        &self,
+        query: &SparseIndexQuery,
+        mode: SparseRankMode,
+        eligibility: Option<&mut dyn cognivium_index_api::CandidateEligibility>,
+        budget: &mut ResourceBudget,
+    ) -> Result<(CandidateSet, SparseRankStats)> {
+        let check = || {
+            if self.index.index.published_watermark() != query.snapshot {
+                return Err(StableError::new(
+                    "SPARSE_SNAPSHOT_UNAVAILABLE",
+                    "prepared index watermark changed",
+                ));
+            }
+            Ok(())
+        };
+        check()?;
+        let (hits, stats) =
+            self.table
+                .search(self.index.index.base(), query, mode, eligibility, budget)?;
+        let candidates = self.index.candidates(query, hits)?;
+        check()?;
+        budget.check_deadline()?;
+        Ok((candidates, stats))
+    }
+}
+
+impl Index for SparseProviderIndex {
+    fn prepare_sparse<'a>(
+        &'a self,
+        query: &SparseIndexQuery,
+        budget: &mut ResourceBudget,
+    ) -> Result<Box<dyn PreparedSparse + 'a>> {
+        let table = self.index.prepare_terms(query, budget)?;
+        Ok(Box::new(Projection { index: self, table }))
+    }
+
+    fn descriptor(&self) -> &IndexDescriptor {
+        &self.descriptor
+    }
+
+    fn watermark(&self) -> IndexWatermark {
+        self.complete_watermark()
+    }
+
+    fn search(&self, _query: &IndexQuery, _budget: &mut ResourceBudget) -> Result<CandidateSet> {
+        Err(unsupported(
+            "paged sparse provider requires a typed sparse query",
+        ))
+    }
+
+    fn search_sparse(
+        &self,
+        query: &SparseIndexQuery,
+        budget: &mut ResourceBudget,
+    ) -> Result<CandidateSet> {
+        self.scored_candidates(query, None, budget)
+    }
+
+    fn search_sparse_filtered(
+        &self,
+        query: &SparseIndexQuery,
+        eligibility: &mut dyn cognivium_index_api::CandidateEligibility,
+        budget: &mut ResourceBudget,
+    ) -> Result<CandidateSet> {
+        self.scored_candidates(query, Some(eligibility), budget)
     }
 
     fn statistics(&self) -> Result<IndexStatistics> {

@@ -16,6 +16,11 @@ pub(super) fn appended_versions(record: &DurableRecord) -> Result<usize> {
             _ => Ok(0),
         },
         DurableRecord::Integration(record) => match &record.operation {
+            IntegrationOperation::IngestObservationBatch { publication } => Ok(publication
+                .observations
+                .iter()
+                .filter(|c| c.claim.is_some())
+                .count()),
             IntegrationOperation::ApplyArtifactRetention { application } => {
                 Ok(application.claims.len())
             }
