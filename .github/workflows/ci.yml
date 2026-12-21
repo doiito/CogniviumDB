@@ -88,7 +88,9 @@ jobs:
         run: npm ci --prefix sdk/typescript --ignore-scripts
       - uses: Swatinem/rust-cache@v2
         with:
-          prefix-key: cognivium-owned-v1
+          # The action removes target-root files including our ownership marker.
+          prefix-key: cognivium-registry-v2
+          cache-targets: false
       - name: Bind the Cargo output directory before building any targets
         run: python3 scripts/lib/cargo_target_owner.py prepare '' --
       - name: Prepare locked dependencies for offline gates
@@ -175,6 +177,23 @@ jobs:
           COGNIVIUM_PAYLOAD_COMPRESSION: adaptive-zstd-level1
           COGNIVIUM_ROW_GROUP_CACHE_BYTES: 1
         run: ./scripts/test-e2e.sh
+      - name: Seal native daemon for peer backup consumption
+        run: |
+          source ./scripts/lib/cargo-artifacts.sh
+          daemon="$(cognivium_cargo_artifact production cogniviumdb cogniviumd binary)"
+          consumer="$RUNNER_TEMP/native-backup-consumer"
+          mkdir "$consumer"
+          install -m 0555 "$daemon" "$consumer/cogniviumd"
+          git rev-parse HEAD > "$consumer/source-revision"
+          (cd "$consumer" && sha256sum cogniviumd source-revision > SHA256SUMS)
+          tar -C "$consumer" -czf "$RUNNER_TEMP/native-backup-consumer.tar.gz" .
+      - name: Upload native backup consumer
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-backup-consumer-${{ matrix.architecture }}
+          path: ${{ runner.temp }}/native-backup-consumer.tar.gz
+          if-no-files-found: error
+          retention-days: 1
       - name: Upload portable backup
         uses: actions/upload-artifact@v4
         with:
@@ -232,9 +251,16 @@ jobs:
         run: ./scripts/check-native-architecture.sh
       - uses: Swatinem/rust-cache@v2
         with:
-          prefix-key: cognivium-owned-v1
+          # The action removes target-root files including our ownership marker.
+          prefix-key: cognivium-registry-v2
+          cache-targets: false
       - name: Bind the Cargo output directory before building any targets
         run: python3 scripts/lib/cargo_target_owner.py prepare '' --
+      - name: Download native backup consumer
+        uses: actions/download-artifact@v4
+        with:
+          name: native-backup-consumer-${{ matrix.target }}
+          path: ${{ runner.temp }}/native-backup-consumer-archive
       - name: Download peer-architecture backup
         uses: actions/download-artifact@v4
         with:
@@ -273,7 +299,18 @@ jobs:
           path: ${{ runner.temp }}/generation-scrub-${{ matrix.source }}-to-${{ matrix.target }}.json
           if-no-files-found: error
           retention-days: 7
-      - run: cargo build --locked --profile production --bin cogniviumd
+      - name: Verify native backup consumer
+        run: |
+          consumer="$RUNNER_TEMP/native-backup-consumer"
+          mkdir "$consumer"
+          tar --no-same-owner --no-same-permissions -xzf "$RUNNER_TEMP/native-backup-consumer-archive/native-backup-consumer.tar.gz" -C "$consumer"
+          test "$(cat "$consumer/source-revision")" = "$(git rev-parse HEAD)"
+          (cd "$consumer" && sha256sum -c SHA256SUMS)
+          daemon="$(realpath "$consumer/cogniviumd")"
+          test -x "$daemon"
+          digest="$(sha256sum "$daemon")"
+          printf 'COGNIVIUMD_BIN=%s\n' "$daemon" >> "$GITHUB_ENV"
+          printf 'COGNIVIUMD_BIN_SHA256=%s\n' "${digest%% *}" >> "$GITHUB_ENV"
       - name: Verify and query peer-architecture backup
         env:
           COGNIVIUM_PORTABLE_SOURCE: ${{ matrix.source }}
