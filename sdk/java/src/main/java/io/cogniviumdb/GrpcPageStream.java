@@ -40,6 +40,7 @@ public final class GrpcPageStream implements AutoCloseable {
             }
             if (page == null) {
                 closeRequested.set(true);
+                exchangeTerminated(null);
                 return Optional.empty();
             }
             return Optional.of(page);
@@ -81,9 +82,12 @@ public final class GrpcPageStream implements AutoCloseable {
     }
 
     void exchangeTerminated(Exception failure) {
-        if (!terminated.compareAndSet(false, true)) { return; }
-        if (failure != null) { consumer.failed(failure); }
-        cancelDeadlineTask();
+        if (terminated.compareAndSet(false, true)) {
+            if (failure != null) { consumer.failed(failure); }
+            cancelDeadlineTask();
+        }
+        // A receiver observing validated EOF must synchronously return its slot,
+        // even if the transport callback won the terminal-state transition.
         client.release(this);
     }
 

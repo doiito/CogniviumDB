@@ -4,11 +4,15 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.util.Collections;
 import org.apache.hc.core5.concurrent.FutureCallback;
 import org.apache.hc.core5.http.HttpVersion;
 import org.apache.hc.core5.http.ContentType;
 import org.apache.hc.core5.http.impl.BasicEntityDetails;
 import org.apache.hc.core5.http.message.BasicHttpResponse;
+import org.apache.hc.core5.http.message.BasicHeader;
+import org.apache.hc.core5.http.nio.CapacityChannel;
 import org.apache.hc.core5.http.nio.DataStreamChannel;
 
 public final class GrpcQueryClientTransportContractTest {
@@ -17,6 +21,7 @@ public final class GrpcQueryClientTransportContractTest {
     public static void main(String[] arguments) throws Exception {
         requestProducerRetriesZeroWriteAndEndsExactlyOnce();
         completedStreamIsReleasedBeforeClientClose();
+        observedEofReleasesSlotBeforeDelayedTransportCallback();
         activeLimitCancellationAndReplacementAreOwned();
         deadlineAndClientCloseAreBounded();
         System.out.println("JAVA GRPC QUERY CLIENT TRANSPORT PASS");
@@ -33,6 +38,37 @@ public final class GrpcQueryClientTransportContractTest {
         client.close();
         require(transport.closeMode == GrpcTransportClose.IMMEDIATE,
                 "completed stream client close");
+    }
+
+    private static void observedEofReleasesSlotBeforeDelayedTransportCallback() throws Exception {
+        FakeTransport transport = new FakeTransport(false, true);
+        GrpcQueryClient client = new GrpcQueryClient(config(),
+                GrpcClientOptions.builder().maxConcurrentStreams(1).build(), transport);
+        GrpcPageStream first = client.streamPages(query(), GrpcStreamOptions.builder().build());
+        FutureCallback<Void> delayed = transport.latestCallback;
+        try {
+            transport.finishLatestResponse();
+            Optional<QueryPage> page = first.receive();
+            require(page.isPresent() && page.get().isComplete(), "complete page received");
+            require(!first.receive().isPresent(), "validated EOF observed");
+            // The transport callback for the first stream is still delayed here.
+            GrpcPageStream replacement = client.streamPages(query(),
+                    GrpcStreamOptions.builder().build());
+            delayed.completed(null);
+            try {
+                GrpcPageStream extra = client.streamPages(query(),
+                        GrpcStreamOptions.builder().build());
+                extra.close();
+                throw new AssertionError("delayed callback released the replacement slot");
+            } catch (ClientException expected) {
+                require(expected.getKind() == ClientException.Kind.INVALID_REQUEST,
+                        "replacement retains its own slot");
+            }
+            replacement.close();
+        } finally {
+            delayed.completed(null);
+            client.close();
+        }
     }
 
     private static void requestProducerRetriesZeroWriteAndEndsExactlyOnce() throws Exception {
@@ -133,11 +169,18 @@ public final class GrpcQueryClientTransportContractTest {
 
     private static final class FakeTransport implements GrpcTransport {
         private final boolean silentCancel;
+        private final boolean delayCompletion;
         private int executions;
         private GrpcTransportClose closeMode;
         private FutureCallback<Void> latestCallback;
+        private GrpcResponseConsumer latestConsumer;
 
-        FakeTransport(boolean silentCancel) { this.silentCancel = silentCancel; }
+        FakeTransport(boolean silentCancel) { this(silentCancel, false); }
+
+        FakeTransport(boolean silentCancel, boolean delayCompletion) {
+            this.silentCancel = silentCancel;
+            this.delayCompletion = delayCompletion;
+        }
 
         @Override
         public GrpcExchange execute(GrpcPreparedRequest request,
@@ -145,13 +188,24 @@ public final class GrpcQueryClientTransportContractTest {
                                     FutureCallback<Void> callback) throws ClientException {
             executions++;
             latestCallback = callback;
+            latestConsumer = consumer;
+            FutureCallback<Void> delivered = callback;
+            if (delayCompletion) {
+                delivered = new FutureCallback<Void>() {
+                    @Override public void completed(Void result) {
+                        // The test delivers this callback after observing EOF.
+                    }
+                    @Override public void failed(Exception error) { callback.failed(error); }
+                    @Override public void cancelled() { callback.cancelled(); }
+                };
+            }
             BasicHttpResponse response = new BasicHttpResponse(200);
             response.setVersion(HttpVersion.HTTP_2);
             response.addHeader("content-type", "application/grpc+proto");
             try {
                 consumer.consumeResponse(response,
                         new BasicEntityDetails(-1, ContentType.APPLICATION_OCTET_STREAM),
-                        null, callback);
+                        null, delivered);
             } catch (java.io.IOException error) {
                 throw new ClientException(ClientException.Kind.TRANSPORT,
                         "fake transport failed", error);
@@ -161,6 +215,23 @@ public final class GrpcQueryClientTransportContractTest {
 
         void completeLatest() {
             latestCallback.completed(null);
+        }
+
+        void finishLatestResponse() throws Exception {
+            byte[] body = "{\"rows\":[],\"continuation\":null,\"complete\":true}"
+                    .getBytes(StandardCharsets.UTF_8);
+            byte[] message = new byte[body.length + 2];
+            message[0] = 0x0a;
+            message[1] = (byte) body.length;
+            System.arraycopy(body, 0, message, 2, body.length);
+            byte[] frame = GrpcCodec.frame(message);
+            latestConsumer.updateCapacity(new CapacityChannel() {
+                @Override public void update(int increment) { }
+            });
+            latestConsumer.consume(ByteBuffer.wrap(frame, 0, 5));
+            latestConsumer.consume(ByteBuffer.wrap(frame, 5, frame.length - 5));
+            latestConsumer.streamEnd(Collections.singletonList(
+                    new BasicHeader("grpc-status", "0")));
         }
 
         @Override
