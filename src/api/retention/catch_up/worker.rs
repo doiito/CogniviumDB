@@ -1,6 +1,6 @@
 //! A real borrowed candidate lives only on this Database-owning worker stack.
 use super::{
-    command::{Job, Operation, Prepare},
+    command::{Job, Operation, Prepare, TerminalReply},
     manager::Control,
     *,
 };
@@ -15,7 +15,7 @@ pub(super) fn run(
     receiver: Receiver<Job>,
     id: RetentionCatchUpSessionId,
     control: &Control,
-) {
+) -> Option<TerminalReply> {
     let Prepare {
         request,
         scope,
@@ -51,20 +51,20 @@ pub(super) fn run(
                 Err(_) => worker_error(),
                 _ => unreachable!(),
             };
-            let _ = reply.send(super::super::failure::encode(
+            let response = super::super::failure::encode(
                 &error,
                 super::super::failure::EmptyDetails {},
                 dispatch,
                 &CONTRACT,
-            ));
-            return;
+            );
+            return Some((reply, response));
         }
     };
     drop(dispatch);
     drop(scope);
     control.busy.store(false, Ordering::Release);
     if reply.send(response).is_err() {
-        return;
+        return None;
     }
     let mut caught = Some(caught);
     loop {
@@ -147,10 +147,16 @@ pub(super) fn run(
                 )
             }
         };
+        // Only a reusable candidate can accept another command. Keep the slot
+        // busy until Completion removes it on every terminal path.
+        if !successful || caught.is_none() {
+            return Some((reply, response));
+        }
         control.busy.store(false, Ordering::Release);
-        if reply.send(response).is_err() || !successful || caught.is_none() {
+        if reply.send(response).is_err() {
             break;
         }
     }
     // Native owner drops before returning to the outer Completion guard.
+    None
 }

@@ -14,6 +14,9 @@ use tokio::sync::{Notify, oneshot};
 const CONTROL_BYTES: usize = 8192;
 type Slot = Mutex<Option<Entry>>;
 
+#[cfg(test)]
+mod tests;
+
 #[derive(Clone, Default)]
 pub(in crate::api) struct SessionManager {
     slot: Arc<Slot>,
@@ -131,12 +134,16 @@ impl SessionManager {
         };
         tokio::task::spawn_blocking(move || {
             let executed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                super::worker::run(&db, initial, receiver, id, &control);
+                super::worker::run(&db, initial, receiver, id, &control)
             }));
-            drop(executed);
             drop(db);
             drop(control);
             drop(completion);
+            // A terminal reply may wake a caller that immediately prepares the
+            // next generation. Release this session before exposing its result.
+            if let Ok(Some((reply, response))) = executed {
+                let _ = reply.send(response);
+            }
         });
         Ok(())
     }

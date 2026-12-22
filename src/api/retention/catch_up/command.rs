@@ -2,6 +2,9 @@ use super::*;
 use cognivium_common::MemoryReservation;
 use tokio::sync::oneshot;
 
+type Reply = oneshot::Sender<Result<Response, ApiError>>;
+pub(super) type TerminalReply = (Reply, Result<Response, ApiError>);
+
 pub(super) enum Operation {
     Status,
     Advance,
@@ -15,7 +18,7 @@ pub(super) struct Job {
     pub scope: crate::RetentionManageScope,
     pub input: MemoryReservation,
     pub dispatch: MemoryReservation,
-    pub reply: oneshot::Sender<Result<Response, ApiError>>,
+    pub reply: Reply,
 }
 
 pub(super) struct Prepare {
@@ -23,5 +26,5 @@ pub(super) struct Prepare {
     pub scope: crate::RetentionManageScope,
     pub input: MemoryReservation,
     pub dispatch: MemoryReservation,
-    pub reply: oneshot::Sender<Result<Response, ApiError>>,
+    pub reply: Reply,
 }
