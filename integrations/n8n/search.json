@@ -1,0 +1,53 @@
+{
+  "name": "CogniviumDB | Search development notes",
+  "active": false,
+  "nodes": [
+    {
+      "id": "manual",
+      "name": "Run demo",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [0, 0],
+      "parameters": {}
+    },
+    {
+      "id": "query",
+      "name": "Keyword",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [240, 0],
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {"id": "input", "name": "query", "type": "string", "value": "aurora"}
+          ]
+        }
+      }
+    },
+    {
+      "id": "search",
+      "name": "Search memory",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [480, 0],
+      "parameters": {
+        "method": "POST",
+        "url": "http://127.0.0.1:18432/v1/memories/search",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { agent_id: 'demo-dev', text: $json.query, limit: 3, max_candidates: 64, deadline_ms: 1500 } }}",
+        "options": {
+          "timeout": 5000,
+          "redirect": {"redirect": {"followRedirects": false}}
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Run demo": {"main": [[{"node": "Keyword", "type": "main", "index": 0}]]},
+    "Keyword": {"main": [[{"node": "Search memory", "type": "main", "index": 0}]]}
+  },
+  "settings": {"executionOrder": "v1"}
+}

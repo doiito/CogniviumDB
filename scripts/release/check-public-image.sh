@@ -10,7 +10,12 @@ if ! digest="$(docker buildx imagetools inspect "$registry:$VERSION" | awk '/^Di
   exit 1
 fi
 [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
-if [[ -n "${EXPECTED_DIGEST:-}" ]]; then test "$digest" = "$EXPECTED_DIGEST"; fi
+if [[ -n "${EXPECTED_DIGEST:-}" ]]; then
+  test "$digest" = "$EXPECTED_DIGEST"
+  channel=latest
+  if [[ $VERSION == *-preview.* ]]; then channel=preview; fi
+  test "$(docker buildx imagetools inspect "$registry:$channel" | awk '/^Digest:/ && !seen++ {print $2}')" = "$digest"
+fi
 docker buildx imagetools inspect "$registry@$digest" --raw >"$DOCKER_CONFIG/index.json"
 jq -e '([.manifests[].platform | [.os,.architecture]] | sort) ==
   [["linux","amd64"],["linux","arm64"]] and
@@ -24,5 +29,8 @@ for arch in amd64 arm64; do
   docker pull --platform "linux/$arch" "$image"
   test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" = "linux/$arch"
   test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.version"}}' "$image")" = "$VERSION"
+  if [[ -n "${EXPECTED_DIGEST:-}" ]]; then
+    test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" = "$GITHUB_SHA"
+  fi
 done
 echo "Anonymous dual-architecture pull passed for $registry@$digest"

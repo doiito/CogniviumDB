@@ -25,6 +25,7 @@ binary=target/production/cogniviumd
 test "$(readelf -h "$binary" | awk -F': *' '/Machine:/{print $2}')" = "$machine"
 "$binary" --help >/dev/null
 python3 -B scripts/check-public-export.py --binary "$binary"
+PATH="$PWD/target/production:$PATH" python3 -B integrations/demo.py --check
 package="cogniviumdb-$VERSION-linux-$platform"
 image="cognivium-local:$ARCH"
 work="$(mktemp -d)"

@@ -1,0 +1,108 @@
+app:
+  name: CogniviumDB development memory
+  description: Search two disposable development notes with explicit budgets.
+  mode: workflow
+  icon: 📚
+  icon_background: '#FFEAD5'
+  use_icon_as_answer_icon: false
+kind: app
+version: 0.7.0
+dependencies: []
+workflow:
+  conversation_variables: []
+  environment_variables:
+    - id: dff0f060-9cda-42ec-a32d-48f2bea0db24
+      name: cognivium_token
+      value: __READ_TOKEN__
+      value_type: secret
+      description: Read token from the disposable demo environment.
+  features:
+    opening_statement: ''
+    suggested_questions: []
+    suggested_questions_after_answer: {enabled: false}
+    text_to_speech: {enabled: false}
+    speech_to_text: {enabled: false}
+    retriever_resource: {enabled: false}
+    sensitive_word_avoidance: {enabled: false}
+  graph:
+    nodes:
+      - id: start
+        type: custom
+        position: {x: 0, y: 0}
+        data:
+          title: Keyword
+          type: start
+          variables:
+            - label: Keyword
+              variable: query
+              type: text-input
+              required: true
+              max_length: 128
+      - id: body
+        type: custom
+        position: {x: 280, y: 0}
+        data:
+          title: JSON request
+          type: template-transform
+          variables:
+            - variable: query
+              value_selector: [start, query]
+          template: >-
+            {"agent_id":"demo-dev","text":{{ query | tojson }},"limit":3,"max_candidates":64,"deadline_ms":1500}
+      - id: search
+        type: custom
+        position: {x: 560, y: 0}
+        data:
+          title: Search memory
+          type: http-request
+          method: POST
+          url: http://127.0.0.1:18432/v1/memories/search
+          authorization:
+            type: api-key
+            config:
+              type: bearer
+              api_key: '{{#env.cognivium_token#}}'
+          headers: 'Content-Type:application/json'
+          params: ''
+          body:
+            type: json
+            data:
+              - type: text
+                key: ''
+                value: '{{#body.output#}}'
+          timeout: {connect: 3, read: 5, write: 3}
+          ssl_verify: true
+      - id: end
+        type: custom
+        position: {x: 840, y: 0}
+        data:
+          title: Results
+          type: end
+          outputs:
+            - variable: body
+              value_selector: [search, body]
+            - variable: status_code
+              value_selector: [search, status_code]
+    edges:
+      - id: start-body
+        source: start
+        sourceHandle: source
+        target: body
+        targetHandle: target
+        type: custom
+        data: {sourceType: start, targetType: template-transform}
+      - id: body-search
+        source: body
+        sourceHandle: source
+        target: search
+        targetHandle: target
+        type: custom
+        data: {sourceType: template-transform, targetType: http-request}
+      - id: search-end
+        source: search
+        sourceHandle: source
+        target: end
+        targetHandle: target
+        type: custom
+        data: {sourceType: http-request, targetType: end}
+    viewport: {x: 0, y: 0, zoom: 1}

@@ -14,6 +14,8 @@
 
 [**简体中文**](README.md) · [**English**](README.en.md) · [**日本語**](README.ja.md) · [**更新日志**](CHANGELOG.md)
 
+![CogniviumDB 知维数据库，金色路径连接不同时间的证据与知识](assets/CogniviumDB.png)
+
 </div>
 
 ---
@@ -308,6 +310,25 @@ curl --fail --retry 10 --retry-connrefused --retry-delay 1 http://localhost:8080
 
 ---
 
+## 🔌 集成示例
+
+仓库提供 [Codex、OpenCode、Dify、n8n 的可运行示例](integrations/README.md)。先将发布版 `cogniviumd` 加入 `PATH`，在仓库根目录启动临时数据库。需要 Python 3.11+，端口 18432 保持空闲。
+
+当前 GitHub x64 GNU 预发布程序依赖 glibc 2.39 或更高版本，这是该构建产物的限制；Docker 镜像提供配套运行库。
+
+```bash
+mkdir -p target/integration-demo
+export TMPDIR="$PWD/target/integration-demo"
+python3 -B integrations/demo.py --check
+python3 -B integrations/demo.py
+```
+
+在第二个终端执行启动器输出的 `. …/env.sh` 命令，再运行 `python3 -B integrations/codex/check.py` 或 `python3 -B integrations/opencode/check.py`，可验证真实客户端的工具调用。Dify 导入 [`search.yml`](integrations/dify/search.yml)，n8n 导入 [`search.json`](integrations/n8n/search.json)，配置生成的只读凭据后执行工作流。查询 `aurora`、`comet` 分别返回一条开发记忆，`nebula` 返回空集合。所有请求都显式传入检索预算，写入凭据仅由临时启动器持有。完整的依赖、隔离运行、反例验证和清理步骤见集成说明。自动检查无需外部模型；交互式 Agent 对话需自行配置模型。
+
+`main` 的完整 CI 通过后自动发布双架构预发布包及公开 GHCR 镜像，并更新 `preview` 标签。正式版本仍由版本标签触发。
+
+---
+
 ## 🗺️ 路线图（方向性，不构成承诺）
 
 以下方向基于当前仓库状态以及开发仓库中的需求追踪矩阵与 `proposal/` 设计文档；优先级与时间可能调整。**设计文档或分支存在不代表能力已交付。**
@@ -339,6 +360,8 @@ curl --fail --retry 10 --retry-connrefused --retry-delay 1 http://localhost:8080
 
 | 文档 | 内容 |
 |---|---|
+| [架构概要](docs/wiki/ARCHITECTURE_OVERVIEW.md) | 仓库内 Wiki，介绍分层架构、数据模型和读写路径 |
+| [集成示例](integrations/README.md) | Codex、OpenCode、Dify、n8n 的配置、运行和验证方法 |
 | [`CHANGELOG.md`](CHANGELOG.md) | 原 README 迁移保留的历史状态、验证与发布追踪记录 |
 | [`docs/performance-reports-and-evidence.tar.gz`](docs/performance-reports-and-evidence.tar.gz) | 脱敏的性能报告和测试记录 |
 | [`sdk/README.md`](sdk/README.md) | 五语言 SDK 指南、TLS 字段与协议契约 |

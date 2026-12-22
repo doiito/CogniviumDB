@@ -1,0 +1,12 @@
+{
+  "mcp": {
+    "servers": {
+      "cognivium": {
+        "type": "local",
+        "disabled": false,
+        "command": [@PYTHON@, @BRIDGE@],
+        "environment": {"COGNIVIUM_DEMO_TOKEN": "{env:COGNIVIUM_DEMO_TOKEN}"}
+      }
+    }
+  }
+}

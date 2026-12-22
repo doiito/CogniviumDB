@@ -8,24 +8,21 @@ case "$GITHUB_REF" in
   refs/heads/main|refs/tags/"$VERSION") ;;
   *) exit 1 ;;
 esac
-repo="repos/$GITHUB_REPOSITORY"
-current="$(gh api "$repo/branches/main" --jq .commit.sha)"
-test "$current" = "$GITHUB_SHA" || { echo "Only publish the current main revision" >&2; exit 1; }
-tags="$(gh api "$repo/git/matching-refs/tags/$VERSION" --jq '.[] | [.ref,.object.sha] | @tsv')"
-while read -r ref sha; do
-  if [[ "$ref" == "refs/tags/$VERSION" ]]; then
-    test "$(gh api "$repo/commits/$VERSION" --jq .sha)" = "$GITHUB_SHA"
-  fi
-done <<< "$tags"
-existing="$(gh api "$repo/releases" --paginate --jq '.[] | .tag_name')"
-if grep -Fxq "$VERSION" <<< "$existing"; then
-  echo "A release for this version already exists" >&2
-  exit 1
-fi
+# Re-evaluate the exact main SHA, seven jobs and version inside the release
+# concurrency group after the two native builds. Never reuse upstream binaries.
+python3 -B scripts/release/plan.py publish
+check_main() {
+  test "$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha)" = "$GITHUB_SHA"
+}
 registry="ghcr.io/${GITHUB_REPOSITORY,,}"
 channel=latest
 flags=()
-if [[ $VERSION == *-preview.* ]]; then channel=preview; flags+=(--prerelease); fi
+if [[ $VERSION == *-preview.* ]]; then
+  channel=preview
+  flags+=(--prerelease --latest=false)
+else
+  test "$GITHUB_REF" = "refs/tags/$VERSION"
+fi
 export DOCKER_CONFIG
 DOCKER_CONFIG="$(mktemp -d)"
 trap 'rm -rf -- "$DOCKER_CONFIG"' EXIT
@@ -44,6 +41,7 @@ for arch in amd64 arm64; do
   local_image="cognivium-local:$arch"
   test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$local_image")" = "linux/$arch"
   test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$local_image")" = "$GITHUB_SHA"
+  test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.version"}}' "$local_image")" = "$VERSION"
 done
 sha256sum "${archives[@]}" > SHA256SUMS
 sha256sum -c SHA256SUMS
@@ -55,6 +53,7 @@ for arch in amd64 arm64; do
   [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
   refs+=("$registry@$digest")
 done
+check_main
 docker buildx imagetools create -t "$registry:$VERSION" "${refs[@]}"
 docker buildx imagetools inspect "$registry:$VERSION" --raw > index.json
 jq -e --arg x "${refs[0]#*@}" --arg a "${refs[1]#*@}" '
@@ -62,10 +61,11 @@ jq -e --arg x "${refs[0]#*@}" --arg a "${refs[1]#*@}" '
     == [["linux","amd64",$x],["linux","arm64",$a]]' index.json >/dev/null
 digest="$(docker buildx imagetools inspect "$registry:$VERSION" | awk '/^Digest:/ && !seen++ {print $2}')"
 [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
-docker buildx imagetools create -t "$registry:$channel" "$registry@$digest"
-test "$(docker buildx imagetools inspect "$registry:$channel" | awk '/^Digest:/ && !seen++ {print $2}')" = "$digest"
-echo "digest=$digest" >> "$GITHUB_OUTPUT"
+check_main
 printf 'Linux x64 and ARM64 binaries for commit %s. Verify the archives with SHA256SUMS.\n\nContainer image `%s:%s`\n\nImage index `%s@%s`\n' \
   "$GITHUB_SHA" "$registry" "$VERSION" "$registry" "$digest" >notes.md
 gh release create "$VERSION" "${archives[@]}" SHA256SUMS --repo "$GITHUB_REPOSITORY" \
   --target "$GITHUB_SHA" --title "CogniviumDB $VERSION" --notes-file notes.md "${flags[@]}"
+docker buildx imagetools create -t "$registry:$channel" "$registry@$digest"
+test "$(docker buildx imagetools inspect "$registry:$channel" | awk '/^Digest:/ && !seen++ {print $2}')" = "$digest"
+echo "digest=$digest" >> "$GITHUB_OUTPUT"

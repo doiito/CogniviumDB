@@ -1,0 +1,7 @@
+[features]
+daemon_auto_start = false
+
+[mcp_servers.cognivium]
+command = @PYTHON@
+args = [@BRIDGE@]
+env_vars = ["COGNIVIUM_DEMO_TOKEN"]

@@ -14,6 +14,8 @@
 
 [**简体中文**](README.md) · [**English**](README.en.md) · [**日本語**](README.ja.md) · [**Changelog**](CHANGELOG.md)
 
+![CogniviumDB, an evidence-first knowledge database for agents](assets/CogniviumDB.png)
+
 </div>
 
 ---
@@ -308,6 +310,25 @@ The [image](Dockerfile) runs as UID 10001. Host networking keeps the default lis
 
 ---
 
+## 🔌 Integration examples
+
+Run the [Codex, OpenCode, Dify, and n8n examples](integrations/README.md) against a disposable database. Add a released `cogniviumd` binary to `PATH`, use Python 3.11+, and keep port 18432 free. From the repository root:
+
+The current GitHub x64 GNU preview binary depends on glibc 2.39 or later. This is a limitation of that build; the Docker image includes its matching runtime libraries.
+
+```bash
+mkdir -p target/integration-demo
+export TMPDIR="$PWD/target/integration-demo"
+python3 -B integrations/demo.py --check
+python3 -B integrations/demo.py
+```
+
+In a second terminal, run the `. …/env.sh` command printed by the launcher. Run `python3 -B integrations/codex/check.py` or `python3 -B integrations/opencode/check.py` to verify the real client's tool calls. For Dify, import [`search.yml`](integrations/dify/search.yml); for n8n, import [`search.json`](integrations/n8n/search.json), configure the generated reader credential, and execute the workflow. `aurora` and `comet` each return one development note; `nebula` returns an empty array. Every request carries explicit retrieval budgets. Only the launcher holds the writer credential. See the integration guide for prerequisites, isolated execution, negative checks, and cleanup. Automated checks need no external model; interactive agent conversations require your model configuration.
+
+Successful full CI on `main` automatically publishes both Linux architectures and a public GHCR image, then updates the `preview` tag. Stable releases remain version-tag driven.
+
+---
+
 ## 🗺️ Roadmap (directional, not a commitment)
 
 The directions below are based on the repository's current state and on the development repository's requirements traceability matrix and design documents under `proposal/`. Priorities and timing may change. **The existence of a design document or branch does not mean a capability has been delivered.**
@@ -339,6 +360,8 @@ The directions below are based on the repository's current state and on the deve
 
 | Document | Contents |
 |---|---|
+| [Architecture overview](docs/wiki/ARCHITECTURE_OVERVIEW.en.md) | Repository Wiki covering layers, data model, and read/write paths |
+| [Integration examples](integrations/README.md) | Configure, run, and verify Codex, OpenCode, Dify, and n8n |
 | [`CHANGELOG.md`](CHANGELOG.md) | Historical status, verification, and release-tracking log preserved from the original README |
 | [`docs/performance-reports-and-evidence.tar.gz`](docs/performance-reports-and-evidence.tar.gz) | Sanitized performance and test records |
 | [`sdk/README.md`](sdk/README.md) | Five-language SDK guide, TLS fields, and protocol contracts |

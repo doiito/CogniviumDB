@@ -141,6 +141,9 @@ jobs:
       - name: Prepare locked dependencies for offline gates
         run: cargo fetch --locked
       - run: python3 -B scripts/check-public-export.py
+      - run: python3 -B scripts/release/test_plan.py
+      - run: python3 -B scripts/release/test_public_export.py
+      - run: python3 -B integrations/test_contracts.py
       - run: cargo fmt --all --check
       - run: ./scripts/test-gate-tools.sh
       - run: ./scripts/check-architecture.sh

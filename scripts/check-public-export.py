@@ -11,6 +11,17 @@ import sys
 
 import public_evidence
 
+# Only the reviewed RGB image without ancillary metadata is public. Replacements
+# require a new review even if the name and dimensions are unchanged.
+BANNER = b"assets/CogniviumDB.png"
+BANNER_SHA256 = "e5d3d3591332a35439b6ce4c6bbe4ea95ae6c7761001bae3237ab1a176eaac0f"
+READMES = {b"README.md", b"README.en.md", b"README.ja.md"}
+WIKI_LINKS = {
+    b"README.md": b"docs/wiki/ARCHITECTURE_OVERVIEW.md",
+    b"README.en.md": b"docs/wiki/ARCHITECTURE_OVERVIEW.en.md",
+    b"README.ja.md": b"docs/wiki/ARCHITECTURE_OVERVIEW.en.md",
+}
+
 BLOCKED = re.compile(
     rb"(?i)(?:^|/)(?:agents?\.md|\.env(?:\..+)?|[^/]+\.(?:key|pem|pfx|p12|onnx|safetensors|sqlite|parquet|jsonl|tar\.gz|zip|7z|zst))$"
     rb"|^(?:docs/)?(?:performance-reports|evidence)/|(?:^|/)(?:node_modules|target|\.aws|\.ssh)/"
@@ -40,7 +51,12 @@ NETWORK_TESTS = {
 
 def inspect(name: bytes, data: bytes, binary: bool = False, evidence: bool = False) -> set[str]:
     failures = set()
-    if not evidence and (name.lower().startswith(b"docs/") or BLOCKED.search(name)):
+    if name == BANNER and not binary and not evidence:
+        if hashlib.sha256(data).hexdigest() != BANNER_SHA256:
+            failures.add("unreviewed README banner")
+        return failures
+    wiki = re.fullmatch(rb"docs/wiki/[A-Za-z0-9_.-]+\.md", name) is not None
+    if not evidence and ((name.lower().startswith(b"docs/") and not wiki) or BLOCKED.search(name)):
         failures.add("excluded file")
     if PATH.search(data) or PATH.search(name):
         failures.add("host path")
@@ -82,6 +98,7 @@ def check_index() -> int:
     entries = subprocess.check_output(["git", "ls-files", "--stage", "-z"]).split(b"\0")[:-1]
     failed = 0
     found_evidence = False
+    required = READMES | {BANNER} | set(WIKI_LINKS.values())
     with subprocess.Popen(["git", "cat-file", "--batch"], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
         for entry in entries:
             meta, name = entry.split(b"\t", 1)
@@ -101,6 +118,12 @@ def check_index() -> int:
                 public_evidence.validate(data, inspect)
                 found_evidence = True
                 continue
+            if name in required:
+                required.remove(name)
+                if name in READMES and not re.search(rb"!\[[^\r\n\]]+\]\(" + re.escape(BANNER) + rb"\)", data):
+                    raise SystemExit("Missing relative README banner link")
+                if name in WIKI_LINKS and b"](" + WIKI_LINKS[name] + b")" not in data:
+                    raise SystemExit("Missing relative architecture overview link")
             reasons = inspect(name, data)
             if reasons:
                 failed += 1
@@ -110,6 +133,8 @@ def check_index() -> int:
             raise SystemExit("Cannot verify Git objects")
     if not found_evidence:
         raise SystemExit("Missing approved evidence archive")
+    if required:
+        raise SystemExit("Missing public banner, localized README or architecture overview")
     print(f"Public export checked {len(entries)} files, {failed} blocked")
     return int(failed != 0)
 

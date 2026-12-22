@@ -14,6 +14,8 @@
 
 [**简体中文**](README.md) · [**English**](README.en.md) · [**日本語**](README.ja.md) · [**変更履歴**](CHANGELOG.md)
 
+![CogniviumDB 知维データベース。時系列の知識と証拠をつなぐグラフ](assets/CogniviumDB.png)
+
 </div>
 
 ---
@@ -308,6 +310,25 @@ curl --fail --retry 10 --retry-connrefused --retry-delay 1 http://localhost:8080
 
 ---
 
+## 🔌 連携サンプル
+
+[Codex、OpenCode、Dify、n8n の実行可能なサンプル](integrations/README.md)を用意しています。リリース版 `cogniviumd` を `PATH` に追加し、Python 3.11 以降を使用してください。ポート 18432 を空け、リポジトリのルートで実行します。
+
+現在の GitHub x64 GNU プレビュー実行ファイルは glibc 2.39 以降に依存します。この制限は当該ビルドに由来し、Docker イメージには対応するランタイムライブラリが含まれます。
+
+```bash
+mkdir -p target/integration-demo
+export TMPDIR="$PWD/target/integration-demo"
+python3 -B integrations/demo.py --check
+python3 -B integrations/demo.py
+```
+
+別のターミナルで、起動時に表示される `. …/env.sh` コマンドを実行します。`python3 -B integrations/codex/check.py` または `python3 -B integrations/opencode/check.py` で実際のクライアント経由のツール呼び出しを検証できます。Dify は [`search.yml`](integrations/dify/search.yml)、n8n は [`search.json`](integrations/n8n/search.json) をインポートし、生成された読み取り専用の認証情報を設定してワークフローを実行します。`aurora` と `comet` はそれぞれ開発メモを一件、`nebula` は空の配列を返します。全リクエストに検索予算を明示し、書き込み用の認証情報は起動プログラムのみが保持します。依存関係、隔離実行、失敗ケース、後片付けは連携ガイドを参照してください。自動検証は外部モデル不要です。対話型 Agent を使う場合はモデルを設定してください。
+
+`main` の完全な CI が成功すると、Linux の二つのアーキテクチャ向けパッケージと公開 GHCR イメージを自動公開し、`preview` タグを更新します。安定版はバージョンタグで公開します。
+
+---
+
 ## 🗺️ ロードマップ（方向性であり約束ではありません）
 
 以下の方向性は現在のリポジトリ状態、および開発リポジトリの要件追跡マトリクスと `proposal/` の設計文書に基づいています。優先度と時期は変更される可能性があります。**設計文書やブランチの存在は、機能が納品済みであることを意味しません。**
@@ -339,6 +360,8 @@ curl --fail --retry 10 --retry-connrefused --retry-delay 1 http://localhost:8080
 
 | ドキュメント | 内容 |
 |---|---|
+| [アーキテクチャ概要（英語）](docs/wiki/ARCHITECTURE_OVERVIEW.en.md) | リポジトリ内の Wiki。階層構造、データモデル、読み書きの処理経路 |
+| [連携サンプル](integrations/README.md) | Codex、OpenCode、Dify、n8n の設定・実行・検証手順 |
 | [`CHANGELOG.md`](CHANGELOG.md) | 元の README から移した履歴状態・検証・リリース追跡記録 |
 | [`docs/performance-reports-and-evidence.tar.gz`](docs/performance-reports-and-evidence.tar.gz) | 匿名化済みの性能レポートとテスト記録 |
 | [`sdk/README.md`](sdk/README.md) | 5 言語 SDK ガイド、TLS フィールド、プロトコル契約 |
