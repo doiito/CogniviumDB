@@ -89,6 +89,9 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-native-gcc
+      - name: Install tools for the pinned GNU sysroot
+        if: matrix.arch == 'amd64'
+        run: sudo apt-get install --yes --no-install-recommends rpm2cpio cpio
       - name: Select pinned compiler and verify the native host
         env:
           COGNIVIUM_EXPECTED_NATIVE_ARCH: ${{ matrix.native }}

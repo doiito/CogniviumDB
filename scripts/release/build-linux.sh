@@ -20,9 +20,19 @@ cargo_home="${CARGO_HOME:-$HOME/.cargo}"
 export RUSTFLAGS="--remap-path-prefix=$PWD=project --remap-path-prefix=$cargo_home=cargo --remap-path-prefix=$HOME=builder"
 export CFLAGS="-ffile-prefix-map=$PWD=project -ffile-prefix-map=$HOME=builder"
 export CXXFLAGS="$CFLAGS"
+if [[ "$ARCH" == amd64 ]]; then
+  python3 -B scripts/tests/test_linux_release_abi.py
+  source scripts/release/x64-sysroot.sh
+  sysroot="$PWD/target/release-sysroot"
+  prepare_x64_sysroot "$sysroot" "$PWD/target/release-rpms"
+fi
 cargo build --locked --profile production --bin cogniviumd
 binary=target/production/cogniviumd
 test "$(readelf -h "$binary" | awk -F': *' '/Machine:/{print $2}')" = "$machine"
+if [[ "$ARCH" == amd64 ]]; then
+  python3 -B scripts/check-linux-release-abi.py "$binary" --expected-arch x86-64 --max-glibc 2.34
+  python3 -B scripts/release/check-x64-runtime.py "$binary" "$sysroot"
+fi
 "$binary" --help >/dev/null
 python3 -B scripts/check-public-export.py --binary "$binary"
 PATH="$PWD/target/production:$PATH" python3 -B integrations/demo.py --check
