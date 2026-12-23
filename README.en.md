@@ -2,7 +2,7 @@
 
 <div align="center">
 
-**The evidence-first knowledge database for agents**  
+**The evidence-first knowledge database for agents**\
 **Verifiable Memory and Evolving Knowledge for Agents**
 
 [![Star on GitHub](https://img.shields.io/github/stars/doiito/CogniviumDB?style=flat)](https://github.com/doiito/CogniviumDB)
@@ -12,15 +12,11 @@
 ![API](https://img.shields.io/badge/API-HTTP%2FJSON%20%2B%20gRPC-green.svg)
 ![MCP](https://img.shields.io/badge/MCP-stdio-purple.svg)
 
-[**简体中文**](README.md) · [**English**](README.en.md) · [**日本語**](README.ja.md) · [**Changelog**](CHANGELOG.md)
+[**English**](README.md) · [**简体中文**](README.zh-CN.md) · [**日本語**](README.ja.md) · [**Changelog**](CHANGELOG.md)
 
 ![CogniviumDB, an evidence-first knowledge database for agents](assets/CogniviumDB.png)
 
 </div>
-
----
-
-> **Repository note**: This public GitHub repository is a source delivery exported from development version `dd66054b` and contains the database, server, SDKs, protocols, and build dependencies. The full test suite, benchmark data, and design archives remain in the development repository. Repository-scale and test figures below come from the development repository; documentation, tests, and design archives in this public repository may correspond to their own historical versions.
 
 ---
 
@@ -59,7 +55,7 @@ CogniviumDB's answer: **model knowledge as Claims backed by Evidence, record eve
 
 **Brand slogan:**
 
-> **CogniviumDB — Verifiable Memory and Evolving Knowledge for Agents.**  
+> **CogniviumDB — Verifiable Memory and Evolving Knowledge for Agents.**\
 > **为 Agent 提供可验证记忆与可演化知识。**
 
 It is not a general-purpose vector database, nor a full OLTP/OLAP SQL database. It defines and focuses on a new product category: the **Agent Knowledge Database (AKDB)**.
@@ -312,7 +308,7 @@ The [image](Dockerfile) runs as UID 10001. Host networking keeps the default lis
 
 ## 🔌 Integration examples
 
-Run the [Codex, OpenCode, Dify, and n8n examples](integrations/README.md) against a disposable database. Add a released `cogniviumd` binary to `PATH`, use Python 3.11+, and keep port 18432 free. From the repository root:
+Run the [Codex, OpenCode, DeepSeek Harness, Dify, and n8n examples](integrations/README.md) against a disposable database. Add a released `cogniviumd` binary to `PATH`, use Python 3.11+, and keep port 18432 free. From the repository root:
 
 The current GitHub x64 GNU preview binary depends on glibc 2.39 or later. This is a limitation of that build; the Docker image includes its matching runtime libraries.
 
@@ -324,6 +320,8 @@ python3 -B integrations/demo.py
 ```
 
 In a second terminal, run the `. …/env.sh` command printed by the launcher. Run `python3 -B integrations/codex/check.py` or `python3 -B integrations/opencode/check.py` to verify the real client's tool calls. For Dify, import [`search.yml`](integrations/dify/search.yml); for n8n, import [`search.json`](integrations/n8n/search.json), configure the generated reader credential, and execute the workflow. `aurora` and `comet` each return one development note; `nebula` returns an empty array. Every request carries explicit retrieval budgets. Only the launcher holds the writer credential. See the integration guide for prerequisites, isolated execution, negative checks, and cleanup. Automated checks need no external model; interactive agent conversations require your model configuration.
+
+For **DeepSeek Harness**, use Node 24.22.3 and `@deepseek-ai/dsh@0.3.0-rc.4`, then run `python3 -B integrations/deepseek-harness/check.py` in that second terminal. The [Harness guide](integrations/README.md#deepseek-harness) includes installation and the `dsh web` command using the generated MCP patch. The real Harness tool pipeline is tested without an external model.
 
 Successful full CI on `main` automatically publishes both Linux architectures and a public GHCR image, then updates the `preview` tag. Stable releases remain version-tag driven.
 

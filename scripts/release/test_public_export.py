@@ -37,6 +37,12 @@ class ExportTest(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertIn('excluded file', guard.inspect(name, b'# Documentation'))
 
+    def test_generated_test_data_stays_private(self):
+        for name in (b'target-test-data/.gitignore', b'target-test-data/result.json',
+                     b'crates/example/target-test-data/db.data'):
+            with self.subTest(name=name):
+                self.assertIn('excluded file', guard.inspect(name, b'generated data'))
+
 
 if __name__ == '__main__':
     unittest.main()

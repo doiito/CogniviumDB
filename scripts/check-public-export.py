@@ -15,16 +15,17 @@ import public_evidence
 # require a new review even if the name and dimensions are unchanged.
 BANNER = b"assets/CogniviumDB.png"
 BANNER_SHA256 = "e5d3d3591332a35439b6ce4c6bbe4ea95ae6c7761001bae3237ab1a176eaac0f"
-READMES = {b"README.md", b"README.en.md", b"README.ja.md"}
+READMES = {b"README.md", b"README.en.md", b"README.zh-CN.md", b"README.ja.md"}
 WIKI_LINKS = {
-    b"README.md": b"docs/wiki/ARCHITECTURE_OVERVIEW.md",
+    b"README.md": b"docs/wiki/ARCHITECTURE_OVERVIEW.en.md",
     b"README.en.md": b"docs/wiki/ARCHITECTURE_OVERVIEW.en.md",
+    b"README.zh-CN.md": b"docs/wiki/ARCHITECTURE_OVERVIEW.md",
     b"README.ja.md": b"docs/wiki/ARCHITECTURE_OVERVIEW.en.md",
 }
 
 BLOCKED = re.compile(
     rb"(?i)(?:^|/)(?:agents?\.md|\.env(?:\..+)?|[^/]+\.(?:key|pem|pfx|p12|onnx|safetensors|sqlite|parquet|jsonl|tar\.gz|zip|7z|zst))$"
-    rb"|^(?:docs/)?(?:performance-reports|evidence)/|(?:^|/)(?:node_modules|target|\.aws|\.ssh)/"
+    rb"|^(?:docs/)?(?:performance-reports|evidence)/|(?:^|/)(?:node_modules|target|target-test-data|\.aws|\.ssh)/"
 )
 PATH = re.compile(
     rb"(?<![a-zA-Z0-9_])/(?:home|Users|root|mnt|media|[a-z0-9]+-(?:data|devp))/[a-zA-Z0-9_.-]"

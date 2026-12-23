@@ -23,7 +23,7 @@ NOTES = {
 
 
 def configure(root, reader):
-    for name in ("codex/config.toml", "opencode/opencode.json"):
+    for name in ("codex/config.toml", "opencode/opencode.json", "deepseek-harness/cordis.patch.yml"):
         dest = root / name
         dest.parent.mkdir()
         template = (HERE / (name + ".in")).read_text(encoding="utf-8")

@@ -1,0 +1,17 @@
+- insert:
+    - id: mcp-cognivium
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: cognivium
+        transport: stdio
+        command: @PYTHON@
+        args: [@BRIDGE@]
+        env:
+          COGNIVIUM_DEMO_TOKEN: !!js process.env.COGNIVIUM_DEMO_TOKEN
+        startupTimeoutMs: 15000
+        toolCallTimeoutMs: 5000
+        closeTimeoutMs: 5000
+        failOnStartupError: true
+        toolLoading: eager
+        reconnect:
+          enabled: false

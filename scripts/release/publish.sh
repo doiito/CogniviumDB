@@ -48,7 +48,7 @@ sha256sum -c SHA256SUMS
 for arch in amd64 arm64; do
   tag="$registry:build-$GITHUB_SHA-$arch"
   docker tag "cognivium-local:$arch" "$tag"
-  docker push "$tag"
+  bash ../scripts/release/push-image.sh "$tag"
   digest="$(docker buildx imagetools inspect "$tag" | awk '/^Digest:/ && !seen++ {print $2}')"
   [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
   refs+=("$registry@$digest")

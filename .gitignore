@@ -22,3 +22,6 @@ __pycache__/
 [Aa][Gg][Ee][Nn][Tt].[Mm][Dd]
 /performance-reports/
 /docs/*
+
+# Generated test databases at any workspace depth
+target-test-data/

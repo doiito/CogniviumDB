@@ -2,7 +2,7 @@
 
 <div align="center">
 
-**エージェントのための証拠優先ナレッジデータベース**  
+**エージェントのための証拠優先ナレッジデータベース**\
 **Verifiable Memory and Evolving Knowledge for Agents**
 
 [![Star on GitHub](https://img.shields.io/github/stars/doiito/CogniviumDB?style=flat)](https://github.com/doiito/CogniviumDB)
@@ -12,15 +12,11 @@
 ![API](https://img.shields.io/badge/API-HTTP%2FJSON%20%2B%20gRPC-green.svg)
 ![MCP](https://img.shields.io/badge/MCP-stdio-purple.svg)
 
-[**简体中文**](README.md) · [**English**](README.en.md) · [**日本語**](README.ja.md) · [**変更履歴**](CHANGELOG.md)
+[**English**](README.md) · [**简体中文**](README.zh-CN.md) · [**日本語**](README.ja.md) · [**変更履歴**](CHANGELOG.md)
 
 ![CogniviumDB 知维データベース。時系列の知識と証拠をつなぐグラフ](assets/CogniviumDB.png)
 
 </div>
-
----
-
-> **リポジトリについて**：この GitHub 公開リポジトリは開発バージョン `dd66054b` からエクスポートしたソース配布物で、データベース、サーバー、SDK、プロトコル、ビルド依存関係を含みます。完全なテストスイート、ベンチマークデータ、設計アーカイブは開発リポジトリに保持されています。本文中のリポジトリ規模とテスト数値は開発リポジトリのものです。公開リポジトリ内のドキュメント、テスト、設計アーカイブはそれぞれの履歴バージョンに対応している場合があります。
 
 ---
 
@@ -59,7 +55,7 @@ CogniviumDB の答えは、**知識を証拠に裏付けられた Claim とし�
 
 **ブランドスローガン：**
 
-> **CogniviumDB — Verifiable Memory and Evolving Knowledge for Agents.**  
+> **CogniviumDB — Verifiable Memory and Evolving Knowledge for Agents.**\
 > **为 Agent 提供可验证记忆与可演化知识。**
 
 汎用ベクトルデータベースでも、完全な OLTP/OLAP SQL データベースでもありません。新しい製品カテゴリ **Agent Knowledge Database（AKDB）** を定義し、それに集中します。
@@ -312,7 +308,7 @@ curl --fail --retry 10 --retry-connrefused --retry-delay 1 http://localhost:8080
 
 ## 🔌 連携サンプル
 
-[Codex、OpenCode、Dify、n8n の実行可能なサンプル](integrations/README.md)を用意しています。リリース版 `cogniviumd` を `PATH` に追加し、Python 3.11 以降を使用してください。ポート 18432 を空け、リポジトリのルートで実行します。
+[Codex、OpenCode、DeepSeek Harness、Dify、n8n の実行可能なサンプル](integrations/README.md)を用意しています。リリース版 `cogniviumd` を `PATH` に追加し、Python 3.11 以降を使用してください。ポート 18432 を空け、リポジトリのルートで実行します。
 
 現在の GitHub x64 GNU プレビュー実行ファイルは glibc 2.39 以降に依存します。この制限は当該ビルドに由来し、Docker イメージには対応するランタイムライブラリが含まれます。
 
@@ -324,6 +320,8 @@ python3 -B integrations/demo.py
 ```
 
 別のターミナルで、起動時に表示される `. …/env.sh` コマンドを実行します。`python3 -B integrations/codex/check.py` または `python3 -B integrations/opencode/check.py` で実際のクライアント経由のツール呼び出しを検証できます。Dify は [`search.yml`](integrations/dify/search.yml)、n8n は [`search.json`](integrations/n8n/search.json) をインポートし、生成された読み取り専用の認証情報を設定してワークフローを実行します。`aurora` と `comet` はそれぞれ開発メモを一件、`nebula` は空の配列を返します。全リクエストに検索予算を明示し、書き込み用の認証情報は起動プログラムのみが保持します。依存関係、隔離実行、失敗ケース、後片付けは連携ガイドを参照してください。自動検証は外部モデル不要です。対話型 Agent を使う場合はモデルを設定してください。
+
+**DeepSeek Harness** は Node 24.22.3 と `@deepseek-ai/dsh@0.3.0-rc.4` を使い、上記の別ターミナルで `python3 -B integrations/deepseek-harness/check.py` を実行します。インストールと、生成済み MCP 設定を読み込む `dsh web` の起動方法は[Harness 連携ガイド](integrations/README.md#deepseek-harness)を参照してください。実際の Harness ツール実行パイプラインを、外部モデルなしで検証します。
 
 `main` の完全な CI が成功すると、Linux の二つのアーキテクチャ向けパッケージと公開 GHCR イメージを自動公開し、`preview` タグを更新します。安定版はバージョンタグで公開します。
 

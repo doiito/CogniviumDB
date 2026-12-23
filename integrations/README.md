@@ -1,6 +1,6 @@
 # Run the integration examples
 
-These examples retrieve two disposable development notes from a real CogniviumDB server. Codex and OpenCode use the stdio adapter in `memory_tool.py`. Dify and n8n use their built-in HTTP Request nodes. All four send `agent_id=demo-dev`, `limit=3`, `max_candidates=64`, and `deadline_ms=1500` to `POST /v1/memories/search`.
+These examples retrieve two disposable development notes from a real CogniviumDB server. Codex, OpenCode, and DeepSeek Harness use the stdio adapter in `memory_tool.py`. Dify and n8n use their built-in HTTP Request nodes. All five send `agent_id=demo-dev`, `limit=3`, `max_candidates=64`, and `deadline_ms=1500` to `POST /v1/memories/search`.
 
 The adapter implements initialize-based MCP for these examples. The database's native MCP endpoint uses the `2026-07-28` protocol. Choose the transport supported by your client when connecting your own application.
 
@@ -57,6 +57,30 @@ opencode --standalone
 
 Configure your model and ask OpenCode to search the development notes. Review the `cognivium` connection in `/mcps`. The automated check verifies client-to-tool execution; it does not assess an external model's choice to call the tool.
 
+## DeepSeek Harness
+
+Use [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) with Node 24.22.3. The tested Harness version is `0.3.0-rc.4`; its prerelease APIs can change. Install it in the repository's ignored tools directory, then continue in the second terminal where the running demo's `env.sh` has been sourced:
+
+```bash
+npm install --prefix target/integration-tools/deepseek-harness \
+  --registry=https://registry.npmjs.org --ignore-scripts --no-audit --no-fund \
+  --save-exact @deepseek-ai/dsh@0.3.0-rc.4
+export PATH="$PWD/target/integration-tools/deepseek-harness/node_modules/.bin:$PATH"
+timeout 150 python3 -B integrations/deepseek-harness/check.py
+```
+
+The check starts the real `dsh --profile sdk-minimal` application with the generated MCP patch and a test-only observer plugin. It discovers `mcp__cognivium__search_memory` and uses Harness's public tool execution pipeline to test both matches, an empty result, an invalid query, and an invalid database credential. It uses two fresh Harness homes, makes no model request, and closes the SDK's stdin after collecting results so the application can shut down. These are service calls outside an agent turn; the check does not assess a model's tool choice or the Web UI. Failed runtime diagnostics remain under the running demo directory until the launcher is stopped.
+
+For an interactive Web session, use the same MCP configuration:
+
+```bash
+DSH_HOME="$DEMO/deepseek-harness/home" dsh web \
+  --patch "$DEMO/deepseek-harness/cordis.patch.yml" \
+  --host 127.0.0.1 --port 18434 --no-open
+```
+
+Open the loopback URL, configure your model, and ask it to use `mcp__cognivium__search_memory` for `aurora`, `comet`, and `nebula`. The patch uses the official `@deepseek-ai/dsh-mcp-client` plugin, passes only the demo reader token explicitly to the stdio child, and contains no literal credential. It can also be supplied to the standard `sdk` profile. All database budgets remain fixed in the adapter. The local installation above skips dependency lifecycle scripts and was verified for the MCP example; optional Harness features may have additional installation requirements. Press Ctrl+C to stop the Web session before stopping the database. Remove `target/integration-tools/deepseek-harness` when the installed client is no longer needed.
+
 ## n8n
 
 Import [`n8n/search.json`](n8n/search.json). Create a **Header Auth** credential with name `Authorization` and value `Bearer <the reader token from COGNIVIUM_DEMO_TOKEN>`, and select it in **Search memory**. Run the manual trigger and inspect that node's `records`. Change **Keyword → query** to test the other two queries. The exported workflow contains no credential.
@@ -99,6 +123,6 @@ The Dify API process must be able to reach the loopback demo database. In Docker
 
 Stop client checks and press Ctrl+C in the launcher's terminal. It stops the server and removes the generated database, credentials, and profiles. Remove the dedicated n8n container and your disposable Dify deployment separately. Do not commit generated directories, credentials, or raw client logs.
 
-The compatibility checks were run with Codex 0.159.3, OpenCode 2.6.3, n8n 2.50.18, and Dify API 1.21.0 with Sandbox 0.2.15. An installed client upgrade requires rerunning its check.
+The compatibility checks were run with Codex 0.159.3, OpenCode 2.6.3, DeepSeek Harness 0.3.0-rc.4 on Node 24.22.3, n8n 2.50.18, and Dify API 1.21.0 with Sandbox 0.2.15. An installed client upgrade requires rerunning its check.
 
-References: [Codex MCP](https://developers.openai.com/codex/mcp), [OpenCode MCP](https://opencode.ai/docs/mcp-servers/), [Dify HTTP Request node](https://docs.dify.ai/en/use-dify/nodes/http-request), [n8n HTTP Request node](https://docs.n8n.io/integrations/builtin/core-nodes/n8n-nodes-base.httprequest/).
+References: [Codex MCP](https://developers.openai.com/codex/mcp), [OpenCode MCP](https://opencode.ai/docs/mcp-servers/), [DeepSeek Harness memory MCP](https://deepseek-harness.github.io/deepseek-harness/en/guide/mcp-memory), [Dify HTTP Request node](https://docs.dify.ai/en/use-dify/nodes/http-request), [n8n HTTP Request node](https://docs.n8n.io/integrations/builtin/core-nodes/n8n-nodes-base.httprequest/).
