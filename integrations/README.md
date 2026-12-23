@@ -6,7 +6,7 @@ The adapter implements initialize-based MCP for these examples. The database's n
 
 ## Start the disposable database
 
-Use Linux, Python 3.11 or later, and a compatible `cogniviumd` executable on `PATH`. The current GitHub x64 GNU preview binary depends on glibc 2.39 or later; this is a limitation of that build. The Docker image includes matching runtime libraries. The commands below start an executable from `PATH`; they do not launch Docker automatically. Run from the repository root. Keep port 18432 free. Put `target` on a volume with sufficient free space.
+Use Linux, Python 3.11 or later, and a compatible `cogniviumd` executable on `PATH`. The x64 GNU binaries in `v0.1.0-preview.2` and `v0.1.0-preview.3` require glibc 2.39. The updated x64 release workflow checks compatibility with glibc 2.34 before publishing. ARM64 and external model libraries have separate runtime requirements. The Docker image includes the server’s runtime libraries. The commands below start an executable from `PATH`; they do not launch Docker automatically. Run from the repository root. Keep port 18432 free. Put `target` on a volume with sufficient free space.
 
 ```bash
 mkdir -p target/integration-demo

@@ -310,7 +310,7 @@ The [image](Dockerfile) runs as UID 10001. Host networking keeps the default lis
 
 Run the [Codex, OpenCode, DeepSeek Harness, Dify, and n8n examples](integrations/README.md) against a disposable database. Add a released `cogniviumd` binary to `PATH`, use Python 3.11+, and keep port 18432 free. From the repository root:
 
-The current GitHub x64 GNU preview binary depends on glibc 2.39 or later. This is a limitation of that build; the Docker image includes its matching runtime libraries.
+The x64 GNU binaries in `v0.1.0-preview.2` and `v0.1.0-preview.3` require glibc 2.39. The updated x64 release workflow checks compatibility with glibc 2.34 before publishing. ARM64 and external model libraries have separate runtime requirements. The Docker image includes the server’s runtime libraries.
 
 ```bash
 mkdir -p target/integration-demo

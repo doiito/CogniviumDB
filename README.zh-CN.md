@@ -310,7 +310,7 @@ curl --fail --retry 10 --retry-connrefused --retry-delay 1 http://localhost:8080
 
 仓库提供 [Codex、OpenCode、DeepSeek Harness、Dify、n8n 的可运行示例](integrations/README.md)。先将发布版 `cogniviumd` 加入 `PATH`，在仓库根目录启动临时数据库。需要 Python 3.11+，端口 18432 保持空闲。
 
-当前 GitHub x64 GNU 预发布程序依赖 glibc 2.39 或更高版本，这是该构建产物的限制；Docker 镜像提供配套运行库。
+`v0.1.0-preview.2` 和 `v0.1.0-preview.3` 的 x64 GNU 程序需要 glibc 2.39。更新后的 x64 发布流程会在发布前验证 glibc 2.34 兼容性。ARM64 程序和外部模型库的运行环境要求需单独确认。Docker 镜像自带服务端运行库。
 
 ```bash
 mkdir -p target/integration-demo

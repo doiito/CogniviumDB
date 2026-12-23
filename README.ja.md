@@ -310,7 +310,7 @@ curl --fail --retry 10 --retry-connrefused --retry-delay 1 http://localhost:8080
 
 [Codex、OpenCode、DeepSeek Harness、Dify、n8n の実行可能なサンプル](integrations/README.md)を用意しています。リリース版 `cogniviumd` を `PATH` に追加し、Python 3.11 以降を使用してください。ポート 18432 を空け、リポジトリのルートで実行します。
 
-現在の GitHub x64 GNU プレビュー実行ファイルは glibc 2.39 以降に依存します。この制限は当該ビルドに由来し、Docker イメージには対応するランタイムライブラリが含まれます。
+`v0.1.0-preview.2` と `v0.1.0-preview.3` の x64 GNU 版には glibc 2.39 が必要です。更新後の x64 リリースワークフローでは、公開前に glibc 2.34 との互換性を検証します。ARM64 版と外部モデルライブラリの動作要件は個別に確認してください。Docker イメージにはサーバーの実行に必要なライブラリが含まれています。
 
 ```bash
 mkdir -p target/integration-demo
