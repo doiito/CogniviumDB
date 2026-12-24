@@ -22,7 +22,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-native-gcc
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -53,7 +53,7 @@ jobs:
           COGNIVIUM_MCP_FUZZ_TOOLCHAIN: nightly-2026-09-04
         run: ./scripts/test-mcp-server-fuzz.sh
       - name: Upload successful fuzz evidence
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: mcp-fuzz-${{ matrix.architecture }}
           path: |
@@ -64,7 +64,7 @@ jobs:
           retention-days: 30
       - name: Upload failure artifacts and logs
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: mcp-fuzz-failure-${{ matrix.architecture }}
           path: |
