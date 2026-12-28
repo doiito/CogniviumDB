@@ -7,7 +7,7 @@ license = "Apache-2.0"
 description = "Bounded authenticated frames for CogniviumDB encrypted objects"
 
 [dependencies]
-aws-lc-rs = "=1.18.1"
+aws-lc-rs = "=1.20.0"
 zeroize = "=1.9.0"
 
 [lints]
