@@ -97,7 +97,7 @@ jobs:
           distribution: temurin
           # Keep --release 8, -Xlint:all and -Werror together.
           java-version: '17'
-      - uses: actions/cache/restore@v4
+      - uses: actions/cache/restore@v6
         id: java-jars
         with:
           path: target/client-sdk/java-deps
@@ -112,7 +112,7 @@ jobs:
           exit 1
       - name: Cache verified jars independently of subsequent workspace tests
         if: steps.java-jars.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: target/client-sdk/java-deps
           key: ${{ steps.java-jars.outputs.cache-primary-key }}
